@@ -56,8 +56,17 @@ python3 -c "import json;print(json.load(open('$MANIFESTS/current.json'))['releas
 docker inspect contraclaim-backend-1 --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}'
 $DC exec -T backend python -m rbac_backend.scripts.migrate_database --list | grep -c '"status": "applied"'   # 19
 $DC exec -T backend python -m rbac_backend.scripts.migrate_database --list | grep -c applied_not_in_catalogue  # 2 (legacy, expected)
-REQUIRE_FRESH_BACKUP=true COMPOSE_FILES="$COMPOSE_FILES" bash scripts/pre_deploy_readiness.sh
+REQUIRE_FRESH_BACKUP=true EXPECTED_SUPERADMIN_HOLDERS=2 COMPOSE_FILES="$COMPOSE_FILES" bash scripts/pre_deploy_readiness.sh
 ```
+
+`EXPECTED_SUPERADMIN_HOLDERS` is the approved Super Admin holder count from
+`docs/PRODUCTION_CUTOVER_CHECKLIST.md`. The gate fails closed without it. Never
+set it to whatever the audit currently reports: a different count is a finding.
+
+`smoke_health.py` probes `/health/live` and `/health/ready`, which the public
+gateway does not route. Run it against the backend (`post_deploy_verify.sh`
+resolves `BACKEND_BASE_URL` itself) or inside the backend container. A 404
+from the public URL is not a failed release.
 
 ## 2. Backup and verified restoration
 
@@ -123,8 +132,19 @@ The untracked operator files in the checkout (`.deployed-*`, `.rollback-*`,
    plus the canary that `current.json` declares):
 
    ```bash
-   RELEASE_SHA="$RELEASE" $DC build backend contract-worker document-worker document-worker-canary client
+   RELEASE_SHA="$RELEASE" $DC build --pull --no-cache backend contract-worker document-worker document-worker-canary client
    ```
+
+   `--pull --no-cache` is required, not optional. On 2026-11-29 a cached
+   `apt-get upgrade` layer from the previous release left 5 fixable HIGH
+   findings in the client image; only a no-cache build picked up the fixed
+   packages. Certification also refuses any file in the image that the commit
+   does not hold. Before this maintenance release, host scripts wrote `.pyc`
+   files into `backend/rbac_backend/` and the backend `.dockerignore` excluded
+   bytecode only at the root. Both are fixed now, and
+   `test_release_tree_hygiene.py` guards them. When building a release older
+   than this fix, delete the bytecode first:
+   `find backend -name '*.pyc' -delete; find backend -name __pycache__ -type d -empty -delete`.
 
 2. Scan and certify (guide 6a). Any fixable HIGH/CRITICAL finding stops the
    release:

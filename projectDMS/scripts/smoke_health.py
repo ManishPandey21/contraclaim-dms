@@ -40,6 +40,14 @@ def main() -> int:
             return 0
         except (HTTPError, URLError, TimeoutError, json.JSONDecodeError) as exc:
             last_error = str(exc)
+            if isinstance(exc, HTTPError) and exc.code == 404:
+                # The public gateway does not route /health/live or /health/ready;
+                # retrying will not help. These probes target the backend itself.
+                last_error += (
+                    " - /health/live and /health/ready are backend-internal; set SMOKE_BASE_URL to the "
+                    "backend (e.g. run inside the backend container), not the public gateway"
+                )
+                break
             print(f"Smoke attempt {attempt}/{ATTEMPTS} failed: {last_error}", file=sys.stderr)
             if attempt < ATTEMPTS:
                 time.sleep(SLEEP_SECONDS)
