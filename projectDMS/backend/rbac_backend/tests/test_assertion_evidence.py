@@ -167,3 +167,20 @@ async def test_without_eligible_clauses_the_model_is_told_to_confirm_wording(mon
     bench = await bench_tests._composed(service, letter_id)
     point = next(p for p in bench.board.reply_paragraphs if p.part == "point")
     assert point.source_ids == [] and "28 days" not in point.text
+
+
+async def test_a_cited_clause_brings_both_the_gcc_text_and_its_scc_amendment() -> None:
+    """Both instruments are offered, labelled by type; which governs is M3 (precedence)."""
+    db = FakeDB()
+    db.contract_clauses.docs.extend([
+        _clause("gcc", "8.4", "The Contractor is entitled to an extension of time.", document_type="GCC"),
+        _clause("scc", "8.4", "Sub-Clause 8.4 is deleted and replaced: no extension for weather.", document_type="SCC"),
+        _clause("gcc", "8.4", "Old GCC wording.", is_current=False, clause_uid="gcc:8.4-v1"),
+    ])
+    ledger, _ = await AssertionEvidence(db, universe_resolver=_Universe(["gcc", "scc"])).clause_ledger(
+        ORG, PROJECT, SimpleNamespace(id="u")
+    )
+    chosen = select_for_assertion(ledger, "We claim an extension of time under Sub-Clause 8.4.", ["8.4"])
+    labels = sorted(s.label for s in chosen)
+    assert labels == ["Clause 8.4 (GCC)", "Clause 8.4 (SCC)"]
+    assert all("Old GCC wording" not in (s.text or "") for s in chosen)  # superseded version never offered
