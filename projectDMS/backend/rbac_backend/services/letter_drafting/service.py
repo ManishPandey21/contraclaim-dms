@@ -117,6 +117,7 @@ _EXPORTED_ISSUED_STATUSES = frozenset(["exported", "issued"])
 
 
 from ..publication_policy import authoritative_fact_text, authoritative_summary
+from ...utils.search_patterns import exact_pattern
 
 
 class DraftRunService:
@@ -1275,7 +1276,7 @@ class DraftRunService:
         )
         raw_reference = request.reference.strip()
         normalized = normalize_letter_code(raw_reference)
-        exact_regex = f"^{raw_reference}$"
+        exact_regex = exact_pattern(raw_reference)
         doc_query = {
             "organization_id": request.organization_id,
             "project_id": request.project_id,

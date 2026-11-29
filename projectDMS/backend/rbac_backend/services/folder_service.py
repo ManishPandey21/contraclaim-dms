@@ -9,6 +9,7 @@ from bson import ObjectId
 from ..core.database import get_database
 from ..models.folder_models import FolderItem
 from ..utils.error_handler import FolderError
+from ..utils.search_patterns import literal_pattern
 
 
 class FolderService:
@@ -144,7 +145,7 @@ class FolderService:
         if not doc:
             raise FolderError("Folder item not found", 404)
         path = doc.get("path")
-        await col.delete_many({"path": {"$regex": f"^{path}"}})
+        await col.delete_many({"path": {"$regex": "^" + literal_pattern(path, max_chars=4096)}})
 
     async def get_folder_with_children(
         self, path: str, organization_id: Optional[str], project_id: Optional[str]

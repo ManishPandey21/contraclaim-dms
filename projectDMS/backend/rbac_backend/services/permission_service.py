@@ -31,6 +31,7 @@ from ..models.permission import (
 from ..utils.error_handler import BaseDomainError, ValidationError
 from ..utils.audit_logger import AuditLogger
 from .runtime_state import get_runtime_state
+from ..utils.search_patterns import literal_pattern
 
 logger = logging.getLogger(__name__)
 
@@ -406,13 +407,13 @@ class PermissionService:
             db = await self._get_db()
 
             # Build query
-            query = {}
+            query: Dict[str, Any] = {}
 
             # Search filter
             if filters.get("search"):
                 query["$or"] = [
-                    {"name": {"$regex": filters["search"], "$options": "i"}},
-                    {"description": {"$regex": filters["search"], "$options": "i"}}
+                    {"name": {"$regex": literal_pattern(filters["search"]), "$options": "i"}},
+                    {"description": {"$regex": literal_pattern(filters["search"]), "$options": "i"}}
                 ]
 
             # Category filter

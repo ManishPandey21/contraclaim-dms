@@ -8,6 +8,7 @@ from bson import ObjectId
 from ..core.database import get_database
 from ..models.email_group import EmailGroup, EmailGroupCreate, EmailGroupUpdate
 from ..utils.error_handler import EmailGroupError
+from ..utils.search_patterns import literal_pattern
 
 
 class EmailGroupService:
@@ -29,8 +30,8 @@ class EmailGroupService:
         criteria = {k: v for k, v in (filters or {}).items() if v is not None}
         if search := criteria.pop("search", None):
             criteria["$or"] = [
-                {"name": {"$regex": search, "$options": "i"}},
-                {"description": {"$regex": search, "$options": "i"}},
+                {"name": {"$regex": literal_pattern(search), "$options": "i"}},
+                {"description": {"$regex": literal_pattern(search), "$options": "i"}},
             ]
         criteria.setdefault("is_active", True)
         skip = max(pagination.get("skip", 0), 0)

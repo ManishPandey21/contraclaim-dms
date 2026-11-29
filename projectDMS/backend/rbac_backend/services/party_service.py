@@ -11,6 +11,7 @@ from ..core.database import get_database
 from ..models.party import Party, PartyType, PartyCreate, PartyUpdate, PartyResponse
 from ..utils.error_handler import PartyError, ValidationError
 from ..utils.audit_logger import AuditLogger
+from ..utils.search_patterns import literal_pattern
 
 logger = logging.getLogger(__name__)
 
@@ -140,9 +141,9 @@ class PartyService:
             # Search filter
             if filters.get("search"):
                 query["$or"] = [
-                    {"name": {"$regex": filters["search"], "$options": "i"}},
-                    {"contact_email": {"$regex": filters["search"], "$options": "i"}},
-                    {"city": {"$regex": filters["search"], "$options": "i"}}
+                    {"name": {"$regex": literal_pattern(filters["search"]), "$options": "i"}},
+                    {"contact_email": {"$regex": literal_pattern(filters["search"]), "$options": "i"}},
+                    {"city": {"$regex": literal_pattern(filters["search"]), "$options": "i"}}
                 ]
 
             # Type filter
@@ -204,9 +205,9 @@ class PartyService:
                     query,
                     {
                         "$or": [
-                            {"name": {"$regex": filters["search"], "$options": "i"}},
-                            {"contact_email": {"$regex": filters["search"], "$options": "i"}},
-                            {"city": {"$regex": filters["search"], "$options": "i"}}
+                            {"name": {"$regex": literal_pattern(filters["search"]), "$options": "i"}},
+                            {"contact_email": {"$regex": literal_pattern(filters["search"]), "$options": "i"}},
+                            {"city": {"$regex": literal_pattern(filters["search"]), "$options": "i"}}
                         ]
                     }
                 ]
