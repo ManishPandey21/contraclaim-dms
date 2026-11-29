@@ -32,6 +32,9 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Dict, Optional, Set
 
+# Host scripts import the app from the release checkout. Bytecode written
+# there would enter the next image build and fail release certification.
+sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from rbac_backend.retrieval.correspondence_payload import (  # noqa: E402
     POINT_LEGACY_ENVELOPE,
