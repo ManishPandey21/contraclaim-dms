@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Verification must not write bytecode into the release tree it certifies.
+export PYTHONDONTWRITEBYTECODE=1
 
 ROOT_DIR=${ROOT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
 ENV_FILE=${ENV_FILE:-"$ROOT_DIR/.env"}
@@ -756,6 +758,14 @@ fi
 if [[ -n "$worker_cid" ]]; then
   rar_enabled=$(container_env "$worker_cid" RAR_UPLOAD_ENABLED)
   allowed_doc_mimes=$(container_env "$worker_cid" ALLOWED_DOCUMENT_MIMES)
+  if [[ -z "$allowed_doc_mimes" ]]; then
+    # Unset in the environment means the code default applies; read the value
+    # the worker actually enforces instead of warning that nothing is visible.
+    allowed_doc_mimes=$(docker exec -e PYTHONDONTWRITEBYTECODE=1 "$worker_cid" python -c \
+      'from rbac_backend.core.config import settings; print(",".join(sorted(settings.ALLOWED_DOCUMENT_MIMES)))' \
+      2>/dev/null | tail -n 1 || true)
+    [[ -n "$allowed_doc_mimes" ]] && allowed_doc_mimes="${allowed_doc_mimes} (code default)"
+  fi
   pass "RAR_UPLOAD_ENABLED=${rar_enabled:-<unset>}"
   if [[ "$rar_enabled" == "true" || "$rar_enabled" == "True" ]]; then
     warn "RAR uploads are ENABLED; Task 0.4 requires positive ClamAV inner-member proof before this is permitted"
