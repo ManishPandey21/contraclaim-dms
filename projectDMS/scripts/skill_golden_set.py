@@ -34,6 +34,9 @@ from pathlib import Path
 from typing import Any, List
 
 REPOSITORY = Path(__file__).resolve().parents[2]
+# Host scripts import the app from the release checkout. Bytecode written
+# there would enter the next image build and fail release certification.
+sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 
 

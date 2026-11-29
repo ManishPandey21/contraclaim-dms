@@ -26,7 +26,8 @@ def _snapshot(db: FakeDB) -> dict:
 async def test_fresh_database_gets_every_version_and_summary_row() -> None:
     db = FakeDB()
     result = await upgrade(db, dry_run=False)
-    keys = {v.skill_key for v in system_skill_versions()}
+    # Phase 4B bundles some packs as drafts; 0002 seeds only the published ones.
+    keys = {v.skill_key for v in system_skill_versions() if v.status == "published"}
     assert {d["skill_key"] for d in db.skill_versions.docs} == keys
     assert {d["skill_key"] for d in db.skills.docs} == keys
     assert all(d["latest_published_version"] == "1.0.0" for d in db.skills.docs)
@@ -53,7 +54,8 @@ async def test_a_crash_after_the_version_insert_is_repaired_by_the_rerun(monkeyp
 
     monkeypatch.setattr(db.skills, "update_one", real_update)
     result = await upgrade(db, dry_run=False)
-    keys = {v.skill_key for v in system_skill_versions()}
+    # Phase 4B bundles some packs as drafts; 0002 seeds only the published ones.
+    keys = {v.skill_key for v in system_skill_versions() if v.status == "published"}
     assert {d["skill_key"] for d in db.skills.docs} == keys
     assert len(db.skill_versions.docs) == len(keys)
     assert result.warnings == []
