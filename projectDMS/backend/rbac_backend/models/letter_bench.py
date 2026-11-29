@@ -270,6 +270,9 @@ class SkillStep(BaseModel):
     error: Optional[str] = None
     parent_step_ids: List[str] = Field(default_factory=list)
     model: Optional[str] = None
+    # Model usage of this step: counts, timings, outcome, error type, estimated
+    # cost. Never prompt or output text (services/llm_usage.py).
+    usage: Optional[Dict[str, Any]] = None
     created_by: Optional[str] = None
     created_at: datetime = Field(default_factory=now_utc)
     completed_at: Optional[datetime] = None

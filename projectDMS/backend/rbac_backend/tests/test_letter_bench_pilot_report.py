@@ -77,3 +77,19 @@ def test_each_breach_is_counted() -> None:
 def test_runs_for_letters_not_on_the_bench_are_ignored() -> None:
     stray = _run(letter_id="other", board_version=None, approvals=_approvals("d", "r", "a"))
     assert _invariants([_board()], [stray])["approved_drafts_made_outside_the_bench"] == 0
+
+
+def test_model_usage_is_aggregated_per_letter_with_latency_percentiles() -> None:
+    steps = [
+        {"letter_id": "L1", "usage": {"calls": 1, "prompt_tokens": 1000, "cached_tokens": 200, "completion_tokens": 100,
+                                      "latency_ms": 800, "outcome": "ok", "model": "gpt-4o", "estimated_cost_usd": 0.004}},
+        {"letter_id": "L1", "usage": {"calls": 1, "prompt_tokens": 500, "cached_tokens": 0, "completion_tokens": 50,
+                                      "latency_ms": 1200, "outcome": "ok", "model": "gpt-4o", "estimated_cost_usd": 0.002}},
+        {"letter_id": "L2", "usage": {"calls": 0, "latency_ms": 3, "outcome": "degraded", "error_type": "TimeoutError",
+                                      "estimated_cost_usd": 0.0}},
+    ]
+    usage = report_module.build_report([_board()], [], steps)["model_usage"]
+    assert usage["model_calls"] == 2 and usage["prompt_tokens"] == 1500 and usage["cached_tokens"] == 200
+    assert usage["estimated_cost_usd"] == 0.006 and usage["median_estimated_cost_per_letter_usd"] == 0.003
+    assert usage["latency_ms_p50"] in {800, 1200} and usage["latency_ms_p95"] == 1200
+    assert usage["outcomes"] == {"ok": 2, "degraded": 1} and usage["error_types"] == {"TimeoutError": 1}

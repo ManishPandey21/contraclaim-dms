@@ -46,6 +46,37 @@ def _median(values: List[float]) -> Optional[float]:
     return round(statistics.median(values), 2) if values else None
 
 
+def _percentile(values: List[int], q: float) -> Optional[int]:
+    if not values:
+        return None
+    ordered = sorted(values)
+    return ordered[min(len(ordered) - 1, int(round(q * (len(ordered) - 1))))]
+
+
+def _usage(steps: List[Mapping[str, Any]]) -> Dict[str, Any]:
+    """Bench step usage (M0): counts, latency, outcomes and estimated cost, per letter."""
+    records = [s.get("usage") or {} for s in steps if s.get("usage")]
+    per_letter: Dict[str, float] = {}
+    for step in steps:
+        cost = (step.get("usage") or {}).get("estimated_cost_usd") or 0.0
+        per_letter[str(step.get("letter_id"))] = per_letter.get(str(step.get("letter_id")), 0.0) + float(cost)
+    latencies = [int(r.get("latency_ms") or 0) for r in records if r.get("calls")]
+    return {
+        "steps_with_usage": len(records),
+        "model_calls": sum(int(r.get("calls") or 0) for r in records),
+        "prompt_tokens": sum(int(r.get("prompt_tokens") or 0) for r in records),
+        "cached_tokens": sum(int(r.get("cached_tokens") or 0) for r in records),
+        "completion_tokens": sum(int(r.get("completion_tokens") or 0) for r in records),
+        "estimated_cost_usd": round(sum(float(r.get("estimated_cost_usd") or 0) for r in records), 4),
+        "median_estimated_cost_per_letter_usd": round(statistics.median(per_letter.values()), 4) if per_letter else None,
+        "latency_ms_p50": _percentile(latencies, 0.5),
+        "latency_ms_p95": _percentile(latencies, 0.95),
+        "outcomes": dict(Counter(str(r.get("outcome")) for r in records)),
+        "error_types": dict(Counter(str(r.get("error_type")) for r in records if r.get("error_type"))),
+        "models": dict(Counter(str(r.get("model")) for r in records if r.get("model"))),
+    }
+
+
 def build_report(
     boards: Iterable[Mapping[str, Any]],
     runs: Iterable[Mapping[str, Any]],
@@ -143,6 +174,7 @@ def build_report(
             "by_status": dict(Counter(str(s.get("status")) for s in steps)),
             "degraded": sum(1 for s in steps if s.get("degraded")),
         },
+        "model_usage": _usage(steps),
         "timing_hours": {
             "median_open_to_composed": _median(to_compose),
             "median_open_to_final_approval": _median(to_approval),
@@ -155,7 +187,7 @@ def build_report(
             "approval_chain_with_repeated_actor": self_approved,
         },
         "not_recorded_in_database": [
-            "token use and cost per letter (read the provider dashboard; Phase 2 adds per-call usage)",
+            "model usage of the governed run pipeline's own calls (incoming analysis, guardrails); Bench steps are recorded",
             "assertion extraction accuracy, party attribution, citation correctness (reviewer log)",
             "user feedback (pilot feedback form)",
         ],

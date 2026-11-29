@@ -1009,6 +1009,7 @@ class LetterBenchService:
             error=result.error,
             parent_step_ids=list(parents),
             model=result.model,
+            usage=getattr(result, "usage", None) or None,
             created_by=user_id,
             completed_at=_now(),
         )

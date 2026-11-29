@@ -4,6 +4,7 @@ import logging
 from typing import Optional
 
 from ..config.document_processing_config import DocumentProcessingConfig
+from ..services import llm_usage
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,9 @@ class LLMGenerator:
                     ],
                     max_tokens=max_tokens,
                     temperature=0.2,
+                )
+                llm_usage.record(
+                    "openai", model or self._model, getattr(completion, "usage", None)
                 )
                 content = completion.choices[0].message.content
                 return content or ""
