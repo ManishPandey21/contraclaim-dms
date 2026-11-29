@@ -18,6 +18,9 @@ import sys
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+# Host scripts import the app from the release checkout. Bytecode written
+# there would enter the next image build and fail release certification.
+sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "backend"))
 
 from rbac_backend.services.operations_health import DEFAULT_VOLUME_LABELS, build_backup_health  # noqa: E402
