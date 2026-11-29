@@ -184,6 +184,9 @@ jobs:
           ENCLOSURE_CHILD_MONGODB_URI: mongodb://localhost:27018/?replicaSet=rs0&directConnection=true
           # FU-1: rejoinder permission receipt commit vs stale-receipt cleanup.
           ARBITRATION_PERMISSION_RECEIPTS_MONGODB_URI: mongodb://localhost:27018/?replicaSet=rs0&directConnection=true
+          # Letter Bench pilot controls: rollout x RBAC x approval gate over real
+          # JWT, PolicyService and Mongo (no dependency overrides).
+          LETTER_BENCH_PILOT_MONGODB_URI: mongodb://localhost:27018/?replicaSet=rs0&directConnection=true
         # Every real-Mongo module is in this list or excused by name, with a
         # reason, in test_ci_real_mongo_coverage.py: a module in neither is red.
         # That is how the reprojection review, source-mutation and
@@ -202,6 +205,7 @@ jobs:
             backend/rbac_backend/tests/integration/test_child_documents_mongo.py
             backend/rbac_backend/tests/integration/test_enclosure_child_processing_mongo.py
             backend/rbac_backend/tests/integration/test_contract_master_policy_mongo.py
+            backend/rbac_backend/tests/integration/test_letter_bench_pilot_mongo.py
             backend/rbac_backend/tests/integration/test_contract_master_routes_mongo.py
             backend/rbac_backend/tests/integration/test_contract_migration_claim_mongo.py
             backend/rbac_backend/tests/integration/test_contract_promotion_mongo.py

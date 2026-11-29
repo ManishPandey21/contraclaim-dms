@@ -15,6 +15,9 @@ and needs explicit owner approval. Production runs `d090a281` with
 | P4 | Named reviewers and approvers have read section 4 (safeguards) | Owner confirmation |
 | P5 | A fresh backup exists, and the rollback images are tagged for the release that is live at activation | Release runbook sections 2–3 |
 | P6 | The contract documents for the pilot project are ingested, their clauses extracted, and not held | `contract_clauses` for the project have `is_current` and `is_authorised_for_ai` set; no held documents among the GCC, SCC and ER |
+| P7 | The pilot organisation's subscription plan includes the drafting features | Its `subscriptions` row has a plan with `feature.drafting.enabled` (for example `claims_commercial_desk`). `dms_enterprise` does **not** include drafting: every drafting call is refused with "Drafting service is not active" (found by the integration suite) |
+| P8 | Drafters, reviewers and approvers are ContraClaim staff with an active expert allocation to the pilot organisation and project | `PolicyService` admits a client user only to `drafting.request.create` and `drafting.skill.read`; everything else (viewing the Bench, drafting, reviewing, approving) needs `account_type=contraclaim_staff` plus an `expert_allocations` row (`status=active`, organisation, project or null, `permissions_granted` or `assignment_role`). The allow-list never replaces this |
+| P9 | The configured model provider and its data-handling terms are authorised for this organisation's documents | Written confirmation from the organisation before any real correspondence is drafted; until then, synthetic or consented anonymised letters only |
 
 ## 2. Proposed pilot configuration (owner to fill in and confirm)
 
@@ -24,9 +27,9 @@ The organisation is the owner's choice. Claude does not select one.
 |---|---|---|
 | Organisation | `<org id>` (`<name>`) | Exactly one |
 | Project(s) | `<project id>` | One project recommended: the one with the most complete contract ingestion |
-| Drafters | `<user ids>` | Roles holding `drafting.request.create`, `drafting.draft.create`, `drafting.draft.edit`, `drafting.draft.submit_for_review` |
-| Reviewers | `<user ids>` | `drafting.request.view`, `drafting.review.perform`, `drafting.review.approve`, `drafting.review.return_for_revision` |
-| Approver(s) | `<user ids>` | `drafting.final.approve` held by someone **other than** the drafter and the reviewer |
+| Drafters | `<user ids>` | ContraClaim staff with an expert allocation (P8); roles holding `drafting.request.create`, `drafting.draft.create`, `drafting.draft.edit`, `drafting.draft.submit_for_review` |
+| Reviewers | `<user ids>` | ContraClaim staff with an allocation; `drafting.request.view`, `drafting.review.perform`, `drafting.review.approve`, `drafting.review.return_for_revision` |
+| Approver(s) | `<user ids>` | ContraClaim staff with an allocation; `drafting.final.approve` held by someone **other than** the drafter and the reviewer |
 | Knowledge sources | Contract clauses (GCC, SCC, ER) of the pilot project; prior correspondence in the letter's thread; the incoming letter itself | Phase 1 grounding checks only against these. No project records (EOT, hindrance, IPC) are retrieved until Phase 2 |
 | Skill administration | Super Admin only | No pilot role is granted `drafting.skill.publish` or `drafting.skill.bind` |
 | Pilot length | 4 weeks or 40 letters, whichever comes first | |
