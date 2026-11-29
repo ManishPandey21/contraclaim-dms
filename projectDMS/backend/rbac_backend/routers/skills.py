@@ -36,13 +36,26 @@ from ..services.upload_streaming import read_upload_within_limit
 from ..utils.error_handler import handle_exceptions
 from ..utils.rate_limiter import RateLimiter
 
-def require_bench_rollout() -> None:
+def require_bench_rollout(current_user: CurrentUser = Depends(get_current_user)) -> None:
     """The registry is dark while LETTER_BENCH_ROLLOUT_MODE is off, like every
     Bench route. System skills reach every organisation, and has_permission
     treats drafting.admin as covering drafting.skill.*, so without this a role
-    holding drafting.admin could import, publish or pin skills on deploy."""
-    if bench_rollout(None, settings).rollout_mode == "off":
-        raise HTTPException(status_code=404, detail="The Letter Bench is not enabled")
+    holding drafting.admin could import, publish or pin skills on deploy.
+
+    In canary mode it is dark for everyone outside the pilot (organisation and,
+    when set, user allow-list). Super Admin keeps access: system skills are
+    administered from outside any organisation."""
+    availability = bench_rollout(
+        getattr(current_user, "organization_id", None),
+        settings,
+        user_id=str(getattr(current_user, "id", "") or ""),
+    )
+    if availability.enabled:
+        return
+    is_superadmin = "superadmin" in {str(r).lower() for r in (getattr(current_user, "roles", None) or [])}
+    if availability.rollout_mode == "canary" and is_superadmin:
+        return
+    raise HTTPException(status_code=404, detail="The Letter Bench is not enabled")
 
 
 router = APIRouter(prefix="/skills", tags=["skills"], dependencies=[Depends(require_bench_rollout)])

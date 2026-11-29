@@ -26,7 +26,7 @@ import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set
 
 from bson import ObjectId
 from fastapi import HTTPException
@@ -110,20 +110,42 @@ def _untrusted(text: Optional[str], limit: int = MAX_MATERIAL_CHARS) -> str:
     return _CLOSING_TAGS.sub("[tag removed]", str(text or ""))[:limit]
 
 
-def bench_rollout(tenant_id: Optional[str], config: Any = settings) -> BenchAvailability:
-    """Server-authoritative rollout decision. No client flag can bypass it."""
+def _allow_list(config: Any, name: str) -> Set[str]:
+    return {item.strip() for item in str(getattr(config, name, "") or "").split(",") if item.strip()}
+
+
+def bench_rollout(
+    tenant_id: Optional[str],
+    config: Any = settings,
+    *,
+    user_id: Optional[str] = None,
+    project_id: Optional[str] = None,
+    enforce_project: bool = False,
+) -> BenchAvailability:
+    """Server-authoritative rollout decision. No client flag can bypass it.
+
+    In canary mode the organisation must be allow-listed. A pilot can be
+    narrowed further: when LETTER_BENCH_CANARY_USER_IDS is set only those users
+    are admitted (a caller who names no user is refused), and when
+    LETTER_BENCH_CANARY_PROJECT_IDS is set a letter must belong to one of those
+    projects. The project is checked wherever a letter or source record is in
+    hand (``enforce_project``); the availability hint has no letter, so it
+    answers for the organisation and user only. Primary ignores the lists.
+    """
     mode = str(getattr(config, "LETTER_BENCH_ROLLOUT_MODE", "off") or "off").lower()
     if mode not in VALID_BENCH_MODES:
         mode = "off"
     if mode == "primary":
         return BenchAvailability(enabled=True, rollout_mode=mode)
     if mode == "canary":
-        allowed = {
-            item.strip()
-            for item in str(getattr(config, "LETTER_BENCH_CANARY_TENANT_IDS", "") or "").split(",")
-            if item.strip()
-        }
-        return BenchAvailability(enabled=bool(tenant_id and str(tenant_id) in allowed), rollout_mode=mode)
+        enabled = bool(tenant_id and str(tenant_id) in _allow_list(config, "LETTER_BENCH_CANARY_TENANT_IDS"))
+        users = _allow_list(config, "LETTER_BENCH_CANARY_USER_IDS")
+        if users and str(user_id or "") not in users:
+            enabled = False
+        projects = _allow_list(config, "LETTER_BENCH_CANARY_PROJECT_IDS")
+        if enforce_project and projects and str(project_id or "") not in projects:
+            enabled = False
+        return BenchAvailability(enabled=enabled, rollout_mode=mode)
     return BenchAvailability(enabled=False, rollout_mode=mode)
 
 
@@ -217,10 +239,16 @@ class LetterBenchService:
         if organization_id and str(organization_id) != str(own or ""):
             if not self.drafts.policy_service.scope_service.is_superadmin(current_user):
                 organization_id = own
-        return self.availability(organization_id or own)
+        return bench_rollout(organization_id or own, self.config, user_id=_user_id(current_user))
 
-    def ensure_enabled(self, tenant_id: Optional[str]) -> None:
-        if not self.availability(tenant_id).enabled:
+    def ensure_enabled(self, tenant_id: Optional[str], current_user: Any, project_id: Optional[str]) -> None:
+        """Every Bench read and write passes here with the letter's own
+        organisation and project and the caller, so a pilot narrowed to users or
+        projects is enforced on the server, not by hiding the screen."""
+        availability = bench_rollout(
+            tenant_id, self.config, user_id=_user_id(current_user), project_id=project_id, enforce_project=True
+        )
+        if not availability.enabled:
             raise HTTPException(status_code=404, detail="The Letter Bench is not enabled for this organisation")
 
     async def _authorize(
@@ -237,7 +265,11 @@ class LetterBenchService:
             "write" if permission else "read",
             drafting_permission=permission or "drafting.request.view",
         )
-        self.ensure_enabled(str(getattr(letter, "organization_id", "") or ""))
+        self.ensure_enabled(
+            str(getattr(letter, "organization_id", "") or ""),
+            current_user,
+            str(getattr(letter, "project_id", "") or "") or None,
+        )
         if permission and str(getattr(letter, "status", "") or "").lower() in READ_ONLY_STATUSES:
             raise HTTPException(
                 status_code=409,
@@ -439,7 +471,7 @@ class LetterBenchService:
 
         if not organization_id:
             raise HTTPException(status_code=422, detail="The source record has no organisation")
-        self.ensure_enabled(organization_id)
+        self.ensure_enabled(organization_id, current_user, project_id)
         await self.drafts.policy_service.authorize(
             current_user,
             "drafting.request.create",
@@ -1957,16 +1989,56 @@ def _reorder(assertions: List[Assertion]) -> None:
         assertion.order = index
 
 
+async def _unavailable_sources(db: Any, run: DraftRun) -> List[str]:
+    """Document ids the draft was built from that may no longer be consumed.
+
+    The grounding check ran against these documents at compose time. If one
+    has since been deleted, held for review or marked duplicate, the support it
+    gave no longer stands, so approval waits for a fresh compose.
+    """
+    ids = {str(s.document_id) for s in (run.sources or []) if getattr(s, "document_id", None)}
+    incoming = (run.inputs or {}).get("incoming_document_id")
+    if incoming:
+        ids.add(str(incoming))
+    missing: List[str] = []
+    for document_id in sorted(ids):
+        candidates: List[Any] = [document_id]
+        try:
+            candidates.append(ObjectId(document_id))
+        except Exception:
+            pass
+        document = await db.documents.find_one({"_id": {"$in": candidates}})
+        if not is_consumable(document):
+            missing.append(document_id)
+    return missing
+
+
 async def bench_approval_blockers(db: Any, run: DraftRun) -> List[str]:
-    """Why a Bench-composed run may not be approved yet. Empty for non-Bench runs."""
-    if db is None or getattr(run, "board_version", None) is None:
+    """Why a run may not be approved yet. Empty for letters never on the Bench."""
+    if db is None:
         return []
     doc = await db[BOARDS].find_one({"letter_id": str(run.letter_id)})
+    if getattr(run, "board_version", None) is None:
+        # A run made outside the Bench (a wizard revision or a fresh wizard
+        # draft) carries no grounding check. On a letter drafted on the Bench,
+        # approving it would skip the check the Bench exists to enforce.
+        if doc:
+            return [
+                "This letter is being drafted on the Letter Bench, and this draft was made outside it, "
+                "so its facts were never checked. Compose the reply on the Letter Bench and approve that draft."
+            ]
+        return []
     if not doc:
         # A Bench-composed run whose board is gone cannot be checked: refuse.
         return ["The Letter Bench board for this draft is missing; compose the reply again."]
     board = PositionBoard(**doc)
     blockers: List[str] = []
+    unavailable = await _unavailable_sources(db, run)
+    if unavailable:
+        blockers.append(
+            f"{len(unavailable)} source document(s) used for this draft are no longer available "
+            "(deleted, held for review or marked duplicate). Compose the reply again."
+        )
     if board.stage != "composed":
         blockers.append("The reply was edited after this draft was composed. Compose it again before approval.")
     draft_text = (run.draft_artifact.draft_letter if run.draft_artifact else "") or ""
