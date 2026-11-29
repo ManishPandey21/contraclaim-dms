@@ -34,6 +34,7 @@ from pymongo.errors import DuplicateKeyError
 
 from ...core.config import settings
 from ...models.letter import Letter
+from ..assertion_evidence import AssertionEvidence, render_passages, select_for_assertion
 from ...models.letter_bench import (
     VERDICT_LABELS,
     Assertion,
@@ -65,6 +66,7 @@ from ...models.letter_drafting import (
     DraftRun,
     DraftRunCreateRequest,
     IncomingLetterAnalysis,
+    SourceEvidence,
     UserDirectionAnswer,
     ValidationFinding,
 )
@@ -167,12 +169,16 @@ class BenchRunContext:
         sender_texts: Optional[List[str]] = None,
         user_inputs: Optional[List[str]] = None,
         confirmations: Optional[List[Any]] = None,
+        evidence: Optional[List[SourceEvidence]] = None,
     ) -> None:
         # Grounding inputs: what the sender wrote (backs only attributed
         # statements), what the user stated, and reviewer confirmations.
         self.sender_texts = list(sender_texts or [])
         self.user_inputs = list(user_inputs or [])
         self.confirmations = list(confirmations or [])
+        # Clause passages the paragraphs were written from: the grounding check
+        # must match the draft against what the model was shown.
+        self.evidence = list(evidence or [])
         self.draft_letter = draft_letter
         self.integrity_notes = integrity_notes
         self.plan = plan
@@ -217,6 +223,7 @@ class LetterBenchService:
         registry: Optional[SkillRegistry] = None,
         executor: Optional[SkillExecutor] = None,
         config: Any = settings,
+        evidence: Optional[AssertionEvidence] = None,
     ) -> None:
         from .service import DraftRunService  # local import: service imports this module
 
@@ -225,6 +232,7 @@ class LetterBenchService:
         self.drafts = draft_service or DraftRunService(db)
         self.registry = registry or SkillRegistry(db)
         self.executor = executor or SkillExecutor(self.drafts.prompt_registry)
+        self.evidence = evidence or AssertionEvidence(db)
         self.boards = db[BOARDS]
         self.steps = db[STEPS]
 
@@ -1690,6 +1698,12 @@ class LetterBenchService:
         notes: List[str] = []
         degraded: List[str] = []
         left_stale: List[str] = []
+        # The clause words the reply may rely on, retrieved for THIS actor from
+        # the letter's own organisation and project before anything is written.
+        ledger, evidence_warnings = await self.evidence.clause_ledger(
+            board.organization_id, board.project_id, current_user
+        )
+        notes.extend(f"Evidence: {warning}" for warning in evidence_warnings)
 
         for assertion in sorted(board.assertions, key=lambda item: item.order):
             current = by_assertion.get(assertion.assertion_id)
@@ -1712,6 +1726,11 @@ class LetterBenchService:
                 and not step.stale
             ]
             fallback_output = logic.fallback_paragraph(assertion, board.role)
+            passages = select_for_assertion(
+                ledger,
+                assertion.quoted_text,
+                [check.clause_number for check in assertion.clause_checks if check.clause_number],
+            )
             step = await self._execute(
                 letter_id=letter_id,
                 version=version,
@@ -1727,6 +1746,9 @@ class LetterBenchService:
                     # written from the old result must not be served from the cache.
                     "evaluations": [canonical_hash(item.output) for item in evaluations],
                     "clause_checks": [check.model_dump() for check in assertion.clause_checks],
+                    # The passages, not their ids: a clause re-extracted with new
+                    # words must produce a new paragraph, not a cached one.
+                    "evidence": [canonical_hash([p.source_id, p.text]) for p in passages],
                 },
                 payload={
                     "verdict_label": VERDICT_LABELS.get(assertion.verdict or "", "Undecided"),
@@ -1741,11 +1763,7 @@ class LetterBenchService:
                         for item in evaluations
                     )
                     or "None.",
-                    "sources": "\n".join(
-                        f"- Clause {check.clause_number}" + (f" ({check.title})" if check.title else "")
-                        for check in assertion.clause_checks
-                        if check.state == "found"
-                    )
+                    "sources": render_passages(passages, lambda text: _untrusted(text, 1500))
                     or "No contract clause sources are available. Use [CONFIRM: ...] for clause wording.",
                 },
                 fallback=_constant(fallback_output),
@@ -1769,6 +1787,7 @@ class LetterBenchService:
                 step_id=step.step_id,
                 degraded=step.degraded,
                 clause_refs=[str(ref) for ref in output.get("clause_refs") or []],
+                source_ids=[p.source_id for p in passages],
             )
 
         framing = logic.framing_paragraphs(board, board.reply_paragraphs)
@@ -1858,6 +1877,9 @@ class LetterBenchService:
             ),
             current_user,
             bench=BenchRunContext(
+                # Only passages still in the current ledger: a clause withdrawn since a
+                # frozen paragraph was written no longer supports it.
+                evidence=[s for s in ledger if s.source_id in {i for p in paragraphs for i in p.source_ids}],
                 draft_letter=logic.assemble_letter(board),
                 integrity_notes=(
                     "Composed on the Letter Bench from locked positions, one paragraph per assertion.\n"

@@ -496,7 +496,13 @@ class DraftRunService:
                     raw_model_output=bench.draft_letter,
                     model_name="letter_bench",
                 )
-                working_sources = self._with_source_hashes(sources)
+                # The clause passages each paragraph was written from join the
+                # ledger, so the citation check and the grounding check judge the
+                # draft against what the model was actually shown.
+                known = {s.source_id for s in sources}
+                working_sources = self._with_source_hashes(
+                    [*sources, *(e for e in bench.evidence if e.source_id not in known)]
+                )
                 validation = self._merge_reports(
                     self.validator.critique(artifact, role, working_sources, finalized=request.finalized),
                     self.validator.strategy_alignment(artifact, plan),

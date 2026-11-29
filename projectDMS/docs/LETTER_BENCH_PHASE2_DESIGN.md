@@ -1,0 +1,189 @@
+# Letter Bench Phase 2: evidence-backed contractual drafting
+
+Status: design plus milestone M1 (first slice) on
+`feature/letter-bench-phase2-evidence-grounding`. Independent release scope,
+based on the deployed release `d090a281`, the pilot controls and the deploy
+hardening. Nothing here is deployed.
+
+## 1. Problem
+
+Phase 1 writes each reply paragraph from the assertion, the decided position
+and the numbers and titles of the clauses the sender cited. No passage text
+reaches the model. A model asked to justify a position with nothing to cite
+invents the justification. The Phase 1 grounding check then judges the draft
+against a different ledger: the first 60 eligible clause rows, of which the top
+6 are kept. Those may not include the clauses in dispute (`context.py`
+`_clause_record_sources`).
+
+Phase 2 makes the reply argue from the project's own records, and verifies the
+meaning of what it says, not only the words.
+
+## 2. What is reused (audit of the existing architecture, 2026-11-29)
+
+| Need | Existing seam (reused) | Gap closed in Phase 2 |
+|---|---|---|
+| Who may see which contract documents | `resolve_authorized_project_universe` (`contract_scope_resolver.py:494`). Checks actor entitlement, then applicability ∩ canonical document ∩ consumable ∩ projection-current, and fails closed. Already used by letter v2, arbitration and LangGraph | None. It is the authority |
+| Clause records | `contract_clauses` (`models/contract_clause.py`): `clause_no`, `parent_clause_no`, `document_type`, `is_current`, `is_superseded`, `is_authorised_for_ai`, text, pages | `document_type` is a free string; normalise GCC, SCC, PC, ER and Spec at read time |
+| Amendments and precedence | `LegalEffectKind` OVERRIDE/SUPERSEDE (`models/contract_document.py:133`), `resolve_precedence` (`contract_qa_evidence.py:122`, no production caller yet). SCC→GCC `MODIFIED_BY` edges in FalkorDB | Use `resolve_precedence` plus `LegalEffect`, never graph edges or score. Show "unresolved" when it cannot decide |
+| Correspondence thread | `ConversationService.get_authorized_conversation_chain` (scoped in the query) | Use the letter **body** (`consumable_fact_text`), not `summary` |
+| Documents and correspondence search | `RetrievalService.search` (RAG_FUSION, Qdrant, org filter in the store) | Move publication blocking into the store filter; unresolvable documents count as blocked for drafting |
+| Registers | `ArbitrationContextBuilder._register_sources`: claims, variations, IPC (re-authorised), BG; key dates; `delay_events` (hindrance); chronology `pleading_context` | Lift into the shared façade; rank rows by relevance, not "latest 5" |
+| Passage model | `SourceEvidence` (`models/letter_drafting.py:491`), `EvidenceLedgerEntry` with adapters | None. Every consumer speaks `SourceEvidence` |
+| Strict LLM calls | `SkillExecutor` (schema-validated JSON, deterministic fallback, degraded marking, prompt versions) | Used for the semantic verifier, which needs a new output schema |
+| Reviewer UI | `GroundingPanel`, `ReplyComposer` | Evidence panels and statement-level actions |
+
+Nothing new is introduced as a retrieval store, knowledge base or citation
+format.
+
+## 3. Architecture
+
+```
+incoming letter ──► dissect (Phase 1) ──► assertions (who said it, cited clauses, quoted text)
+                                                │
+                              ┌─────────────────┴──────────────────┐
+                              │  AssertionEvidence (shared façade) │  services/assertion_evidence.py
+                              │   authority: universe resolver,    │
+                              │   conversation chain, document     │
+                              │   scope, all inside the query      │
+                              │   sources: clauses (M1) ─► thread, │
+                              │   registers, documents (M2)        │
+                              └─────────────────┬──────────────────┘
+                                                │ SourceEvidence (passage text, document, page, type)
+                     ┌──────────────────────────┼───────────────────────────┐
+                     ▼                          ▼                           ▼
+            assessment per assertion     paragraph prompt (sources)   run ledger (same passages)
+            (M3: 11-field table)                                            │
+                                                                            ▼
+                                       deterministic grounding (Phase 1) ─► semantic verifier (M4)
+                                                                            │  (can only downgrade)
+                                                                            ▼
+                                                     approval gate (Phase 1 + pilot controls)
+```
+
+Invariants:
+1. Organisation and project come from the record being drafted, never from the request.
+2. Authority is part of the query. No retrieval result is filtered for authority afterwards.
+3. The paragraph prompt, the run ledger and the grounding check use the **same** passages.
+4. Semantic verification can only downgrade a status. It never upgrades one, and it never overrides access control or the approval gate.
+5. When a check is uncertain, the outcome is human review, never a pass.
+
+## 4. Per-assertion contractual assessment (M3)
+
+For each assertion the Bench produces, and the reviewer sees:
+
+| # | Field | Source |
+|---|---|---|
+| 1 | Incoming assertion (verbatim) | Dissect |
+| 2 | Party making it | Letter metadata (sender) plus the board role; attribution check (M4) |
+| 3 | Relevant provisions, with SCC amendments applied | Façade clauses plus `resolve_precedence` |
+| 4 | Supporting evidence | Façade passages that the verifier rates as supporting |
+| 5 | Contradicting evidence | Passages the verifier rates as contradicting; never dropped |
+| 6 | Previous contractual position | Our earlier letters in the thread (`previous_position` sources) |
+| 7 | Missing information | Facts the response needs but no passage gives |
+| 8 | Proposed response | Paragraph (decided position plus reasons from 3–6) |
+| 9 | Citations | Source ids → document, page, passage (clickable) |
+| 10 | Facts requiring confirmation | `[CONFIRM: what and where]` items, plus unsupported statements |
+| 11 | Risks and reservations | Skill output plus the contradicting evidence |
+
+Statement classes, extending the Phase 1 classes:
+- documentary fact;
+- party assertion (Contractor, Engineer, Employer);
+- obligation;
+- interpretation;
+- Engineer's determination;
+- Employer's decision;
+- claim;
+- proposed argument;
+- assumption;
+- inference;
+- contradiction;
+- missing evidence;
+- user-confirmed.
+
+## 5. Semantic verification (M4)
+
+- **Input:** a statement, its candidate passages and the drafting side.
+- **Executor:** `SkillExecutor`, strict, with output schema `grounding_judge.v1`:
+  - `verdict` (supports / partially / contradicts / insufficient);
+  - `attributed_party`, `party_correct`;
+  - `dates_amounts_match`;
+  - `causation_supported`;
+  - `chronology_consistent`;
+  - `entitlement_supported`;
+  - `omitted_contrary_evidence`;
+  - `rationale`.
+- **Combination with the deterministic status:** the final status is the more severe of the deterministic status and the verifier status.
+  - `insufficient` or a degraded call → `partially_supported` with a review flag (never `supported`).
+  - The verifier never reads documents itself: it gets only the passages the façade authorised.
+- **Recorded on the statement:** model, prompt version and rationale.
+- **Detects:**
+  - unsupported, partial and contradicted statements;
+  - wrong party attribution;
+  - wrong dates and amounts;
+  - wrong clause interpretation (passage vs paraphrase);
+  - fabricated references (deterministic, Phase 1);
+  - unsupported causation;
+  - wrong chronology;
+  - unsupported entitlement;
+  - wrong statements about prior determinations;
+  - omitted contrary evidence (a contradicting passage exists, but the paragraph does not engage with it).
+- **Not a proof.** A valid citation never establishes truth on its own.
+
+## 6. Reuse across modules (M6)
+
+The façade is `services/assertion_evidence.py`. It is not Bench-specific. It
+takes an organisation, a project, an actor and a query (assertion text plus
+cited clauses), and returns `SourceEvidence`. Claim Bench, Arbitration Bench,
+EOT and Key Date, determinations, briefs and position papers call the same
+function. Arbitration's richer register code moves behind it rather than being
+copied. No unrelated branch is merged to achieve this. Each consumer adopts it in
+its own release.
+
+## 7. User experience (M5)
+
+- Incoming letter and reply side by side.
+- An assertion-by-assertion panel showing the 11 fields.
+- Supporting and contradicting evidence panels; each citation opens the source passage at its page.
+- Clause text with the SCC amendment shown inline, and a "precedence unresolved" badge where `resolve_precedence` cannot decide.
+- Missing-evidence alerts.
+- Attribution warnings.
+- Paragraph-level regeneration (exists).
+- Evidence selection and replacement: the reviewer removes a passage or adds one from a scoped search, and the paragraph recomposes.
+- Statement-level confirm, replace or reject, with a recorded basis.
+- An audit and revision history.
+
+## 8. Milestones and acceptance criteria
+
+| M | Scope | Acceptance (all must pass) | Status |
+|---|---|---|---|
+| M0 | Per-call token and latency capture for Bench steps (`SkillStep.usage`) | Pilot report shows tokens and cost per letter; tests | Planned |
+| **M1** | Façade v1 with clauses: actor-scoped universe in the query, cited clause first, lexical relevance, budget. Paragraph prompt carries clause words. Run ledger and grounding use the same passages. A clause withdrawn since a frozen paragraph stops supporting it | Tests: ineligible document, another org, another project, not current and not AI-authorised are never read; an unresolvable universe gives no evidence plus a warning; the cited clause reaches only its assertion's prompt; the provision is grounded `supported` against the passage | **Done (this branch)** |
+| M2 | Façade sources: authorised thread (body text), registers (key dates, EOT, hindrance `delay_events`, IPC, variations, claims), documents via `RetrievalService` with blocking in the store filter. Fixes S8 and S9 from the security disposition | Cross-organisation and cross-project tests per source; blocked or quarantined documents never returned; no `blocked_document_ids` post-filter on these paths; recall@4 ≥ 0.8 on the dev set | Planned |
+| M3 | Assessment table (11 fields); `resolve_precedence` for SCC over GCC; contradicting evidence kept | Each field populated or explicitly "none found"; precedence matches labelled cases; contradicting passages are never dropped | Planned |
+| M4 | Semantic verifier (`grounding_judge.v1`), attribution check, can only downgrade | Downgrade-only property test; party-misattribution recall ≥ 98% on dev; degraded becomes review | Planned |
+| M5 | UI (section 7), statement-level actions, audit events | Playwright: citation opens passage; confirm requires basis; replace evidence recomposes | Planned |
+| M6 | Evaluation on the held-out acceptance set (evaluation framework doc) | Targets in section 9 met, or each miss reported with cases | Planned |
+
+## 9. Release acceptance targets (proposed)
+
+| Metric | Target |
+|---|---|
+| Unsupported material fact detection recall | ≥ 95% |
+| Party attribution accuracy | ≥ 98% |
+| Claim assertion extraction recall | ≥ 95% |
+| Citation accuracy | ≥ 98% |
+| Fabricated references or clauses | 0 observed |
+| Unauthorised cross-organisation retrieval | 0 observed |
+| Unresolved material facts passing approval | 0 observed |
+| Approval bypass | 0 observed |
+| False-positive rate | ≤ 5% |
+
+These are release thresholds measured on a finite set, not guarantees. The
+reported numbers carry confidence intervals (evaluation framework).
+
+## 10. What M1 does not do yet
+
+- Only contract clauses are retrieved. Correspondence, registers and documents are M2.
+- Selection is lexical. A relevant clause that shares under 20% of the assertion's terms and is not cited is not offered.
+- No precedence resolution yet. An SCC clause and the GCC clause it amends are both offered when both match, without saying which governs.
+- No semantic verification, and no attribution check.
