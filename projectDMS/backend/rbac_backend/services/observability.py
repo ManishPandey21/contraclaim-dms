@@ -50,6 +50,7 @@ class ObservabilityRegistry:
     _arbitration_runtime_events_total: Dict[Tuple[str, str, str], int] = field(default_factory=dict)
     _arbitration_runtime_values: Dict[Tuple[str, str], float] = field(default_factory=dict)
     _vector_store_failures_total: Dict[Tuple[str, str], int] = field(default_factory=dict)
+    _email_sends_total: Dict[Tuple[str, str], int] = field(default_factory=dict)
     _dependency_health: Dict[str, float] = field(default_factory=dict)
 
     async def record_request(
@@ -241,6 +242,16 @@ class ObservabilityRegistry:
         async with self._lock:
             self._vector_store_failures_total[key] = self._vector_store_failures_total.get(key, 0) + 1
 
+    async def record_email_send(self, *, source: str, outcome: str) -> None:
+        """Count an outbound email by SMTP source and outcome (sent, failed, circuit_open).
+
+        Mail failures were only logged as warnings, so a rejected credential went
+        unnoticed for months; a rising failed count is the alerting signal.
+        """
+        key = (str(source or "unknown"), str(outcome or "unknown"))
+        async with self._lock:
+            self._email_sends_total[key] = self._email_sends_total.get(key, 0) + 1
+
     async def record_dependency_health(self, *, name: str, healthy: bool) -> None:
         async with self._lock:
             self._dependency_health[str(name)] = 1.0 if healthy else 0.0
@@ -265,6 +276,9 @@ class ObservabilityRegistry:
             "arbitration_runtime_event_total": sum(self._arbitration_runtime_events_total.values()),
             "arbitration_workflow_active_alerts": sum(1 for value in self._arbitration_workflow_alerts.values() if value),
             "vector_store_failure_total": sum(self._vector_store_failures_total.values()),
+            "email_send_failure_total": sum(
+                value for (_, outcome), value in self._email_sends_total.items() if outcome != "sent"
+            ),
             "dependency_health": dict(self._dependency_health),
         }
 
@@ -475,6 +489,15 @@ class ObservabilityRegistry:
         for (operation, namespace), value in sorted(self._vector_store_failures_total.items()):
             labels = _labels((("operation", operation), ("namespace", namespace)))
             lines.append(f"contractdms_vector_store_failures_total{labels} {value}")
+
+        lines.extend(
+            [
+                "# HELP contractdms_email_sends_total Outbound emails by SMTP source and outcome (sent, failed, circuit_open).",
+                "# TYPE contractdms_email_sends_total counter",
+            ]
+        )
+        for (source, outcome), value in sorted(self._email_sends_total.items()):
+            lines.append(f"contractdms_email_sends_total{_labels((('source', source), ('outcome', outcome)))} {value}")
 
         lines.extend(
             [

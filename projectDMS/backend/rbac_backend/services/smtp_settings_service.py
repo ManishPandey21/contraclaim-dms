@@ -5,7 +5,7 @@ import hashlib
 import logging
 import os
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -52,6 +52,38 @@ class SmtpRuntimeConfig:
     @property
     def login_required(self) -> bool:
         return bool(self.username and self.password)
+
+
+# Circuit breaker per SMTP server and credential. After repeated failures no
+# connection is attempted for a cool-down, so a rejected credential does not
+# turn every queued email into another failed login at the provider. A changed
+# credential is a different key, so a fix is tried at once.
+CIRCUIT_FAILURE_THRESHOLD = 3
+CIRCUIT_COOL_DOWN = timedelta(minutes=15)
+
+
+@dataclass
+class _SmtpCircuit:
+    failures: int = 0
+    open_until: Optional[datetime] = None
+
+
+_circuits: Dict[str, _SmtpCircuit] = {}
+
+
+def _circuit_key(config: SmtpRuntimeConfig) -> str:
+    credential = hashlib.sha256(f"{config.username or ''}\0{config.password or ''}".encode()).hexdigest()[:16]
+    return f"{config.source}|{config.host}|{config.port}|{credential}"
+
+
+def _circuit_for(config: SmtpRuntimeConfig) -> _SmtpCircuit:
+    return _circuits.setdefault(_circuit_key(config), _SmtpCircuit())
+
+
+async def _count_send(source: str, outcome: str) -> None:
+    from .observability import observability_registry
+
+    await observability_registry.record_email_send(source=source, outcome=outcome)
 
 
 def _coerce_object_id(value: str) -> ObjectId | str:
@@ -341,6 +373,12 @@ class SmtpSettingsService:
     async def send_message(self, message: EmailMessage, config: SmtpRuntimeConfig) -> bool:
         if not aiosmtplib:
             logger.warning("SMTP dependency unavailable; cannot send email source=%s", config.source)
+            await _count_send(config.source, "failed")
+            return False
+        circuit = _circuit_for(config)
+        now = datetime.now(timezone.utc)
+        if circuit.open_until is not None and circuit.open_until > now:
+            await _count_send(config.source, "circuit_open")
             return False
         smtp = None
         try:
@@ -357,6 +395,8 @@ class SmtpSettingsService:
                 await smtp.login(config.username, config.password)
             await smtp.send_message(message)
             await smtp.quit()
+            circuit.failures, circuit.open_until = 0, None
+            await _count_send(config.source, "sent")
             return True
         except Exception as exc:  # noqa: BLE001
             logger.warning(
@@ -372,6 +412,18 @@ class SmtpSettingsService:
                     await smtp.quit()
             except Exception:  # noqa: BLE001
                 pass
+            circuit.failures += 1
+            if circuit.failures >= CIRCUIT_FAILURE_THRESHOLD:
+                circuit.open_until = now + CIRCUIT_COOL_DOWN
+                logger.error(
+                    "SMTP circuit open for %s after %s consecutive failures: source=%s host=%s port=%s",
+                    CIRCUIT_COOL_DOWN,
+                    circuit.failures,
+                    config.source,
+                    config.host,
+                    config.port,
+                )
+            await _count_send(config.source, "failed")
             return False
 
     async def test_connection(self, config: SmtpRuntimeConfig) -> tuple[bool, str]:

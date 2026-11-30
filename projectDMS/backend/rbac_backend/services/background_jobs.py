@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from typing import Any, Callable, Dict, List, Optional
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from dataclasses import dataclass, field
 from uuid import uuid4
@@ -209,15 +209,79 @@ def get_background_processor() -> BackgroundJobProcessor:
         _background_processor = BackgroundJobProcessor()
     return _background_processor
 
+# Assignment alerts are retried with a per-item backoff and abandoned after a
+# capped number of attempts. Without this, a rejected mail credential made the
+# 30-second scanner retry the same alert on every pass, indefinitely.
+ALERT_MAX_ATTEMPTS = 8
+ALERT_BASE_BACKOFF = timedelta(minutes=1)
+ALERT_MAX_BACKOFF = timedelta(hours=6)
+
+
+def _as_aware(value: datetime) -> datetime:
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
+def _alert_fields(prefix: str) -> tuple[str, str, str]:
+    return f"{prefix}_alert_for", f"{prefix}_alert_failures", f"{prefix}_alert_retry_at"
+
+
+def _alert_on_hold(doc: Dict[str, Any], prefix: str, target: str, now: datetime) -> bool:
+    """True while an earlier failed alert to the same target is waiting or exhausted."""
+    for_key, failures_key, retry_key = _alert_fields(prefix)
+    if doc.get(for_key) != target:
+        return False  # never tried, or the target changed: a fresh alert
+    if int(doc.get(failures_key) or 0) >= ALERT_MAX_ATTEMPTS:
+        return True
+    retry_at = doc.get(retry_key)
+    return retry_at is not None and _as_aware(retry_at) > now
+
+
+async def _deliver_alert(
+    collection: Any,
+    doc: Dict[str, Any],
+    *,
+    prefix: str,
+    target: str,
+    message: Any,
+    send: Callable[[Any], Any],
+    on_success: Dict[str, Any],
+    now: datetime,
+) -> None:
+    """Send one alert; on failure record the attempt and when to try again."""
+    for_key, failures_key, retry_key = _alert_fields(prefix)
+    if await send(message):
+        await collection.update_one(
+            {"_id": doc["_id"]},
+            {"$set": on_success, "$unset": {for_key: "", failures_key: "", retry_key: ""}},
+        )
+        return
+    previous = int(doc.get(failures_key) or 0) if doc.get(for_key) == target else 0
+    failures = previous + 1
+    wait = min(ALERT_BASE_BACKOFF * (2 ** (failures - 1)), ALERT_MAX_BACKOFF)
+    await collection.update_one(
+        {"_id": doc["_id"]},
+        {"$set": {for_key: target, failures_key: failures, retry_key: now + wait}},
+    )
+    if failures >= ALERT_MAX_ATTEMPTS:
+        logger.error(
+            "Assignment alert abandoned after %s failed sends: kind=%s record=%s",
+            failures,
+            prefix,
+            doc.get("_id"),
+        )
+
+
 async def scan_and_alert_assignments(db):
     """
     Scans the database collections:
     1. letters: Trigger email alerts for new/reassigned drafters.
     2. letter_draft_assignments: Trigger email alerts for reviewers and overdue assignments.
+
+    Each query reads only records that still need an alert. A failed send is
+    retried after a doubling backoff and abandoned after ALERT_MAX_ATTEMPTS.
     """
     from ..services.email_service import EmailService
     from email.message import EmailMessage
-    from datetime import datetime, timezone
     from bson import ObjectId
 
     email_service = EmailService(db)
@@ -228,14 +292,19 @@ async def scan_and_alert_assignments(db):
 
     # Phase 1: Scan for new/reassigned drafters in 'letters' collection
     try:
-        cursor = db.letters.find({})
+        cursor = db.letters.find(
+            {
+                "assigned_to": {"$nin": [None, ""]},
+                "$expr": {"$ne": ["$assigned_to", "$last_notified_drafter"]},
+            }
+        )
         letters = await cursor.to_list(length=None)
         for letter in letters:
             assigned_to = letter.get("assigned_to")
             if not assigned_to:
                 continue
             last_notified = letter.get("last_notified_drafter")
-            if assigned_to != last_notified:
+            if assigned_to != last_notified and not _alert_on_hold(letter, "drafter", str(assigned_to), now):
                 user = await db.users.find_one({"_id": ObjectId(assigned_to) if ObjectId.is_valid(assigned_to) else assigned_to})
                 if user and user.get("email"):
                     msg = EmailMessage()
@@ -253,26 +322,37 @@ async def scan_and_alert_assignments(db):
                         f"Best regards,\nContraClaim DMS"
                     )
                     msg.set_content(body)
-                    sent = await email_service._send(msg)
-                    if sent:
-                        await db.letters.update_one(
-                            {"_id": letter["_id"]},
-                            {"$set": {"last_notified_drafter": assigned_to}}
-                        )
+                    await _deliver_alert(
+                        db.letters,
+                        letter,
+                        prefix="drafter",
+                        target=str(assigned_to),
+                        message=msg,
+                        send=email_service._send,
+                        on_success={"last_notified_drafter": assigned_to},
+                        now=now,
+                    )
     except Exception as e:
         logger.error(f"Error in scan_and_alert_assignments Phase 1 (drafters): {e}")
 
     # Phase 2: Scan for reviewer assignments in 'letter_draft_assignments' collection
     try:
-        cursor = db.letter_draft_assignments.find({
-            "status": "assigned",
-        })
+        cursor = db.letter_draft_assignments.find(
+            {
+                "status": "assigned",
+                "$or": [
+                    {"notified": {"$ne": True}},
+                    {"due_at": {"$ne": None}, "overdue_notified": {"$ne": True}},
+                ],
+            }
+        )
         assignments = await cursor.to_list(length=None)
         for assignment in assignments:
             reviewer_id = assignment.get("reviewer_user_id")
+            target = str(reviewer_id)
 
             # Scenario 2a: Send reviewer assignment alert
-            if not assignment.get("notified"):
+            if not assignment.get("notified") and not _alert_on_hold(assignment, "reviewer", target, now):
                 user = await db.users.find_one({"_id": ObjectId(reviewer_id) if ObjectId.is_valid(reviewer_id) else reviewer_id})
                 if user and user.get("email"):
                     msg = EmailMessage()
@@ -294,19 +374,22 @@ async def scan_and_alert_assignments(db):
                         f"Best regards,\nContraClaim DMS"
                     )
                     msg.set_content(body)
-                    sent = await email_service._send(msg)
-                    if sent:
-                        await db.letter_draft_assignments.update_one(
-                            {"_id": assignment["_id"]},
-                            {"$set": {"notified": True, "updated_at": now}}
-                        )
+                    await _deliver_alert(
+                        db.letter_draft_assignments,
+                        assignment,
+                        prefix="reviewer",
+                        target=target,
+                        message=msg,
+                        send=email_service._send,
+                        on_success={"notified": True, "updated_at": now},
+                        now=now,
+                    )
 
             # Scenario 2b: Overdue assignments alert
             due_at = assignment.get("due_at")
             if due_at and not assignment.get("overdue_notified"):
-                if due_at.tzinfo is None:
-                    due_at = due_at.replace(tzinfo=timezone.utc)
-                if now > due_at:
+                due_at = _as_aware(due_at)
+                if now > due_at and not _alert_on_hold(assignment, "overdue", target, now):
                     user = await db.users.find_one({"_id": ObjectId(reviewer_id) if ObjectId.is_valid(reviewer_id) else reviewer_id})
                     if user and user.get("email"):
                         msg = EmailMessage()
@@ -324,12 +407,16 @@ async def scan_and_alert_assignments(db):
                             f"Best regards,\nContraClaim DMS"
                         )
                         msg.set_content(body)
-                        sent = await email_service._send(msg)
-                        if sent:
-                            await db.letter_draft_assignments.update_one(
-                                {"_id": assignment["_id"]},
-                                {"$set": {"overdue_notified": True, "updated_at": now}}
-                            )
+                        await _deliver_alert(
+                            db.letter_draft_assignments,
+                            assignment,
+                            prefix="overdue",
+                            target=target,
+                            message=msg,
+                            send=email_service._send,
+                            on_success={"overdue_notified": True, "updated_at": now},
+                            now=now,
+                        )
     except Exception as e:
         logger.error(f"Error in scan_and_alert_assignments Phase 2 (reviewers): {e}")
 
