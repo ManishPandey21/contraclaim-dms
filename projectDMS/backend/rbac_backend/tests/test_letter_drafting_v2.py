@@ -121,8 +121,21 @@ class _FakeCollection:
 
     @staticmethod
     def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
+        # Equality plus the few operators the assignment scanner uses.
         for key, value in query.items():
-            if doc.get(key) != value:
+            if key == "$or":
+                if not any(_FakeCollection._matches(doc, branch) for branch in value):
+                    return False
+            elif key == "$expr":
+                left, right = (doc.get(str(f).lstrip("$")) for f in value["$ne"])
+                if left == right:
+                    return False
+            elif isinstance(value, dict) and set(value) <= {"$ne", "$nin"}:
+                if "$ne" in value and doc.get(key) == value["$ne"]:
+                    return False
+                if "$nin" in value and doc.get(key) in value["$nin"]:
+                    return False
+            elif doc.get(key) != value:
                 return False
         return True
 
