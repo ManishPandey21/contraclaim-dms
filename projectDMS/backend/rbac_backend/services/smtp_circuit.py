@@ -63,7 +63,7 @@ _local: Dict[str, Dict[str, Any]] = {}
 
 class SmtpCircuit:
     def __init__(self, db: Any) -> None:
-        self.collection = None
+        self.collection: Any = None
         if db is not None:
             try:
                 self.collection = db[COLLECTION]
@@ -107,7 +107,7 @@ class SmtpCircuit:
         if not doc or int(doc.get("failures") or 0) < CIRCUIT_FAILURE_THRESHOLD or doc.get("open_until") is None:
             return None
         open_until = _aware(doc["open_until"])
-        if open_until > now:
+        if open_until is not None and open_until > now:
             return open_until
         claimed = await self.collection.find_one_and_update(
             {

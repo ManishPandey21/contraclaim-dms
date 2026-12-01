@@ -565,16 +565,16 @@ class ObservabilityRegistry:
                 "# TYPE contractdms_assignment_alert_backlog gauge",
             ]
         )
-        for (kind, measure), value in sorted(self._assignment_alert_backlog.items()):
-            lines.append(f"contractdms_assignment_alert_backlog{_labels((('kind', kind), ('measure', measure)))} {value:.0f}")
+        for (kind, measure), gauge in sorted(self._assignment_alert_backlog.items()):
+            lines.append(f"contractdms_assignment_alert_backlog{_labels((('kind', kind), ('measure', measure)))} {gauge:.0f}")
         lines.extend(
             [
                 "# HELP contractdms_assignment_alert_scan Last assignment-alert scan (duration in ms, completion time).",
                 "# TYPE contractdms_assignment_alert_scan gauge",
             ]
         )
-        for measure, value in sorted(self._assignment_alert_scan.items()):
-            lines.append(f"contractdms_assignment_alert_scan{_labels((('measure', measure),))} {value:.3f}")
+        for measure, scan_value in sorted(self._assignment_alert_scan.items()):
+            lines.append(f"contractdms_assignment_alert_scan{_labels((('measure', measure),))} {scan_value:.3f}")
 
         lines.extend(
             [

@@ -166,7 +166,11 @@ KINDS: Dict[str, AlertKind] = {k.name: k for k in (DRAFTER, REVIEWER, OVERDUE)}
 
 
 def _record_age_reference(kind: AlertKind, doc: Dict[str, Any]) -> Optional[datetime]:
-    values = [_as_aware(doc.get(field)) for field in kind.timestamp_fields if isinstance(doc.get(field), datetime)]
+    values: List[datetime] = []
+    for field in kind.timestamp_fields:
+        value = _as_aware(doc.get(field))
+        if isinstance(value, datetime):
+            values.append(value)
     return max(values) if values else None
 
 
