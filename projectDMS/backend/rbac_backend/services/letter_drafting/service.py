@@ -2509,6 +2509,22 @@ class DraftRunService:
             )
         return approved
 
+    async def _revalidate_bench_draft(self, run: DraftRun, action: str) -> None:
+        """Re-run the Bench approval checks at an irreversible step.
+
+        Approval was checked against the sources and the board as they were
+        then. A source deleted, held or marked duplicate since, a newer compose,
+        or a board changed after composition means the approval no longer
+        describes a draft whose facts were checked: export and issue stop
+        until it is composed and approved again. Non-Bench letters are unaffected.
+        """
+        blockers = await bench_approval_blockers(getattr(self, "db", None), run)
+        if blockers:
+            raise HTTPException(
+                status_code=409,
+                detail=f"The approved draft must be revalidated before {action}: " + "; ".join(blockers),
+            )
+
     async def export_run(self, letter_id: str, run_id: str, current_user: Any) -> DraftRun:
         await self._load_and_authorize(
             letter_id,
@@ -2521,6 +2537,7 @@ class DraftRunService:
             raise HTTPException(status_code=404, detail="Draft run not found")
         if existing.status not in _FINALIZED_STATUSES:
             raise HTTPException(status_code=400, detail="Draft must be approved before export")
+        await self._revalidate_bench_draft(existing, "export")
         if existing.status in _EXPORTED_ISSUED_STATUSES and existing.exported_docx_file_id and existing.exported_pdf_file_id:
             return existing
         effect_key = f"{run_id}:export"
@@ -2589,6 +2606,7 @@ class DraftRunService:
             raise HTTPException(status_code=400, detail="Draft must be exported before issue")
         if existing.status == "issued":
             return existing
+        await self._revalidate_bench_draft(existing, "issue")
         if not existing.exported_docx_file_id or not existing.exported_pdf_file_id:
             raise HTTPException(
                 status_code=400,

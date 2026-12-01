@@ -299,6 +299,9 @@ class Settings(BaseSettings):
     # the engine flags above: off | canary (allow-listed tenants) | primary.
     LETTER_BENCH_ROLLOUT_MODE: str = Field(default="off", validation_alias="LETTER_BENCH_ROLLOUT_MODE")
     LETTER_BENCH_CANARY_TENANT_IDS: str = Field(default="", validation_alias="LETTER_BENCH_CANARY_TENANT_IDS")
+    # Optional pilot narrowing in canary mode; empty means no restriction at that level.
+    LETTER_BENCH_CANARY_PROJECT_IDS: str = Field(default="", validation_alias="LETTER_BENCH_CANARY_PROJECT_IDS")
+    LETTER_BENCH_CANARY_USER_IDS: str = Field(default="", validation_alias="LETTER_BENCH_CANARY_USER_IDS")
     DRAFT_ENGINE_GRAPH_VERSION: str = Field(default="v3", validation_alias="DRAFT_ENGINE_GRAPH_VERSION")
     DRAFT_ENGINE_STATE_SCHEMA_VERSION: int = Field(default=1, ge=1, validation_alias="DRAFT_ENGINE_STATE_SCHEMA_VERSION")
     DRAFT_ENGINE_PRODUCTION_ACCEPTED: bool = Field(default=False, validation_alias="DRAFT_ENGINE_PRODUCTION_ACCEPTED")
