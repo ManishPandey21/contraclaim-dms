@@ -109,8 +109,8 @@ def classify_smtp_error(exc: BaseException, stage: str) -> DeliveryResult:
             codes = [getattr(item, "code", None) for item in recipients]
         elif getattr(exc, "code", None) is not None:
             codes = [getattr(exc, "code")]
-        codes = [c for c in codes if isinstance(c, int)]
-        if codes and all(c >= 500 for c in codes):
+        numeric: List[int] = [c for c in codes if isinstance(c, int)]
+        if numeric and all(c >= 500 for c in numeric):
             return DeliveryResult.PERMANENT_FAILURE
     return DeliveryResult.TRANSIENT_FAILURE
 
