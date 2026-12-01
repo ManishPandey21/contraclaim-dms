@@ -821,6 +821,72 @@ Manual browser note:
 
 - Application-level login and opening a specific protected document viewer route were not manually completed in this session because no application credentials were provided. The deployed CSP/header state that caused the browser PDF block was verified live at the public gateway.
 
+## Production parity
+
+A production release must never contain a fix that the main line later loses.
+On 2026-11-29 the Letter Bench maintenance release shipped pilot controls and
+export/issue revalidation from PRs that targeted release branches. Main never
+received them, so a release cut from main would have dropped two security
+fixes. These rules prevent a repeat.
+
+**Production record.** After a release is promoted, create an annotated tag
+`prod-<what>-<YYYY-MM-DD>` (IST date of promotion) on the exact release commit,
+recording the certified image digests and the manifest, certification and
+receipt hashes. Push it to both remotes. Production releases form one line of
+history: each release is built from the previous release commit. So the
+current production commit is the `prod-*` tag that descends from all the
+others.
+
+**Backport ledger.** Every production tag gets an entry in
+`projectDMS/release/production_parity.yml` (`backport_ledger`). The entry
+names the owner, the PR that brings the release back to main, and a status
+(`open` or `complete`). Add the entry in the same change that creates the tag.
+Set it to `complete` only when the backport has merged into main.
+
+**Backport by merge.** Bring a production release into main by merging the
+certified commit, not by cherry-picking. Production then becomes an ancestor of
+main, and parity can be checked by ancestry.
+
+**Required behaviour.** `required_tests` in the same file lists the regression
+tests that prove each control production depends on, grouped by control. When a
+release adds a security or authorization control, add its tests there. A
+real-Mongo suite must also be listed under `ci_must_run`.
+
+**Intentional differences.** A path that may differ from production on purpose
+(for example, a control replaced by a new design) goes under
+`intentional_differences`, with a reason and the owner's approval. Review the
+list at every release.
+
+**The gate.** `scripts/production_parity_gate.py` runs as the
+`Production parity` CI job on every pull request and push. It reports in Markdown
+and JSON (CI artifact `production-parity-report`), and it:
+
+1. finds the current production commit from the tags;
+2. checks whether production is an ancestor of the candidate. If it is not,
+   it finds each production commit that is not patch-equivalent in the
+   candidate (`git cherry`). Such a commit is missing when any file it touched
+   differs from production and is not an approved intentional difference.
+   Cherry-picks with identical content therefore pass, and lost work does not;
+3. checks that every required test exists in the candidate (by AST) and that
+   every required real-Mongo suite is in the must-run step. Deleting, renaming
+   or unwiring a security test blocks, whatever the history says;
+4. checks the backport ledger.
+
+| Mode | Used for | Missing production commits | Missing tests or suites |
+|---|---|---|---|
+| `release` | PRs into `release/*`, and every release candidate before deployment | block | block |
+| `main` | everything else | block, unless the ledger has an `open` entry with an owner (then a warning) | block |
+
+Run it by hand on a release candidate before asking for deployment approval:
+
+```bash
+git fetch --tags origin
+python projectDMS/scripts/production_parity_gate.py --candidate <sha> --mode release   --json-out parity.json --md-out parity.md
+```
+
+A `BLOCKED` result is not overridden by approval. Restore the missing work, or
+record an approved intentional difference.
+
 ## Future Production Update Method
 
 Use this procedure for future GitHub-to-production updates.
