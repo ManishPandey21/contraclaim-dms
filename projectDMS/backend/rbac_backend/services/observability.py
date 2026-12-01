@@ -50,7 +50,13 @@ class ObservabilityRegistry:
     _arbitration_runtime_events_total: Dict[Tuple[str, str, str], int] = field(default_factory=dict)
     _arbitration_runtime_values: Dict[Tuple[str, str], float] = field(default_factory=dict)
     _vector_store_failures_total: Dict[Tuple[str, str], int] = field(default_factory=dict)
-    _email_sends_total: Dict[Tuple[str, str], int] = field(default_factory=dict)
+    _email_deliveries_total: Dict[Tuple[str, str], int] = field(default_factory=dict)
+    _email_smtp_attempts_total: Dict[str, int] = field(default_factory=dict)
+    _email_delivery_latency_ms_sum: Dict[str, float] = field(default_factory=dict)
+    _email_delivery_latency_ms_count: Dict[str, int] = field(default_factory=dict)
+    _assignment_alert_events_total: Dict[Tuple[str, str], int] = field(default_factory=dict)
+    _assignment_alert_backlog: Dict[Tuple[str, str], float] = field(default_factory=dict)
+    _assignment_alert_scan: Dict[str, float] = field(default_factory=dict)
     _dependency_health: Dict[str, float] = field(default_factory=dict)
 
     async def record_request(
@@ -242,15 +248,42 @@ class ObservabilityRegistry:
         async with self._lock:
             self._vector_store_failures_total[key] = self._vector_store_failures_total.get(key, 0) + 1
 
-    async def record_email_send(self, *, source: str, outcome: str) -> None:
-        """Count an outbound email by SMTP source and outcome (sent, failed, circuit_open).
+    async def record_email_delivery(self, *, source: str, result: str, latency_ms: float | None) -> None:
+        """Count one outbound email by SMTP source and DeliveryResult value.
 
-        Mail failures were only logged as warnings, so a rejected credential went
-        unnoticed for months; a rising failed count is the alerting signal.
+        ``latency_ms`` is None when no connection was made (circuit open, no
+        configuration); those are not SMTP attempts. Labels are bounded: source
+        is env/organization/project/none and result is a fixed enum.
         """
-        key = (str(source or "unknown"), str(outcome or "unknown"))
+        key = (str(source or "unknown"), str(result or "unknown"))
         async with self._lock:
-            self._email_sends_total[key] = self._email_sends_total.get(key, 0) + 1
+            self._email_deliveries_total[key] = self._email_deliveries_total.get(key, 0) + 1
+            if latency_ms is not None:
+                src_key = key[0]
+                self._email_smtp_attempts_total[src_key] = self._email_smtp_attempts_total.get(src_key, 0) + 1
+                self._email_delivery_latency_ms_sum[src_key] = (
+                    self._email_delivery_latency_ms_sum.get(src_key, 0.0) + float(latency_ms)
+                )
+                self._email_delivery_latency_ms_count[src_key] = self._email_delivery_latency_ms_count.get(src_key, 0) + 1
+
+    async def record_assignment_alert(self, *, kind: str, event: str) -> None:
+        """Count an assignment-alert event (sent, failed, deferred, exhausted, requeued, ...) per alert kind."""
+        key = (str(kind or "unknown"), str(event or "unknown"))
+        async with self._lock:
+            self._assignment_alert_events_total[key] = self._assignment_alert_events_total.get(key, 0) + 1
+
+    async def record_assignment_alert_backlog(
+        self, *, kind: str, pending: int, exhausted: int, oldest_pending_age_seconds: float
+    ) -> None:
+        async with self._lock:
+            self._assignment_alert_backlog[(str(kind), "pending")] = float(pending)
+            self._assignment_alert_backlog[(str(kind), "exhausted")] = float(exhausted)
+            self._assignment_alert_backlog[(str(kind), "oldest_pending_age_seconds")] = float(oldest_pending_age_seconds)
+
+    async def record_assignment_alert_scan(self, *, duration_ms: float, completed_at: float) -> None:
+        async with self._lock:
+            self._assignment_alert_scan["last_duration_ms"] = float(duration_ms)
+            self._assignment_alert_scan["last_completed_timestamp_seconds"] = float(completed_at)
 
     async def record_dependency_health(self, *, name: str, healthy: bool) -> None:
         async with self._lock:
@@ -276,8 +309,8 @@ class ObservabilityRegistry:
             "arbitration_runtime_event_total": sum(self._arbitration_runtime_events_total.values()),
             "arbitration_workflow_active_alerts": sum(1 for value in self._arbitration_workflow_alerts.values() if value),
             "vector_store_failure_total": sum(self._vector_store_failures_total.values()),
-            "email_send_failure_total": sum(
-                value for (_, outcome), value in self._email_sends_total.items() if outcome != "sent"
+            "email_delivery_failure_total": sum(
+                value for (_, result), value in self._email_deliveries_total.items() if result != "sent"
             ),
             "dependency_health": dict(self._dependency_health),
         }
@@ -492,12 +525,56 @@ class ObservabilityRegistry:
 
         lines.extend(
             [
-                "# HELP contractdms_email_sends_total Outbound emails by SMTP source and outcome (sent, failed, circuit_open).",
-                "# TYPE contractdms_email_sends_total counter",
+                "# HELP contractdms_email_deliveries_total Outbound emails by SMTP source and delivery result.",
+                "# TYPE contractdms_email_deliveries_total counter",
             ]
         )
-        for (source, outcome), value in sorted(self._email_sends_total.items()):
-            lines.append(f"contractdms_email_sends_total{_labels((('source', source), ('outcome', outcome)))} {value}")
+        for (source, result), value in sorted(self._email_deliveries_total.items()):
+            lines.append(f"contractdms_email_deliveries_total{_labels((('source', source), ('result', result)))} {value}")
+        lines.extend(
+            [
+                "# HELP contractdms_email_smtp_attempts_total SMTP connections actually attempted, by source.",
+                "# TYPE contractdms_email_smtp_attempts_total counter",
+            ]
+        )
+        for source, value in sorted(self._email_smtp_attempts_total.items()):
+            lines.append(f"contractdms_email_smtp_attempts_total{_labels((('source', source),))} {value}")
+        lines.extend(
+            [
+                "# HELP contractdms_email_delivery_latency_ms SMTP delivery latency in milliseconds (sum and count).",
+                "# TYPE contractdms_email_delivery_latency_ms summary",
+            ]
+        )
+        for source, total in sorted(self._email_delivery_latency_ms_sum.items()):
+            labels = _labels((("source", source),))
+            lines.append(f"contractdms_email_delivery_latency_ms_sum{labels} {total:.3f}")
+            lines.append(
+                f"contractdms_email_delivery_latency_ms_count{labels} {self._email_delivery_latency_ms_count.get(source, 0)}"
+            )
+        lines.extend(
+            [
+                "# HELP contractdms_assignment_alerts_total Assignment-alert events by kind and event.",
+                "# TYPE contractdms_assignment_alerts_total counter",
+            ]
+        )
+        for (kind, event), value in sorted(self._assignment_alert_events_total.items()):
+            lines.append(f"contractdms_assignment_alerts_total{_labels((('kind', kind), ('event', event)))} {value}")
+        lines.extend(
+            [
+                "# HELP contractdms_assignment_alert_backlog Assignment alerts awaiting delivery (pending, exhausted, oldest pending age in seconds).",
+                "# TYPE contractdms_assignment_alert_backlog gauge",
+            ]
+        )
+        for (kind, measure), value in sorted(self._assignment_alert_backlog.items()):
+            lines.append(f"contractdms_assignment_alert_backlog{_labels((('kind', kind), ('measure', measure)))} {value:.0f}")
+        lines.extend(
+            [
+                "# HELP contractdms_assignment_alert_scan Last assignment-alert scan (duration in ms, completion time).",
+                "# TYPE contractdms_assignment_alert_scan gauge",
+            ]
+        )
+        for measure, value in sorted(self._assignment_alert_scan.items()):
+            lines.append(f"contractdms_assignment_alert_scan{_labels((('measure', measure),))} {value:.3f}")
 
         lines.extend(
             [

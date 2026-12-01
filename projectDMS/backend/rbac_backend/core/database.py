@@ -381,6 +381,10 @@ async def ensure_indexes(db):
         [("reviewer_user_id", 1), ("status", 1), ("due_at", 1)],
         background=True,
     )
+    # The assignment-alert scanner selects open assignments by status first.
+    await db.letter_draft_assignments.create_index([("status", 1), ("due_at", 1)], background=True)
+    # Shared SMTP circuit-breaker state expires on its own (services/smtp_circuit.py).
+    await db.smtp_circuit_breakers.create_index("expires_at", expireAfterSeconds=0, background=True)
     await db.letter_draft_comments.create_index("comment_id", unique=True, background=True)
     await db.letter_draft_comments.create_index(
         [("letter_id", 1), ("run_id", 1), ("created_at", 1)],

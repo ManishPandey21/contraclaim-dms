@@ -1,180 +1,79 @@
-"""Assignment alerts must not retry a failing send every 30 seconds forever.
+"""SMTP delivery results, circuit breaker (process-local fallback) and metrics.
 
 Production evidence (2026-11-29): with the mail credential rejected, the
-30-second assignment scanner retried one drafter alert on every pass, about
-2,880 failed SMTP logins a day for months, logged only as warnings. These tests
-pin the fix: each alert backs off after a failure and gives up after a capped
-number of attempts, the scanner reads only letters that still need an alert,
-repeated SMTP failures open a circuit so no connection is attempted for a
-while, and every outcome is counted on /metrics.
+30-second assignment scanner retried one alert on every pass, about 2,880
+failed SMTP logins a day for months, logged only as warnings. The scanner and
+the shared (MongoDB) circuit are exercised against a real database in
+``integration/test_assignment_alerts_mongo.py``; these tests pin the delivery
+layer without one.
 """
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
-from typing import Any, Dict, List
 
-from bson import ObjectId
+import pytest
 
-from rbac_backend.services import background_jobs, smtp_settings_service
-from rbac_backend.services import email_service as email_service_module
+from rbac_backend.services import smtp_circuit, smtp_settings_service
 from rbac_backend.services.observability import observability_registry
-from rbac_backend.services.smtp_settings_service import SmtpRuntimeConfig, SmtpSettingsService
+from rbac_backend.services.smtp_settings_service import (
+    DeliveryResult,
+    SmtpRuntimeConfig,
+    SmtpSettingsService,
+    classify_smtp_error,
+)
 
-USER_ID = ObjectId()
-
-
-class _Cursor:
-    def __init__(self, docs: List[Dict[str, Any]]) -> None:
-        self._docs = docs
-
-    async def to_list(self, length=None):
-        return list(self._docs)
+PASSWORD = "app-password-must-never-appear"
 
 
-class _Collection:
-    def __init__(self, docs: List[Dict[str, Any]] | None = None) -> None:
-        self.docs = docs or []
-        self.filters: List[Dict[str, Any]] = []
-
-    def find(self, filter=None, *args, **kwargs):
-        self.filters.append(filter or {})
-        return _Cursor(self.docs)
-
-    async def find_one(self, filter, *args, **kwargs):
-        for doc in self.docs:
-            if all(doc.get(k) == v for k, v in filter.items()):
-                return doc
-        return None
-
-    async def update_one(self, filter, update, *args, **kwargs):
-        for doc in self.docs:
-            if doc.get("_id") == filter.get("_id"):
-                for key, value in update.get("$set", {}).items():
-                    doc[key] = value
-                for key in update.get("$unset", {}):
-                    doc.pop(key, None)
+class _SMTPAuthenticationError(Exception):
+    pass
 
 
-class _DB:
-    def __init__(self, letters: List[Dict[str, Any]], assignments: List[Dict[str, Any]] | None = None) -> None:
-        self.letters = _Collection(letters)
-        self.letter_draft_assignments = _Collection(assignments or [])
-        self.users = _Collection([{"_id": USER_ID, "email": "drafter@example.com", "first_name": "Dee"}])
+class _SMTPRecipientsRefused(Exception):
+    def __init__(self, codes):
+        super().__init__("refused")
+        self.recipients = [type("R", (), {"code": c})() for c in codes]
 
 
-class _FakeEmailService:
-    sends: List[EmailMessage] = []
-    result = False
-
-    def __init__(self, db) -> None:
-        self._smtp_enabled = True
-        self.from_email = "noreply@example.com"
-
-    async def _send(self, message, config=None):
-        type(self).sends.append(message)
-        return type(self).result
+class _SMTPResponseException(Exception):
+    def __init__(self, code):
+        super().__init__("response")
+        self.code = code
 
 
-def _letter(**extra: Any) -> Dict[str, Any]:
-    return {"_id": ObjectId(), "title": "Notice", "subject": "Notice", "assigned_to": str(USER_ID), **extra}
+def _smtp_module(*, login_error=None, send_error=None, quit_error=None):
+    class FakeSMTP:
+        connects = 0
+        sent = 0
+
+        def __init__(self, **kwargs) -> None:
+            self.kwargs = kwargs
+
+        async def connect(self):
+            type(self).connects += 1
+
+        async def login(self, username, password):
+            if login_error is not None:
+                raise login_error
+
+        async def send_message(self, message):
+            if send_error is not None:
+                raise send_error
+            type(self).sent += 1
+
+        async def quit(self):
+            if quit_error is not None:
+                raise quit_error
+
+    return type("aiosmtplib", (), {"SMTP": FakeSMTP, "SMTPAuthenticationError": _SMTPAuthenticationError})
 
 
-def _use_fake_email(monkeypatch, *, result: bool) -> type:
-    fake = type("FakeEmail", (_FakeEmailService,), {"sends": [], "result": result})
-    monkeypatch.setattr(email_service_module, "EmailService", fake)
-    return fake
-
-
-# --------------------------------------------------------------------------- #
-# Scanner: backoff, cap, bounded query
-# --------------------------------------------------------------------------- #
-async def test_a_failed_drafter_alert_is_not_retried_on_the_next_pass(monkeypatch) -> None:
-    fake = _use_fake_email(monkeypatch, result=False)
-    letter = _letter()
-    db = _DB([letter])
-    await background_jobs.scan_and_alert_assignments(db)
-    await background_jobs.scan_and_alert_assignments(db)  # 30 s later in production
-    assert len(fake.sends) == 1
-    assert letter["drafter_alert_failures"] == 1
-    assert letter["drafter_alert_for"] == str(USER_ID)
-    assert letter["drafter_alert_retry_at"] > datetime.now(timezone.utc)
-
-
-async def test_the_alert_is_retried_once_its_backoff_has_passed(monkeypatch) -> None:
-    fake = _use_fake_email(monkeypatch, result=False)
-    past = datetime.now(timezone.utc) - timedelta(seconds=1)
-    letter = _letter(drafter_alert_for=str(USER_ID), drafter_alert_failures=2, drafter_alert_retry_at=past)
-    await background_jobs.scan_and_alert_assignments(_DB([letter]))
-    assert len(fake.sends) == 1 and letter["drafter_alert_failures"] == 3
-    # the wait doubles with each failure
-    wait = letter["drafter_alert_retry_at"] - datetime.now(timezone.utc)
-    assert timedelta(minutes=3) < wait <= timedelta(minutes=4)
-
-
-async def test_the_alert_gives_up_after_the_attempt_cap(monkeypatch) -> None:
-    fake = _use_fake_email(monkeypatch, result=False)
-    past = datetime.now(timezone.utc) - timedelta(seconds=1)
-    cap = background_jobs.ALERT_MAX_ATTEMPTS
-    letter = _letter(drafter_alert_for=str(USER_ID), drafter_alert_failures=cap, drafter_alert_retry_at=past)
-    await background_jobs.scan_and_alert_assignments(_DB([letter]))
-    assert fake.sends == []
-
-
-async def test_a_reassignment_starts_a_fresh_alert(monkeypatch) -> None:
-    fake = _use_fake_email(monkeypatch, result=True)
-    later = datetime.now(timezone.utc) + timedelta(hours=1)
-    cap = background_jobs.ALERT_MAX_ATTEMPTS
-    # the earlier assignee exhausted its attempts; the new assignee is alerted at once
-    letter = _letter(drafter_alert_for="someone-else", drafter_alert_failures=cap, drafter_alert_retry_at=later)
-    await background_jobs.scan_and_alert_assignments(_DB([letter]))
-    assert len(fake.sends) == 1
-    assert letter["last_notified_drafter"] == str(USER_ID)
-    assert "drafter_alert_failures" not in letter and "drafter_alert_retry_at" not in letter
-
-
-async def test_the_scanner_reads_only_letters_that_still_need_an_alert(monkeypatch) -> None:
-    _use_fake_email(monkeypatch, result=True)
-    db = _DB([])
-    await background_jobs.scan_and_alert_assignments(db)
-    query = db.letters.filters[0]
-    assert query, "the scanner must not read every letter on each pass"
-    assert query["assigned_to"] == {"$nin": [None, ""]}
-    assert query["$expr"] == {"$ne": ["$assigned_to", "$last_notified_drafter"]}
-
-
-async def test_a_failed_reviewer_alert_backs_off_too(monkeypatch) -> None:
-    fake = _use_fake_email(monkeypatch, result=False)
-    assignment = {"_id": ObjectId(), "status": "assigned", "reviewer_user_id": str(USER_ID), "letter_id": "L1", "run_id": "R1"}
-    db = _DB([], [assignment])
-    await background_jobs.scan_and_alert_assignments(db)
-    await background_jobs.scan_and_alert_assignments(db)
-    assert len(fake.sends) == 1 and assignment["reviewer_alert_failures"] == 1
-
-
-# --------------------------------------------------------------------------- #
-# SMTP circuit breaker and metrics
-# --------------------------------------------------------------------------- #
-class _RejectingSMTP:
-    connects = 0
-
-    def __init__(self, **kwargs) -> None:
-        pass
-
-    async def connect(self):
-        type(self).connects += 1
-
-    async def login(self, username, password):
-        raise ConnectionError("Unexpected EOF received")
-
-    async def quit(self):
-        pass
-
-
-def _config() -> SmtpRuntimeConfig:
-    return SmtpRuntimeConfig(source="env", host="smtp.example.test", port=587, username="u@example.test",
-                             password="pw", sender_email="u@example.test", sender_name=None, encryption="starttls")
+def _config(username: str = "sender@example.test", password: str = PASSWORD) -> SmtpRuntimeConfig:
+    return SmtpRuntimeConfig(source="env", host="smtp.example.test", port=587, username=username,
+                             password=password, sender_email=username, sender_name=None, encryption="starttls")
 
 
 def _message() -> EmailMessage:
@@ -184,28 +83,118 @@ def _message() -> EmailMessage:
     return message
 
 
-async def test_repeated_failures_open_the_circuit_and_stop_connecting(monkeypatch) -> None:
-    smtp = type("RejectingSMTP", (_RejectingSMTP,), {"connects": 0})
-    monkeypatch.setattr(smtp_settings_service, "aiosmtplib", type("M", (), {"SMTP": smtp}))
-    monkeypatch.setattr(smtp_settings_service, "_circuits", {})
+@pytest.fixture(autouse=True)
+def _fresh_circuits(monkeypatch):
+    monkeypatch.setattr(smtp_circuit, "_local", {})
+
+
+# --------------------------------------------------------------------------- #
+# Classification
+# --------------------------------------------------------------------------- #
+def test_results_that_consume_a_retry_attempt() -> None:
+    consuming = {r for r in DeliveryResult if r.consumes_attempt}
+    assert consuming == {DeliveryResult.TRANSIENT_FAILURE, DeliveryResult.PERMANENT_FAILURE}
+    assert not DeliveryResult.CIRCUIT_OPEN.attempted and not DeliveryResult.CONFIGURATION_UNAVAILABLE.attempted
+
+
+def test_classification(monkeypatch) -> None:
+    monkeypatch.setattr(smtp_settings_service, "aiosmtplib", _smtp_module())
+    assert classify_smtp_error(_SMTPAuthenticationError(), "login") is DeliveryResult.AUTHENTICATION_FAILURE
+    # Gmail drops the connection at AUTH instead of answering 535
+    assert classify_smtp_error(ConnectionError("Unexpected EOF received"), "login") is DeliveryResult.AUTHENTICATION_FAILURE
+    assert classify_smtp_error(ConnectionError("reset"), "connect") is DeliveryResult.TRANSIENT_FAILURE
+    assert classify_smtp_error(_SMTPRecipientsRefused([550, 553]), "send") is DeliveryResult.PERMANENT_FAILURE
+    assert classify_smtp_error(_SMTPRecipientsRefused([550, 451]), "send") is DeliveryResult.TRANSIENT_FAILURE
+    assert classify_smtp_error(_SMTPResponseException(452), "send") is DeliveryResult.TRANSIENT_FAILURE
+    assert classify_smtp_error(_SMTPResponseException(554), "send") is DeliveryResult.PERMANENT_FAILURE
+
+
+# --------------------------------------------------------------------------- #
+# Delivery
+# --------------------------------------------------------------------------- #
+async def test_a_quit_failure_after_acceptance_is_still_a_delivery(monkeypatch) -> None:
+    module = _smtp_module(quit_error=ConnectionError("connection reset during QUIT"))
+    monkeypatch.setattr(smtp_settings_service, "aiosmtplib", module)
     service = SmtpSettingsService(None)
-    threshold = smtp_settings_service.CIRCUIT_FAILURE_THRESHOLD
-    for _ in range(threshold + 3):
-        assert await service.send_message(_message(), _config()) is False
-    assert smtp.connects == threshold  # no connection while the circuit is open
+    assert await service.deliver(_message(), _config()) is DeliveryResult.SENT
+    assert await service.send_message(_message(), _config()) is True  # compatibility wrapper
+    assert module.SMTP.sent == 2
+
+
+async def test_no_configuration_is_reported_without_a_connection(monkeypatch) -> None:
+    module = _smtp_module()
+    monkeypatch.setattr(smtp_settings_service, "aiosmtplib", module)
+    assert await SmtpSettingsService(None).deliver(_message(), None) is DeliveryResult.CONFIGURATION_UNAVAILABLE
+    assert module.SMTP.connects == 0
+
+
+async def test_rejected_credentials_open_the_circuit_and_stop_connecting(monkeypatch) -> None:
+    module = _smtp_module(login_error=ConnectionError("Unexpected EOF received"))
+    monkeypatch.setattr(smtp_settings_service, "aiosmtplib", module)
+    service = SmtpSettingsService(None)
+    threshold = smtp_circuit.CIRCUIT_FAILURE_THRESHOLD
+    results = [await service.deliver(_message(), _config()) for _ in range(threshold + 4)]
+    assert results[:threshold] == [DeliveryResult.AUTHENTICATION_FAILURE] * threshold
+    assert results[threshold:] == [DeliveryResult.CIRCUIT_OPEN] * 4
+    assert module.SMTP.connects == threshold
+
+
+async def test_after_the_cool_down_one_probe_connects(monkeypatch) -> None:
+    module = _smtp_module(login_error=ConnectionError("Unexpected EOF received"))
+    monkeypatch.setattr(smtp_settings_service, "aiosmtplib", module)
+    service = SmtpSettingsService(None)
+    for _ in range(smtp_circuit.CIRCUIT_FAILURE_THRESHOLD):
+        await service.deliver(_message(), _config())
+    for state in smtp_circuit._local.values():
+        state["open_until"] = datetime.now(timezone.utc) - timedelta(seconds=1)
+    assert await service.deliver(_message(), _config()) is DeliveryResult.AUTHENTICATION_FAILURE  # the probe
+    assert await service.deliver(_message(), _config()) is DeliveryResult.CIRCUIT_OPEN  # re-opened
+    assert module.SMTP.connects == smtp_circuit.CIRCUIT_FAILURE_THRESHOLD + 1
+
+
+async def test_a_changed_credential_is_tried_at_once(monkeypatch) -> None:
+    monkeypatch.setattr(smtp_settings_service, "aiosmtplib", _smtp_module(login_error=ConnectionError("EOF")))
+    service = SmtpSettingsService(None)
+    for _ in range(smtp_circuit.CIRCUIT_FAILURE_THRESHOLD + 1):
+        await service.deliver(_message(), _config())
+    monkeypatch.setattr(smtp_settings_service, "aiosmtplib", _smtp_module())
+    assert await service.deliver(_message(), _config(password="new-password")) is DeliveryResult.SENT
+    assert await service.deliver(_message(), _config()) is DeliveryResult.CIRCUIT_OPEN  # old credential still held
+
+
+async def test_a_rejected_recipient_does_not_open_the_circuit(monkeypatch) -> None:
+    monkeypatch.setattr(smtp_settings_service, "aiosmtplib", _smtp_module(send_error=_SMTPRecipientsRefused([550])))
+    service = SmtpSettingsService(None)
+    results = [await service.deliver(_message(), _config()) for _ in range(5)]
+    assert results == [DeliveryResult.PERMANENT_FAILURE] * 5
+
+
+def test_local_state_is_bounded(monkeypatch) -> None:
+    circuit = smtp_circuit.SmtpCircuit(None)
+    now = datetime.now(timezone.utc)
+    for i in range(smtp_circuit.LOCAL_MAX_ENTRIES + 50):
+        circuit._record_failure_local(f"k{i}", now + timedelta(seconds=i))
+    assert len(smtp_circuit._local) <= smtp_circuit.LOCAL_MAX_ENTRIES
+    circuit._record_failure_local("late", now + smtp_circuit.STATE_TTL + timedelta(days=1))
+    assert len(smtp_circuit._local) == 1  # everything older than the TTL was pruned
+
+
+# --------------------------------------------------------------------------- #
+# Metrics and logs carry no credential material
+# --------------------------------------------------------------------------- #
+async def test_metrics_and_logs_never_carry_credentials(monkeypatch, caplog) -> None:
+    monkeypatch.setattr(smtp_settings_service, "aiosmtplib", _smtp_module(login_error=ConnectionError("EOF")))
+    caplog.set_level(logging.INFO)
+    service = SmtpSettingsService(None)
+    config = _config()
+    for _ in range(smtp_circuit.CIRCUIT_FAILURE_THRESHOLD + 1):
+        await service.deliver(_message(), config)
+    key = smtp_circuit.circuit_key(config.source, config.host, config.port, config.username, config.password)
     metrics = observability_registry.render_prometheus()
-    assert 'contractdms_email_sends_total{source="env",outcome="failed"}' in metrics
-    assert 'contractdms_email_sends_total{source="env",outcome="circuit_open"}' in metrics
-
-
-async def test_the_circuit_closes_after_its_cool_down(monkeypatch) -> None:
-    smtp = type("RejectingSMTP", (_RejectingSMTP,), {"connects": 0})
-    monkeypatch.setattr(smtp_settings_service, "aiosmtplib", type("M", (), {"SMTP": smtp}))
-    monkeypatch.setattr(smtp_settings_service, "_circuits", {})
-    service = SmtpSettingsService(None)
-    for _ in range(smtp_settings_service.CIRCUIT_FAILURE_THRESHOLD):
-        await service.send_message(_message(), _config())
-    for circuit in smtp_settings_service._circuits.values():
-        circuit.open_until = datetime.now(timezone.utc) - timedelta(seconds=1)
-    await service.send_message(_message(), _config())
-    assert smtp.connects == smtp_settings_service.CIRCUIT_FAILURE_THRESHOLD + 1  # one probe after the cool-down
+    assert 'contractdms_email_deliveries_total{source="env",result="authentication_failure"}' in metrics
+    assert 'contractdms_email_deliveries_total{source="env",result="circuit_open"}' in metrics
+    assert 'contractdms_email_smtp_attempts_total{source="env"}' in metrics
+    for secret in (PASSWORD, key, config.username):
+        assert secret not in metrics
+        assert secret not in caplog.text
+    assert "SMTP circuit open" in caplog.text
