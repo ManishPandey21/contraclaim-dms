@@ -27,7 +27,7 @@ from ..models.notification import Notification, NotificationCategory, Notificati
 from ..core.config import settings
 from .file_object_service import FileObjectService
 from .s3_service import S3Service
-from .smtp_settings_service import SmtpRuntimeConfig, SmtpSettingsService
+from .smtp_settings_service import DeliveryResult, SmtpRuntimeConfig, SmtpSettingsService
 
 logger = logging.getLogger(__name__)
 
@@ -122,11 +122,12 @@ class EmailService:
         if rendered.html_body:
             message.add_alternative(rendered.html_body, subtype="html")
 
-        sent = await self._send(message)
+        result = await self._deliver(message)
+        sent = result is DeliveryResult.SENT
         await self._finish_delivery_log(
             log_id,
             NotificationDeliveryStatus.SENT if sent else NotificationDeliveryStatus.FAILED,
-            error_code=None if sent else "send_failed",
+            error_code=None if sent else result.value,
             error_message=None if sent else "SMTP send failed",
         )
         return sent
@@ -448,11 +449,14 @@ class EmailService:
     def _env_smtp_config(self) -> Optional[SmtpRuntimeConfig]:
         return SmtpSettingsService(self.db).env_runtime_config()
 
-    async def _send(self, message: EmailMessage, config: Optional[SmtpRuntimeConfig] = None) -> bool:
+    async def _deliver(self, message: EmailMessage, config: Optional[SmtpRuntimeConfig] = None) -> DeliveryResult:
+        """Send and report the DeliveryResult (see smtp_settings_service)."""
         config = config or self._env_smtp_config()
-        if not config:
-            return False
-        return await SmtpSettingsService(self.db).send_message(message, config)
+        return await SmtpSettingsService(self.db).deliver(message, config)
+
+    async def _send(self, message: EmailMessage, config: Optional[SmtpRuntimeConfig] = None) -> bool:
+        """Compatibility wrapper: True only when the server accepted the message."""
+        return (await self._deliver(message, config)) is DeliveryResult.SENT
 
     async def send_contact_email(
         self,

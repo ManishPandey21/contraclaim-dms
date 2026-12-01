@@ -121,21 +121,8 @@ class _FakeCollection:
 
     @staticmethod
     def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
-        # Equality plus the few operators the assignment scanner uses.
         for key, value in query.items():
-            if key == "$or":
-                if not any(_FakeCollection._matches(doc, branch) for branch in value):
-                    return False
-            elif key == "$expr":
-                left, right = (doc.get(str(f).lstrip("$")) for f in value["$ne"])
-                if left == right:
-                    return False
-            elif isinstance(value, dict) and set(value) <= {"$ne", "$nin"}:
-                if "$ne" in value and doc.get(key) == value["$ne"]:
-                    return False
-                if "$nin" in value and doc.get(key) in value["$nin"]:
-                    return False
-            elif doc.get(key) != value:
+            if doc.get(key) != value:
                 return False
         return True
 
@@ -730,57 +717,21 @@ async def test_context_pack_gzip_compression() -> None:
     assert fetched.facts == ["Fact 1", "Fact 2"]
 
 
-async def test_scan_and_alert_assignments_logic() -> None:
-    db = _FakeDB()
-
-    # Setup mock users
-    await db.users.insert_one({"_id": "user-drafter", "email": "drafter@example.com", "first_name": "Drafter"})
-    await db.users.insert_one({"_id": "user-reviewer", "email": "reviewer@example.com", "first_name": "Reviewer"})
-
-    # Setup mock letter with a drafter who has not been notified yet
-    await db.letters.insert_one({
-        "_id": ObjectId(),
-        "assigned_to": "user-drafter",
-        "last_notified_drafter": None,
-        "subject": "Delay Notice",
-    })
-
-    # Setup mock reviewer assignment that has not been notified yet
-    from datetime import datetime, timedelta, timezone
-    due_at = datetime.now(timezone.utc) - timedelta(hours=1)
-    await db.letter_draft_assignments.insert_one({
-        "_id": ObjectId(),
-        "letter_id": "letter-1",
-        "run_id": "run-1",
-        "reviewer_user_id": "user-reviewer",
-        "status": "assigned",
-        "due_at": due_at,
-        "notified": False,
-        "overdue_notified": False,
-    })
-
-    # Mock EmailService._send and SMTP configuration
+async def test_scan_and_alert_assignments_delegates_to_the_alert_processor(monkeypatch) -> None:
+    """The scanner's behaviour (drafter, reviewer and overdue alerts sent once,
+    flags set, retries, leases) needs real MongoDB queries and is pinned in
+    integration/test_assignment_alerts_mongo.py
+    (test_drafter_reviewer_and_overdue_alerts_are_sent_once and the rest). This
+    keeps the background_jobs entry point wired to it."""
+    from rbac_backend.services import assignment_alerts
     from rbac_backend.services.background_jobs import scan_and_alert_assignments
-    from rbac_backend.services.email_service import EmailService
 
-    dispatched_emails = []
+    seen = []
 
-    async def mock_send(self, msg, config=None):
-        dispatched_emails.append(msg)
-        return True
+    async def fake_scan(db, email_service=None):
+        seen.append(db)
 
-    EmailService._send = mock_send
-    EmailService._smtp_enabled = property(lambda self: True)
-
+    monkeypatch.setattr(assignment_alerts, "scan_and_alert_assignments", fake_scan)
+    db = _FakeDB()
     await scan_and_alert_assignments(db)
-
-    # Check that drafter and reviewer alert emails were sent
-    assert len(dispatched_emails) >= 2
-
-    # Check that flags are updated
-    updated_letter = db.letters.docs[0]
-    assert updated_letter["last_notified_drafter"] == "user-drafter"
-
-    updated_assignment = db.letter_draft_assignments.docs[0]
-    assert updated_assignment["notified"] is True
-    assert updated_assignment["overdue_notified"] is True
+    assert seen == [db]

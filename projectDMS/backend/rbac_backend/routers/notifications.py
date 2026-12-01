@@ -14,9 +14,11 @@ from ..models.notification import (
 )
 from ..services.email_service import EmailService
 from ..utils.notification_service import NotificationService
+from ..utils.rate_limiter import RateLimiter
 
 router = APIRouter(prefix="/notifications", tags=["notifications"])
 test_router = APIRouter(prefix="/notification-test", tags=["notifications"])
+test_email_rate_limiter = RateLimiter(max_requests=5, window_seconds=600, scope="notification_test_email")
 
 
 class MarkAllReadRequest(BaseModel):
@@ -203,6 +205,7 @@ async def send_notification_test_email(
     email_service: EmailService = Depends(get_email_service),
     current_user: CurrentUser = Depends(get_current_user),
 ) -> dict:
+    await test_email_rate_limiter.check_user_limit(current_user.id)
     target_user_id = payload.target_user_id or current_user.id
     if target_user_id != current_user.id and not _is_notification_admin(current_user):
         raise HTTPException(
