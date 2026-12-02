@@ -8,6 +8,10 @@ Production has no metrics scraper, and the /metrics counters are per process
   unsent authentication failure, an expired email, or a deferred email long
   past its retry time (failing); any undelivered email, as in a partially
   delivered scheduled run, or one deferred for retry (attention);
+* notification email retry state (F1 fix, #136): a pending/deferred row whose
+  lease expired long ago (the retry pass is not running), emails that
+  exhausted their retries, and sends whose delivery could not be confirmed
+  (possible duplicates);
 * an open SMTP circuit (``smtp_circuit_breakers``);
 * assignment alerts owed for longer than the age limit, or held for a decision;
 * assignment-alert leases that expired and were never reclaimed (a scanner
@@ -85,6 +89,22 @@ async def check(db, *, window_hours: float, max_pending_age_hours: float) -> dic
         problems.append(f"{overdue} deferred notification email(s) overdue for retry")
     elif deferred:
         attention.append(f"{deferred} notification email(s) deferred, waiting for retry")
+    # A lease lasts one delivery; one that expired long ago on a row still owed
+    # means its sender died and no retry pass has reclaimed it.
+    stale_email_leases = await logs.count_documents({
+        "channel": "email", "status": {"$in": ["pending", "deferred"]},
+        "lease_until": {"$lt": (now - 2 * LEASE_DURATION).replace(tzinfo=None)}})
+    if stale_email_leases:
+        problems.append(f"{stale_email_leases} notification email lease(s) expired and not reclaimed")
+    exhausted = await logs.count_documents({
+        "channel": "email", "status": "failed", "updated_at": {"$gte": since},
+        "$or": [{"error_code": "delivery_uncertain"}, {"error_message": {"$regex": "^Gave up after"}}]})
+    if exhausted:
+        problems.append(f"{exhausted} notification email(s) exhausted their retries in {window_hours:g} h")
+    uncertain = await logs.count_documents({
+        "channel": "email", "created_at": {"$gte": since}, "uncertain_count": {"$gte": 1}})
+    if uncertain:
+        attention.append(f"{uncertain} notification email(s) with unconfirmed delivery (possible duplicate)")
 
     open_circuits = await db.smtp_circuit_breakers.count_documents({"open_until": {"$gt": now.replace(tzinfo=None)}})
     if open_circuits:
@@ -123,6 +143,8 @@ async def check(db, *, window_hours: float, max_pending_age_hours: float) -> dic
         "window_hours": window_hours,
         "notification_emails": by_result,
         "notification_email_status": by_status,
+        "notification_email_retry": {
+            "stale_leases": stale_email_leases, "exhausted": exhausted, "uncertain": uncertain},
         "open_smtp_circuits": open_circuits,
         "assignment_alerts": alerts,
         "problems": problems,

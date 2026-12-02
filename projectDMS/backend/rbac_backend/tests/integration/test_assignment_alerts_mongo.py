@@ -483,6 +483,41 @@ async def test_the_email_health_check_reports_a_partial_scheduled_run_and_deferr
         assert any("expired before" in p for p in report["problems"])
 
 
+async def test_the_email_health_check_reports_notification_email_retry_trouble() -> None:
+    from rbac_backend.scripts.email_health_check import check
+
+    async with _Env() as env:
+        db = env.db
+        now = datetime.utcnow()
+        sent = [{"channel": "email", "status": "sent", "created_at": now, "updated_at": now} for _ in range(20)]
+        await db.notification_delivery_logs.insert_many(sent)
+        assert (await check(db, window_hours=24, max_pending_age_hours=2))["status"] == "ok"
+
+        # Sent, but one earlier send of it could not be confirmed: a possible duplicate.
+        await db.notification_delivery_logs.update_one({"status": "sent"}, {"$set": {"uncertain_count": 1}})
+        report = await check(db, window_hours=24, max_pending_age_hours=2)
+        assert report["status"] == "attention" and report["notification_email_retry"]["uncertain"] == 1
+
+        # A pending email whose sender died long ago and was never reclaimed.
+        await db.notification_delivery_logs.insert_one({
+            "channel": "email", "status": "pending", "created_at": now, "updated_at": now,
+            "lease_token": "dead", "lease_until": now - 3 * alerts.LEASE_DURATION})
+        report = await check(db, window_hours=24, max_pending_age_hours=2)
+        assert report["status"] == "failing" and report["notification_email_retry"]["stale_leases"] == 1
+        assert any("lease(s) expired and not reclaimed" in p for p in report["problems"])
+        await db.notification_delivery_logs.delete_many({"status": "pending"})
+
+        # Retries exhausted (attempt limit, or an unconfirmed send not resent).
+        await db.notification_delivery_logs.insert_many([
+            {"channel": "email", "status": "failed", "error_code": "transient_failure", "created_at": now,
+             "updated_at": now, "error_message": "Gave up after 5 failed attempts"},
+            {"channel": "email", "status": "failed", "error_code": "delivery_uncertain", "created_at": now,
+             "updated_at": now, "error_message": "Delivery could not be confirmed"}])
+        report = await check(db, window_hours=24, max_pending_age_hours=2)
+        assert report["notification_email_retry"]["exhausted"] == 2
+        assert any("2 notification email(s) exhausted their retries" in p for p in report["problems"])
+
+
 async def test_the_email_health_check_reports_a_lease_that_was_never_reclaimed() -> None:
     from rbac_backend.scripts.email_health_check import check
 
