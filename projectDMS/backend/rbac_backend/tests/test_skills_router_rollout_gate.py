@@ -68,4 +68,30 @@ def test_every_skills_route_answers_404_while_the_bench_is_off(monkeypatch, meth
 @pytest.mark.parametrize("mode", ["canary", "primary"])
 def test_the_registry_answers_once_the_bench_is_on(monkeypatch, mode) -> None:
     client = _client(monkeypatch, mode)
+    monkeypatch.setattr(skills_router.settings, "LETTER_BENCH_CANARY_TENANT_IDS", "org1", raising=False)
     assert client.get("/api/skills?organization_id=org1").status_code == 200
+
+
+def _pilot_client(monkeypatch, user) -> TestClient:
+    client = _client(monkeypatch, "canary")
+    monkeypatch.setattr(skills_router.settings, "LETTER_BENCH_CANARY_TENANT_IDS", "org-pilot", raising=False)
+    monkeypatch.setattr(skills_router.settings, "LETTER_BENCH_CANARY_USER_IDS", "", raising=False)
+    client.app.dependency_overrides[get_current_user] = lambda: user
+    return client
+
+
+def test_in_canary_the_registry_is_dark_for_organisations_outside_the_pilot(monkeypatch) -> None:
+    outsider = SimpleNamespace(id="u1", roles=["limited_user"], organization_id="org1", projects=[])
+    assert _pilot_client(monkeypatch, outsider).get("/api/skills").status_code == 404
+    member = SimpleNamespace(id="u2", roles=["limited_user"], organization_id="org-pilot", projects=[])
+    assert _pilot_client(monkeypatch, member).get("/api/skills").status_code == 200
+    # Super Admin administers system skills for the pilot from outside any organisation.
+    superadmin = SimpleNamespace(id="sa", roles=["superadmin"], organization_id=None, projects=[])
+    assert _pilot_client(monkeypatch, superadmin).get("/api/skills?organization_id=org1").status_code == 200
+
+
+def test_in_canary_a_user_allow_list_also_applies_to_the_registry(monkeypatch) -> None:
+    member = SimpleNamespace(id="u2", roles=["limited_user"], organization_id="org-pilot", projects=[])
+    client = _pilot_client(monkeypatch, member)
+    monkeypatch.setattr(skills_router.settings, "LETTER_BENCH_CANARY_USER_IDS", "u3", raising=False)
+    assert client.get("/api/skills").status_code == 404

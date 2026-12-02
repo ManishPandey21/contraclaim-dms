@@ -5,7 +5,9 @@ import hashlib
 import logging
 import os
 from dataclasses import dataclass
-from datetime import datetime
+import time
+from datetime import datetime, timezone
+from enum import Enum
 from email.message import EmailMessage
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -22,6 +24,7 @@ except Exception:  # noqa: BLE001
 
 from ..core.config import settings
 from ..core.security import CurrentUser
+from .smtp_circuit import CIRCUIT_COOL_DOWN, CIRCUIT_FAILURE_THRESHOLD, SmtpCircuit, circuit_key
 from ..models.smtp_settings import (
     SmtpSettingsResponse,
     SmtpSettingsUpdate,
@@ -52,6 +55,70 @@ class SmtpRuntimeConfig:
     @property
     def login_required(self) -> bool:
         return bool(self.username and self.password)
+
+
+# Bounds one delivery well inside the assignment-alert lease.
+SMTP_TIMEOUT_SECONDS = 30
+
+
+class DeliveryResult(str, Enum):
+    """Outcome of one delivery request.
+
+    ``attempted`` results made an SMTP connection. CIRCUIT_OPEN and
+    CONFIGURATION_UNAVAILABLE made none: a caller that retries should defer the
+    message without counting it as a delivery attempt. AUTHENTICATION_FAILURE is
+    a property of the credential, not of the message, so retrying callers should
+    also defer rather than spend the message's attempt allowance.
+    """
+
+    SENT = "sent"
+    TRANSIENT_FAILURE = "transient_failure"
+    AUTHENTICATION_FAILURE = "authentication_failure"
+    PERMANENT_FAILURE = "permanent_failure"
+    CIRCUIT_OPEN = "circuit_open"
+    CONFIGURATION_UNAVAILABLE = "configuration_unavailable"
+
+    @property
+    def attempted(self) -> bool:
+        return self not in (DeliveryResult.CIRCUIT_OPEN, DeliveryResult.CONFIGURATION_UNAVAILABLE)
+
+    @property
+    def consumes_attempt(self) -> bool:
+        """True when a per-message retry allowance should be charged."""
+        return self in (DeliveryResult.TRANSIENT_FAILURE, DeliveryResult.PERMANENT_FAILURE)
+
+
+def _smtp_error(name: str) -> tuple:
+    cls = getattr(aiosmtplib, name, None) if aiosmtplib else None
+    return (cls,) if isinstance(cls, type) else ()
+
+
+def classify_smtp_error(exc: BaseException, stage: str) -> DeliveryResult:
+    """Map an SMTP exception to a DeliveryResult. ``stage`` is connect, login or send."""
+    if isinstance(exc, _smtp_error("SMTPAuthenticationError")):
+        return DeliveryResult.AUTHENTICATION_FAILURE
+    if stage == "login":
+        # Gmail drops the connection on a rejected credential instead of
+        # answering 535 (observed 2026-11-29), so any failure while logging in
+        # is treated as an authentication failure.
+        return DeliveryResult.AUTHENTICATION_FAILURE
+    if stage == "send":
+        codes = []
+        recipients = getattr(exc, "recipients", None)
+        if recipients:
+            codes = [getattr(item, "code", None) for item in recipients]
+        elif getattr(exc, "code", None) is not None:
+            codes = [getattr(exc, "code")]
+        numeric: List[int] = [c for c in codes if isinstance(c, int)]
+        if numeric and all(c >= 500 for c in numeric):
+            return DeliveryResult.PERMANENT_FAILURE
+    return DeliveryResult.TRANSIENT_FAILURE
+
+
+async def _observe_delivery(source: str, result: DeliveryResult, latency_ms: Optional[float]) -> None:
+    from .observability import observability_registry
+
+    await observability_registry.record_email_delivery(source=source, result=result.value, latency_ms=latency_ms)
 
 
 def _coerce_object_id(value: str) -> ObjectId | str:
@@ -339,40 +406,90 @@ class SmtpSettingsService:
         return candidates
 
     async def send_message(self, message: EmailMessage, config: SmtpRuntimeConfig) -> bool:
-        if not aiosmtplib:
-            logger.warning("SMTP dependency unavailable; cannot send email source=%s", config.source)
-            return False
+        """Compatibility wrapper: True only when the server accepted the message."""
+        return (await self.deliver(message, config)) is DeliveryResult.SENT
+
+    async def deliver(self, message: EmailMessage, config: Optional[SmtpRuntimeConfig]) -> DeliveryResult:
+        """Send one message and report what happened.
+
+        A circuit breaker shared by every process (``smtp_circuit``) stops
+        connections after repeated connection or authentication failures. Once
+        the server has accepted the message, a failure while closing the
+        connection does not turn the delivery into a failure.
+        """
+        if not aiosmtplib or config is None or not config.host:
+            if not aiosmtplib:
+                logger.warning("SMTP dependency unavailable; cannot send email")
+            result = DeliveryResult.CONFIGURATION_UNAVAILABLE
+            await _observe_delivery(getattr(config, "source", "none") or "none", result, None)
+            return result
+
+        circuit = SmtpCircuit(self.db)
+        key = circuit_key(config.source, config.host, config.port, config.username, config.password)
+        now = datetime.now(timezone.utc)
+        if await circuit.acquire(key, now) is not None:
+            await _observe_delivery(config.source, DeliveryResult.CIRCUIT_OPEN, None)
+            return DeliveryResult.CIRCUIT_OPEN
+
+        started = time.monotonic()
         smtp = None
+        stage = "connect"
+        accepted = False
+        result = DeliveryResult.TRANSIENT_FAILURE
         try:
-            use_tls = config.encryption == "ssl_tls"
-            start_tls = config.encryption == "starttls"
             smtp = aiosmtplib.SMTP(
                 hostname=config.host,
                 port=config.port,
-                use_tls=use_tls,
-                start_tls=start_tls,
+                use_tls=config.encryption == "ssl_tls",
+                start_tls=config.encryption == "starttls",
+                timeout=SMTP_TIMEOUT_SECONDS,
             )
             await smtp.connect()
+            stage = "login"
             if config.login_required:
                 await smtp.login(config.username, config.password)
+            stage = "send"
             await smtp.send_message(message)
-            await smtp.quit()
-            return True
+            accepted = True
+            result = DeliveryResult.SENT
         except Exception as exc:  # noqa: BLE001
+            result = classify_smtp_error(exc, stage)
             logger.warning(
-                "SMTP send failed source=%s host=%s port=%s encryption=%s error=%s",
+                "SMTP send failed source=%s host=%s port=%s encryption=%s stage=%s result=%s error=%s",
                 config.source,
                 config.host,
                 config.port,
                 config.encryption,
-                exc,
+                stage,
+                result.value,
+                type(exc).__name__,
             )
-            try:
-                if smtp:
+        finally:
+            if smtp is not None:
+                try:
                     await smtp.quit()
-            except Exception:  # noqa: BLE001
-                pass
-            return False
+                except Exception as exc:  # noqa: BLE001
+                    if accepted:
+                        logger.info("SMTP QUIT failed after the message was accepted: %s", type(exc).__name__)
+        latency_ms = (time.monotonic() - started) * 1000.0
+
+        if result is DeliveryResult.SENT:
+            await circuit.record_success(key)
+        elif result in (DeliveryResult.TRANSIENT_FAILURE, DeliveryResult.AUTHENTICATION_FAILURE):
+            # A rejected recipient (PERMANENT_FAILURE) says nothing about the
+            # server or the credential, so it does not count toward the circuit.
+            if await circuit.record_failure(key, now):
+                logger.error(
+                    "SMTP circuit open for %s after %s consecutive failures: source=%s host=%s port=%s last=%s",
+                    CIRCUIT_COOL_DOWN,
+                    CIRCUIT_FAILURE_THRESHOLD,
+                    config.source,
+                    config.host,
+                    config.port,
+                    result.value,
+                )
+        await _observe_delivery(config.source, result, latency_ms)
+        return result
 
     async def test_connection(self, config: SmtpRuntimeConfig) -> tuple[bool, str]:
         if not aiosmtplib:

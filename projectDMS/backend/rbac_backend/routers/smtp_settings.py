@@ -12,8 +12,13 @@ from ..models.smtp_settings import (
 )
 from ..services.smtp_settings_service import SmtpSettingsService
 from ..services.step_up_service import require_step_up
+from ..utils.rate_limiter import RateLimiter
 
 router = APIRouter(prefix="/smtp-settings", tags=["smtp-settings"])
+
+# A connection test bypasses the SMTP circuit breaker (it must be able to prove a
+# fixed credential), so it has its own per-user limit instead.
+smtp_test_rate_limiter = RateLimiter(max_requests=5, window_seconds=600, scope="smtp_test")
 
 
 def _not_found() -> HTTPException:
@@ -67,6 +72,7 @@ async def test_organization_smtp_settings(
     current_user: CurrentUser = Depends(get_current_user),
 ):
     await require_step_up(request, current_user, action="smtp.test")
+    await smtp_test_rate_limiter.check_user_limit(current_user.id)
     service = SmtpSettingsService(db)
     await service.ensure_manage_organization(current_user, organization_id)
     config = await service.runtime_for_organization(organization_id)
@@ -123,6 +129,7 @@ async def test_project_smtp_settings(
     current_user: CurrentUser = Depends(get_current_user),
 ):
     await require_step_up(request, current_user, action="smtp.test")
+    await smtp_test_rate_limiter.check_user_limit(current_user.id)
     service = SmtpSettingsService(db)
     await service.ensure_manage_project(current_user, project_id)
     config = await service.runtime_for_project(project_id)

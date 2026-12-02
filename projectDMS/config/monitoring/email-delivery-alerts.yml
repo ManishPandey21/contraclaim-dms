@@ -1,0 +1,50 @@
+groups:
+  - name: email-delivery
+    rules:
+      # The credential is being rejected. One probe per 15-minute cool-down is
+      # enough to keep this rate above zero for the whole outage.
+      - alert: SmtpAuthenticationFailing
+        expr: sum by (source) (increase(contractdms_email_deliveries_total{result="authentication_failure"}[30m])) > 0
+          and sum by (source) (increase(contractdms_email_deliveries_total{result="sent"}[30m])) == 0
+        for: 30m
+        labels: { severity: critical }
+        annotations:
+          summary: "Outbound email: SMTP authentication has failed for 30 minutes with no successful delivery"
+          runbook: "docs/runbooks/SMTP_ASSIGNMENT_ALERTS.md#smtp-authentication-failing"
+      # Nothing is going out at all (any cause), while mail is being attempted.
+      - alert: EmailDeliveryStalled
+        expr: sum(increase(contractdms_email_deliveries_total{result!="sent"}[1h])) > 0
+          and sum(increase(contractdms_email_deliveries_total{result="sent"}[1h])) == 0
+        for: 1h
+        labels: { severity: warning }
+        annotations:
+          summary: "Outbound email: every delivery in the last hour failed or was deferred"
+          runbook: "docs/runbooks/SMTP_ASSIGNMENT_ALERTS.md#email-delivery-stalled"
+      - alert: AssignmentAlertBacklogOld
+        expr: max by (kind) (contractdms_assignment_alert_backlog{measure="oldest_pending_age_seconds"}) > 7200
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "An assignment alert has been owed for more than 2 hours"
+          runbook: "docs/runbooks/SMTP_ASSIGNMENT_ALERTS.md#backlog"
+      - alert: AssignmentAlertBacklogLarge
+        expr: max by (kind) (contractdms_assignment_alert_backlog{measure="pending"}) > 50
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "More than 50 assignment alerts are waiting to be delivered"
+          runbook: "docs/runbooks/SMTP_ASSIGNMENT_ALERTS.md#backlog"
+      - alert: AssignmentAlertsHeld
+        expr: max by (kind) (contractdms_assignment_alert_backlog{measure="exhausted"}) > 0
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "Assignment alerts are held (exhausted, permanently failed or expired) and need an operator decision"
+          runbook: "docs/runbooks/SMTP_ASSIGNMENT_ALERTS.md#held-alerts"
+      - alert: AssignmentAlertScannerStopped
+        expr: time() - max(contractdms_assignment_alert_scan{measure="last_completed_timestamp_seconds"}) > 600
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "The assignment-alert scanner has not completed a pass for 10 minutes"
+          runbook: "docs/runbooks/SMTP_ASSIGNMENT_ALERTS.md#scanner-stopped"

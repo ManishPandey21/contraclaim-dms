@@ -299,6 +299,9 @@ class Settings(BaseSettings):
     # the engine flags above: off | canary (allow-listed tenants) | primary.
     LETTER_BENCH_ROLLOUT_MODE: str = Field(default="off", validation_alias="LETTER_BENCH_ROLLOUT_MODE")
     LETTER_BENCH_CANARY_TENANT_IDS: str = Field(default="", validation_alias="LETTER_BENCH_CANARY_TENANT_IDS")
+    # Optional pilot narrowing in canary mode; empty means no restriction at that level.
+    LETTER_BENCH_CANARY_PROJECT_IDS: str = Field(default="", validation_alias="LETTER_BENCH_CANARY_PROJECT_IDS")
+    LETTER_BENCH_CANARY_USER_IDS: str = Field(default="", validation_alias="LETTER_BENCH_CANARY_USER_IDS")
     # Claim Bench rollout, same shape as the Letter Bench: off | canary | primary.
     CLAIM_BENCH_ROLLOUT_MODE: str = Field(default="off", validation_alias="CLAIM_BENCH_ROLLOUT_MODE")
     CLAIM_BENCH_CANARY_TENANT_IDS: str = Field(default="", validation_alias="CLAIM_BENCH_CANARY_TENANT_IDS")
