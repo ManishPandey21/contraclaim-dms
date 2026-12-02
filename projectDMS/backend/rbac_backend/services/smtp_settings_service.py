@@ -446,7 +446,7 @@ class SmtpSettingsService:
                 timeout=SMTP_TIMEOUT_SECONDS,
             )
 
-        credentials = (config.username, config.password) if config.login_required else None
+        credentials = (config.username, config.password) if config.username and config.password else None
         settled: Dict[str, DeliveryResult] = {}
 
         async def settle(outcome: Any) -> None:
