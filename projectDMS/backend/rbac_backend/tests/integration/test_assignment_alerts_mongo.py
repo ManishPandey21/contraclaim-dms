@@ -425,3 +425,18 @@ async def test_the_email_health_check_reports_from_shared_state() -> None:
         report = await check(db, window_hours=24, max_pending_age_hours=2)
         assert report["status"] == "attention" and report["assignment_alerts"]["drafter"]["held"] == 1
         assert "d@example.test" not in json.dumps(report) and str(lid) not in json.dumps(report)
+
+
+async def test_the_email_health_check_reports_a_lease_that_was_never_reclaimed() -> None:
+    from rbac_backend.scripts.email_health_check import check
+
+    async with _Env() as env:
+        db = env.db
+        lid = await _letter(db, await _user(db, "d@example.test"))
+        await db.letters.update_one({"_id": lid}, {"$set": {
+            "drafter_alert_lease_token": "dead",
+            "drafter_alert_lease_until": datetime.utcnow() - 3 * alerts.LEASE_DURATION}})
+        report = await check(db, window_hours=24, max_pending_age_hours=2)
+        assert report["status"] == "failing" and report["assignment_alerts"]["drafter"]["stale_leases"] == 1
+        await db.letters.update_one({"_id": lid}, {"$set": {"drafter_alert_lease_until": datetime.utcnow()}})
+        assert (await check(db, window_hours=24, max_pending_age_hours=2))["assignment_alerts"]["drafter"]["stale_leases"] == 0

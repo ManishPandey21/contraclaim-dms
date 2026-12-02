@@ -1,0 +1,15 @@
+# Not installed by any deploy; see docs/runbooks/SMTP_ASSIGNMENT_ALERTS.md.
+[Unit]
+Description=ContraClaim outbound email health check
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+EnvironmentFile=/etc/contraclaim/email-health.env
+ExecStart=/opt/contraclaim-dms/projectDMS/ops/monitoring/contraclaim-email-health.sh
+Nice=10
+CPUQuota=20%
+MemoryMax=256M
+TimeoutStartSec=180

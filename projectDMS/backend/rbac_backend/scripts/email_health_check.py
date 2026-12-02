@@ -6,7 +6,9 @@ Production has no metrics scraper, and the /metrics counters are per process
 
 * notification delivery logs over the window: any failure and no success;
 * an open SMTP circuit (``smtp_circuit_breakers``);
-* assignment alerts owed for longer than the age limit, or held for a decision.
+* assignment alerts owed for longer than the age limit, or held for a decision;
+* assignment-alert leases that expired and were never reclaimed (a scanner
+  that died mid-delivery and has not run since).
 
 Run it inside the backend container from cron or an uptime monitor:
 
@@ -24,7 +26,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 from rbac_backend.core.database import disconnect, get_database
-from rbac_backend.services.assignment_alerts import KINDS, TERMINAL_STATES, _as_aware
+from rbac_backend.services.assignment_alerts import KINDS, LEASE_DURATION, TERMINAL_STATES, _as_aware
 
 
 async def check(db, *, window_hours: float, max_pending_age_hours: float) -> dict:
@@ -61,7 +63,14 @@ async def check(db, *, window_hours: float, max_pending_age_hours: float) -> dic
         )
         first = _as_aware((oldest or {}).get(kind.f("first_seen_at")))
         age_h = round((now - first).total_seconds() / 3600, 1) if first else 0.0
-        alerts[kind.name] = {"held": held, "oldest_pending_hours": age_h}
+        # A lease is held only for one delivery (at most LEASE_DURATION). One
+        # that expired long ago and was never released or re-claimed means the
+        # scanner died mid-delivery and has not run since.
+        stale = await coll.count_documents(
+            {kind.f("lease_until"): {"$lt": (now - 2 * LEASE_DURATION).replace(tzinfo=None)}})
+        alerts[kind.name] = {"held": held, "oldest_pending_hours": age_h, "stale_leases": stale}
+        if stale:
+            problems.append(f"{stale} {kind.name} alert lease(s) expired and not reclaimed")
         if age_h > max_pending_age_hours:
             problems.append(f"{kind.name} alert owed for {age_h} h")
         if held:

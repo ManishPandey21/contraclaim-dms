@@ -85,3 +85,34 @@ recur daily.
 Only processes with `START_BACKGROUND_SERVICES=true` run the scanner (in
 production, `backend`). Check that container's health and logs for
 `Assignment alert scan failed`.
+
+## Scheduled monitoring (issue #129)
+
+Production has no metrics scraper, so outages are detected by
+`ops/monitoring/contraclaim-email-health.sh` on a systemd timer, every 15
+minutes. It runs `email_health_check` inside the backend container, which
+reports failing notification email, open SMTP circuits, owed or held
+assignment alerts and stale leases. It also counts `Assignment alert scan
+failed` / `record skipped` lines in the last 15 minutes of backend logs.
+
+Alerts never use email: the script posts to `ALERT_WEBHOOK_URL` (Slack, Teams
+or ntfy) when the state changes, repeats hourly while failing, and pings
+`HEARTBEAT_URL` (an external dead-man check) after every run. A dead host or
+a stopped timer is noticed by the missing heartbeat.
+
+Cost: one short process every 15 minutes, capped at 20% CPU and 256 MB; a
+handful of indexed counts and one aggregate over `notification_delivery_logs`.
+
+Install (an operator step, after approval; nothing in a deploy installs it):
+
+```bash
+sudo install -d -m 0750 /etc/contraclaim
+sudo install -m 0600 /dev/null /etc/contraclaim/email-health.env   # then add ALERT_WEBHOOK_URL=... and HEARTBEAT_URL=...
+sudo install -m 0644 ops/monitoring/contraclaim-email-health.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now contraclaim-email-health.timer
+systemctl list-timers contraclaim-email-health.timer
+sudo systemctl start contraclaim-email-health.service && journalctl -t contraclaim-email-health -n 5
+```
+
+Remove: `sudo systemctl disable --now contraclaim-email-health.timer` and
+delete the two unit files.
