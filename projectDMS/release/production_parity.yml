@@ -1,0 +1,124 @@
+# Production parity registry, read by scripts/production_parity_gate.py.
+# Procedure: docs/PRODUCTION_READINESS_RELEASE_GATE.md, "Production parity".
+#
+# The certified production commit is the newest annotated tag matching this
+# pattern. Tags are created only after a release is promoted.
+production_tag_pattern: "prod-*"
+
+# Tests that prove a control production depends on. A candidate that deletes or
+# renames one is blocked; refactoring that keeps them passing is fine. Each
+# real-Mongo module must also be in the CI must-run step (ci_must_run).
+# Paths are relative to projectDMS/.
+required_tests:
+  - id: letter-bench-pilot-isolation
+    control: >-
+      Canary is limited to the allow-listed organisations, projects and users,
+      enforced together with RBAC (never instead of it). Off and unknown modes
+      fail closed. The skills registry is dark outside the pilot.
+    source: "PR #119 (4853e31d), prod 2026-11-29"
+    tests:
+      - backend/rbac_backend/tests/integration/test_letter_bench_pilot_mongo.py::test_only_the_fully_admitted_persona_reaches_the_pilot_letter
+      - backend/rbac_backend/tests/integration/test_letter_bench_pilot_mongo.py::test_a_letter_outside_the_pilot_project_is_closed_even_to_the_pilot_user
+      - backend/rbac_backend/tests/integration/test_letter_bench_pilot_mongo.py::test_every_narrowing_closes_the_bench_to_the_pilot_user
+      - backend/rbac_backend/tests/integration/test_letter_bench_pilot_mongo.py::test_availability_and_the_registry_follow_the_pilot
+      - backend/rbac_backend/tests/test_letter_bench_service.py::test_rollout_is_off_by_default_and_canary_is_allow_listed
+      - backend/rbac_backend/tests/test_letter_bench_service.py::test_canary_can_be_narrowed_to_projects_and_users
+      - backend/rbac_backend/tests/test_letter_bench_service.py::test_a_user_outside_the_pilot_cannot_open_or_read_the_bench
+      - backend/rbac_backend/tests/test_letter_bench_service.py::test_a_letter_outside_the_pilot_projects_is_refused
+      - backend/rbac_backend/tests/test_skills_router_rollout_gate.py::test_every_skills_route_answers_404_while_the_bench_is_off
+      - backend/rbac_backend/tests/test_skills_router_rollout_gate.py::test_in_canary_the_registry_is_dark_for_organisations_outside_the_pilot
+      - backend/rbac_backend/tests/test_skills_router_rollout_gate.py::test_in_canary_a_user_allow_list_also_applies_to_the_registry
+    ci_must_run:
+      - backend/rbac_backend/tests/integration/test_letter_bench_pilot_mongo.py
+
+  - id: skill-administration-authority
+    control: drafting.admin alone cannot import, publish or bind system skills; explicit permissions or Super Admin are required.
+    source: "d090a281 / #117, prod 2026-11-29"
+    tests:
+      - backend/rbac_backend/tests/test_skills_router_authority.py::test_drafting_admin_alone_cannot_administer_skills
+      - backend/rbac_backend/tests/test_skills_router_authority.py::test_explicit_publish_permission_does_not_grant_binding
+      - backend/rbac_backend/tests/integration/test_letter_bench_pilot_mongo.py::test_drafting_admin_alone_cannot_administer_system_skills
+
+  - id: letter-bench-approval-path
+    control: >-
+      A Bench letter's draft is approvable only when it was drafted on the
+      Bench, every source is still available, and grounding has no unsupported
+      or contradicted fact or placeholder. Export and issue re-check this.
+    source: "PR #119 (4853e31d), 525ba983, prod 2026-11-29"
+    tests:
+      - backend/rbac_backend/tests/integration/test_letter_bench_pilot_mongo.py::test_a_draft_made_outside_the_bench_is_not_approvable_on_a_bench_letter
+      - backend/rbac_backend/tests/integration/test_letter_bench_pilot_mongo.py::test_a_withdrawn_source_holds_approval_and_a_sound_draft_passes_the_gate
+      - backend/rbac_backend/tests/integration/test_letter_bench_pilot_mongo.py::test_export_and_issue_revalidate_an_approved_bench_draft
+      - backend/rbac_backend/tests/test_letter_bench_service.py::test_a_draft_made_outside_the_bench_cannot_be_approved_for_a_bench_letter
+      - backend/rbac_backend/tests/test_letter_bench_service.py::test_a_source_that_is_no_longer_available_blocks_approval
+      - backend/rbac_backend/tests/test_letter_bench_service.py::test_an_invented_fact_blocks_approval_but_the_draft_is_kept
+      - backend/rbac_backend/tests/test_letter_bench_service.py::test_a_missing_board_blocks_approval_of_a_bench_run
+    ci_must_run:
+      - backend/rbac_backend/tests/integration/test_letter_bench_pilot_mongo.py
+
+  - id: letter-bench-grounding
+    control: Facts in a draft are checked against the evidence; invented, contradicted and placeholder facts are flagged.
+    source: "d090a281 / #117, prod 2026-11-29"
+    tests:
+      - backend/rbac_backend/tests/test_letter_bench_grounding.py::test_invented_justifications_from_the_real_model_are_unsupported
+      - backend/rbac_backend/tests/test_letter_bench_grounding.py::test_a_number_that_disagrees_with_the_document_is_contradicted
+      - backend/rbac_backend/tests/test_letter_bench_grounding.py::test_a_fabricated_correspondence_reference_is_unsupported
+      - backend/rbac_backend/tests/test_letter_bench_grounding.py::test_a_placeholder_needs_confirmation
+
+  - id: smtp-delivery-and-assignment-alerts
+    control: >-
+      Delivery results, a shared SMTP circuit breaker with one half-open probe,
+      leased assignment alerts with backoff and cap, deferral that does not
+      spend attempts, audited requeue, no credentials in logs or metrics.
+    source: "PR #124 / #125 (c4ea15ea), prod 2026-12-02"
+    tests:
+      - backend/rbac_backend/tests/integration/test_assignment_alerts_mongo.py::test_drafter_reviewer_and_overdue_alerts_are_sent_once
+      - backend/rbac_backend/tests/integration/test_assignment_alerts_mongo.py::test_a_deferral_does_not_spend_attempts
+      - backend/rbac_backend/tests/integration/test_assignment_alerts_mongo.py::test_concurrent_scanners_deliver_each_alert_once
+      - backend/rbac_backend/tests/integration/test_assignment_alerts_mongo.py::test_reassignment_during_delivery_still_alerts_the_new_assignee
+      - backend/rbac_backend/tests/integration/test_assignment_alerts_mongo.py::test_a_stale_scanner_cannot_overwrite_a_newer_outcome
+      - backend/rbac_backend/tests/integration/test_assignment_alerts_mongo.py::test_a_stale_alert_expires_and_an_audited_requeue_sends_it_once
+      - backend/rbac_backend/tests/integration/test_assignment_alerts_mongo.py::test_the_circuit_is_shared_across_processes_with_one_half_open_probe
+      - backend/rbac_backend/tests/test_assignment_alert_backoff.py::test_a_quit_failure_after_acceptance_is_still_a_delivery
+      - backend/rbac_backend/tests/test_assignment_alert_backoff.py::test_rejected_credentials_open_the_circuit_and_stop_connecting
+      - backend/rbac_backend/tests/test_assignment_alert_backoff.py::test_metrics_and_logs_never_carry_credentials
+    ci_must_run:
+      - backend/rbac_backend/tests/integration/test_assignment_alerts_mongo.py
+
+  - id: release-image-integrity
+    control: Certified images never carry host bytecode; release scripts do not write it.
+    source: "PR #118 (c01a9d4d), prod 2026-11-29"
+    tests:
+      - backend/rbac_backend/tests/test_release_tree_hygiene.py::test_the_backend_build_context_excludes_bytecode_at_any_depth
+      - backend/rbac_backend/tests/test_release_tree_hygiene.py::test_release_scripts_never_write_bytecode
+
+# Paths where a candidate may differ from production on purpose. Each entry
+# needs a reason and the owner's approval; review them at every release.
+intentional_differences: []
+
+# One entry per production release tag: who brings the release back to main,
+# through which PR, and whether that is done. Status:
+#   open      no backport yet
+#   proposed  a backport PR carries the release; not yet merged into main
+#   complete  merged into main; completed_by names the merge
+# On main, open or proposed turns "production commits missing" into a warning.
+# A release candidate is blocked whatever the ledger says. Set complete only
+# after the merge, in a change of its own.
+backport_ledger:
+  - release_tag: prod-letterbench-2026-11-29
+    production_sha: d090a2819c774178decbfad7b681989e11265382
+    # #117 restored the content by cherry-pick (merged 2026-11-29), but the
+    # release commit is not in main's history; #132's merge completes it.
+    backport_pr: "#117 (content, merged) + #132 (production ancestry)"
+    owner: ManishPandey21
+    status: proposed
+  - release_tag: prod-letterbench-maint1-2026-11-29
+    production_sha: 82df03a3e5be2416c02c57c8c43afeb65d9b2637
+    backport_pr: "#132"
+    owner: ManishPandey21
+    status: proposed
+  - release_tag: prod-smtp-hotfix-2026-12-02
+    production_sha: c4ea15eaaf56952cfee731684b9c2ae649188ce7
+    backport_pr: "#124 (code, merged) + #132 (production ancestry)"
+    owner: ManishPandey21
+    status: proposed
