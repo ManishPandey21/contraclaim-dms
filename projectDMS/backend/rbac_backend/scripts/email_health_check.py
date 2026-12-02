@@ -4,7 +4,10 @@ Production has no metrics scraper, and the /metrics counters are per process
 (the contract worker, which sends the daily key-date reminders, serves no
 /metrics at all). This check reads MongoDB instead, so it sees every sender:
 
-* notification delivery logs over the window: any failure and no success;
+* notification delivery logs over the window: failures and no success, an
+  unsent authentication failure, an expired email, or a deferred email long
+  past its retry time (failing); any undelivered email, as in a partially
+  delivered scheduled run, or one deferred for retry (attention);
 * an open SMTP circuit (``smtp_circuit_breakers``);
 * assignment alerts owed for longer than the age limit, or held for a decision;
 * assignment-alert leases that expired and were never reclaimed (a scanner
@@ -40,23 +43,48 @@ async def check(db, *, window_hours: float, max_pending_age_hours: float) -> dic
 
     logs = db.notification_delivery_logs
     by_result: dict = {}
+    by_status: dict = {}
+    unsent_auth = 0
     async for row in logs.aggregate([
         {"$match": {"channel": "email", "created_at": {"$gte": since}}},
         {"$group": {"_id": {"status": "$status", "error_code": "$error_code"}, "n": {"$sum": 1}}},
     ]):
-        key = row["_id"].get("error_code") or row["_id"].get("status") or "unknown"
+        status = row["_id"].get("status") or "unknown"
+        key = row["_id"].get("error_code") or status
         by_result[key] = by_result.get(key, 0) + row["n"]
-    sent = by_result.get("sent", 0)
-    failed = sum(n for k, n in by_result.items() if k != "sent")
+        by_status[status] = by_status.get(status, 0) + row["n"]
+        if row["_id"].get("error_code") == "authentication_failure" and status != "sent":
+            unsent_auth += row["n"]
+    sent = by_status.get("sent", 0)
+    # Skipped rows (opted out, no address) are not delivery failures. Deferred
+    # rows wait for the retry pass (F1 fix) and are reported on their own.
+    failed = by_status.get("failed", 0) + by_status.get("expired", 0)
+    deferred = by_status.get("deferred", 0)
     # A rejected credential is never transient: report it even when some mail
     # still went out (another source, or the credential flapping).
-    auth_failures = by_result.get("authentication_failure", 0)
-    if auth_failures:
-        problems.append(f"{auth_failures} SMTP authentication failure(s) in {window_hours:g} h")
-    if sent and failed / (sent + failed) > MAX_FAILURE_RATE:
-        attention.append(f"{failed} of {sent + failed} notification emails failed in {window_hours:g} h")
+    if unsent_auth:
+        problems.append(f"{unsent_auth} SMTP authentication failure(s) in {window_hours:g} h")
     if failed and not sent:
         problems.append(f"{failed} notification emails failed and none was delivered in {window_hours:g} h")
+    elif failed:
+        message = f"{failed} of {sent + failed} notification emails were not delivered in {window_hours:g} h"
+        if failed / (sent + failed) > MAX_FAILURE_RATE:
+            problems.append(message)
+        else:
+            # Below the failure-rate limit this is still a partial run that lost
+            # reminders (2026-12-02 08:15 UTC: 112 of 124 sent), so ask for a look.
+            attention.append(message)
+    if by_status.get("expired"):
+        problems.append(f"{by_status['expired']} notification email(s) expired before they could be sent")
+    # The retry pass runs every 30 s; a deferred row long past its retry time
+    # means it is not running.
+    overdue = await logs.count_documents({
+        "channel": "email", "status": "deferred",
+        "next_retry_at": {"$lt": (now - 2 * LEASE_DURATION).replace(tzinfo=None)}})
+    if overdue:
+        problems.append(f"{overdue} deferred notification email(s) overdue for retry")
+    elif deferred:
+        attention.append(f"{deferred} notification email(s) deferred, waiting for retry")
 
     open_circuits = await db.smtp_circuit_breakers.count_documents({"open_until": {"$gt": now.replace(tzinfo=None)}})
     if open_circuits:
@@ -94,6 +122,7 @@ async def check(db, *, window_hours: float, max_pending_age_hours: float) -> dic
         "checked_at": now.isoformat(),
         "window_hours": window_hours,
         "notification_emails": by_result,
+        "notification_email_status": by_status,
         "open_smtp_circuits": open_circuits,
         "assignment_alerts": alerts,
         "problems": problems,

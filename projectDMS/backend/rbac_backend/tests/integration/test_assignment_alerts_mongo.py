@@ -418,15 +418,69 @@ async def test_the_email_health_check_reports_from_shared_state() -> None:
         ])
         report = await check(db, window_hours=24, max_pending_age_hours=2)
         assert report["status"] == "failing" and report["notification_emails"] == {"transient_failure": 3}
-        # Deliveries resume: enough successes to fall below the 20% failure-rate threshold.
+        # Deliveries resume below the 20% failure-rate limit; the three lost
+        # emails still ask for attention rather than reporting ok.
         await db.notification_delivery_logs.insert_many(
             [{"channel": "email", "status": "sent", "created_at": recent} for _ in range(12)])
+        report = await check(db, window_hours=24, max_pending_age_hours=2)
+        assert report["status"] == "attention" and report["problems"] == []
+        await db.notification_delivery_logs.delete_many({"status": "failed"})
         assert (await check(db, window_hours=24, max_pending_age_hours=2))["status"] == "ok"
         lid = await _letter(db, await _user(db, "d@example.test"), updated_at=datetime.utcnow() - timedelta(days=9))
         await _processor(db, _Mail(), _Clock(datetime.now(timezone.utc))).scan()
         report = await check(db, window_hours=24, max_pending_age_hours=2)
         assert report["status"] == "attention" and report["assignment_alerts"]["drafter"]["held"] == 1
         assert "d@example.test" not in json.dumps(report) and str(lid) not in json.dumps(report)
+
+
+async def test_the_email_health_check_reports_a_partial_scheduled_run_and_deferred_emails() -> None:
+    from rbac_backend.scripts.email_health_check import check
+
+    async with _Env() as env:
+        db = env.db
+        recent = datetime.utcnow() - timedelta(hours=1)
+        # 2026-12-02 08:15 UTC: 112 sent, 4 logins dropped, 8 deferred by the circuit.
+        await db.notification_delivery_logs.insert_many(
+            [{"channel": "email", "status": "sent", "created_at": recent} for _ in range(112)]
+            + [{"channel": "email", "status": "failed", "error_code": "authentication_failure", "created_at": recent}
+               for _ in range(4)]
+            + [{"channel": "email", "status": "failed", "error_code": "circuit_open", "created_at": recent}
+               for _ in range(8)])
+        report = await check(db, window_hours=24, max_pending_age_hours=2)
+        assert report["status"] == "failing"
+        assert any("authentication failure" in p for p in report["problems"])
+        assert any("12 of 124" in a for a in report["attention"])
+
+        # Without the credential trouble, a partial run still asks for attention.
+        await db.notification_delivery_logs.update_many(
+            {"error_code": "authentication_failure"}, {"$set": {"error_code": "transient_failure"}})
+        report = await check(db, window_hours=24, max_pending_age_hours=2)
+        assert report["status"] == "attention" and any("12 of 124" in a for a in report["attention"])
+
+        # The F1 fix leaves such emails deferred for retry instead of failed.
+        await db.notification_delivery_logs.update_many({"status": "failed"}, {"$set": {
+            "status": "deferred", "next_retry_at": datetime.utcnow() + timedelta(minutes=5)}})
+        report = await check(db, window_hours=24, max_pending_age_hours=2)
+        assert report["status"] == "attention" and any("12 notification email(s) deferred" in a
+                                                       for a in report["attention"])
+
+        # Retried and sent: nothing left to report.
+        await db.notification_delivery_logs.update_many({"status": "deferred"}, {"$set": {
+            "status": "sent", "error_code": None, "next_retry_at": None}})
+        assert (await check(db, window_hours=24, max_pending_age_hours=2))["status"] == "ok"
+
+        # A deferred email long past its retry time: the retry pass is not running.
+        await db.notification_delivery_logs.insert_one({
+            "channel": "email", "status": "deferred", "error_code": "circuit_open", "created_at": recent,
+            "next_retry_at": datetime.utcnow() - timedelta(hours=1)})
+        report = await check(db, window_hours=24, max_pending_age_hours=2)
+        assert report["status"] == "failing" and any("overdue for retry" in p for p in report["problems"])
+
+        # An email that expired before it could be sent was lost.
+        await db.notification_delivery_logs.insert_one(
+            {"channel": "email", "status": "expired", "error_code": "expired", "created_at": recent})
+        report = await check(db, window_hours=24, max_pending_age_hours=2)
+        assert any("expired before" in p for p in report["problems"])
 
 
 async def test_the_email_health_check_reports_a_lease_that_was_never_reclaimed() -> None:
