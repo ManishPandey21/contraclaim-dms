@@ -59,51 +59,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  production-parity:
-    name: Production parity (advisory)
-    runs-on: ubuntu-latest
-    # ADVISORY until the parity-gate hardening lands: the report is published,
-    # but a failure does not fail the workflow. The gate reads its registry from
-    # the candidate and trusts ancestry, so it cannot yet stop a candidate from
-    # weakening it; see projectDMS/docs/PRODUCTION_READINESS_RELEASE_GATE.md.
-    continue-on-error: true
-    # A release must not lose what production runs. Production releases are
-    # tagged prod-* at promotion; the gate compares this commit with the tip of
-    # that line by ancestry, patch and file, checks that the required security
-    # regression tests still exist and are wired into the real-Mongo step, and
-    # checks the backport ledger (projectDMS/release/production_parity.yml).
-    # Pull requests into release branches are release candidates and are held
-    # to `release`; everything else to `main`, where a backport that is under
-    # way (an open ledger entry with an owner) is reported, not blocked.
-    # Procedure: projectDMS/docs/PRODUCTION_READINESS_RELEASE_GATE.md.
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Fetch production tags
-        run: git fetch --force --tags origin
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-      - name: Install PyYAML
-        run: python -m pip install pyyaml
-      - name: Run the production parity gate
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          mode=main
-          case "$BASE_REF" in release/*) mode=release ;; esac
-          python projectDMS/scripts/production_parity_gate.py --mode "$mode"             --json-out production-parity.json --md-out production-parity.md
-      - name: Upload the parity report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: production-parity-report
-          path: |
-            production-parity.json
-            production-parity.md
-          if-no-files-found: warn
-
   backend-checks:
     name: Backend lint and tests
     # mongo:8.0 refuses to start on Linux kernels 6.19-7.0.13
@@ -123,6 +78,10 @@ jobs:
           --health-retries 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The production parity gate compares with production tags and the
+          # trusted base branch.
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -145,7 +104,7 @@ jobs:
       # from `projectDMS` reproduces the invocation the repository documents.
       - name: Run backend test suite
         working-directory: projectDMS
-        run: python -m pytest backend/rbac_backend/tests -q
+        run: python -m pytest backend/rbac_backend/tests -q --junitxml=backend-tests.xml
       # The exhibit path-confinement suite includes a symlink-escape test that can
       # only run where symlinks can be created. It skips on Windows by design; on
       # this runner it must execute, and a skip would read as green in the step
@@ -282,6 +241,41 @@ jobs:
           fi
           # Per module: at least one test executed and none skipped.
           python scripts/assert_suites_ran.py real-mongo-relationships.xml "${suites[@]}"
+      # Production parity, decided by the TRUSTED base: the gate script, its
+      # registry and the production pointer are read from the branch this change
+      # targets (or the previous commit on a push), never from this candidate,
+      # and it is fed the JUnit evidence produced above for this exact commit.
+      # Pull requests into release/* are release candidates.
+      - name: Production parity (trusted gate)
+        if: ${{ !cancelled() }}
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          git fetch --force --tags origin
+          if [ -n "$BASE_REF" ]; then base="origin/$BASE_REF"
+          elif [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then base="$BEFORE"
+          else base="HEAD"; fi
+          mode=main
+          case "$BASE_REF" in release/*) mode=release ;; esac
+          git show "$base:projectDMS/scripts/production_parity_gate.py" > "$RUNNER_TEMP/trusted_gate.py" 2>/dev/null || true
+          if grep -q "^GATE_VERSION = 2" "$RUNNER_TEMP/trusted_gate.py"; then
+            python "$RUNNER_TEMP/trusted_gate.py" --repo . --baseline-ref "$base" --mode "$mode"               --junit projectDMS/backend-tests.xml --junit projectDMS/real-mongo-relationships.xml               --evidence-sha "$GITHUB_SHA" --json-out production-parity.json --md-out production-parity.md
+          else
+            # Bootstrap: the base predates the trusted gate. Report only; this
+            # change cannot vouch for itself.
+            echo "::warning::base $base has no trusted parity gate (v2); running this candidate's gate as advisory"
+            python projectDMS/scripts/production_parity_gate.py --repo . --baseline-ref HEAD --mode main               --junit projectDMS/backend-tests.xml --junit projectDMS/real-mongo-relationships.xml               --evidence-sha "$GITHUB_SHA" --json-out production-parity.json --md-out production-parity.md || true
+          fi
+      - name: Upload the production parity report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-parity-report
+          path: |
+            production-parity.json
+            production-parity.md
+          if-no-files-found: warn
 
   frontend-checks:
     name: Frontend lint, tests, and build

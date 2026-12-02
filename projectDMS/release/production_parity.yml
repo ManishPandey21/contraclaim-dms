@@ -16,6 +16,9 @@ required_tests:
       enforced together with RBAC (never instead of it). Off and unknown modes
       fail closed. The skills registry is dark outside the pilot.
     source: "PR #119 (4853e31d), prod 2026-11-29"
+    protected_paths:
+      - projectDMS/backend/rbac_backend/services/letter_drafting/bench.py
+      - projectDMS/backend/rbac_backend/routers/skills.py
     tests:
       - backend/rbac_backend/tests/integration/test_letter_bench_pilot_mongo.py::test_only_the_fully_admitted_persona_reaches_the_pilot_letter
       - backend/rbac_backend/tests/integration/test_letter_bench_pilot_mongo.py::test_a_letter_outside_the_pilot_project_is_closed_even_to_the_pilot_user
@@ -34,6 +37,8 @@ required_tests:
   - id: skill-administration-authority
     control: drafting.admin alone cannot import, publish or bind system skills; explicit permissions or Super Admin are required.
     source: "d090a281 / #117, prod 2026-11-29"
+    protected_paths:
+      - projectDMS/backend/rbac_backend/routers/skills.py
     tests:
       - backend/rbac_backend/tests/test_skills_router_authority.py::test_drafting_admin_alone_cannot_administer_skills
       - backend/rbac_backend/tests/test_skills_router_authority.py::test_explicit_publish_permission_does_not_grant_binding
@@ -45,6 +50,9 @@ required_tests:
       Bench, every source is still available, and grounding has no unsupported
       or contradicted fact or placeholder. Export and issue re-check this.
     source: "PR #119 (4853e31d), 525ba983, prod 2026-11-29"
+    protected_paths:
+      - projectDMS/backend/rbac_backend/services/letter_drafting/service.py
+      - projectDMS/backend/rbac_backend/services/letter_drafting/bench.py
     tests:
       - backend/rbac_backend/tests/integration/test_letter_bench_pilot_mongo.py::test_a_draft_made_outside_the_bench_is_not_approvable_on_a_bench_letter
       - backend/rbac_backend/tests/integration/test_letter_bench_pilot_mongo.py::test_a_withdrawn_source_holds_approval_and_a_sound_draft_passes_the_gate
@@ -59,6 +67,8 @@ required_tests:
   - id: letter-bench-grounding
     control: Facts in a draft are checked against the evidence; invented, contradicted and placeholder facts are flagged.
     source: "d090a281 / #117, prod 2026-11-29"
+    protected_paths:
+      - projectDMS/backend/rbac_backend/services/letter_drafting/grounding.py
     tests:
       - backend/rbac_backend/tests/test_letter_bench_grounding.py::test_invented_justifications_from_the_real_model_are_unsupported
       - backend/rbac_backend/tests/test_letter_bench_grounding.py::test_a_number_that_disagrees_with_the_document_is_contradicted
@@ -71,6 +81,11 @@ required_tests:
       leased assignment alerts with backoff and cap, deferral that does not
       spend attempts, audited requeue, no credentials in logs or metrics.
     source: "PR #124 / #125 (c4ea15ea), prod 2026-12-02"
+    protected_paths:
+      - projectDMS/backend/rbac_backend/services/smtp_settings_service.py
+      - projectDMS/backend/rbac_backend/services/smtp_circuit.py
+      - projectDMS/backend/rbac_backend/services/assignment_alerts.py
+      - projectDMS/backend/rbac_backend/services/email_service.py
     tests:
       - backend/rbac_backend/tests/integration/test_assignment_alerts_mongo.py::test_drafter_reviewer_and_overdue_alerts_are_sent_once
       - backend/rbac_backend/tests/integration/test_assignment_alerts_mongo.py::test_a_deferral_does_not_spend_attempts
@@ -88,13 +103,26 @@ required_tests:
   - id: release-image-integrity
     control: Certified images never carry host bytecode; release scripts do not write it.
     source: "PR #118 (c01a9d4d), prod 2026-11-29"
+    protected_paths:
+      - projectDMS/backend/.dockerignore
     tests:
       - backend/rbac_backend/tests/test_release_tree_hygiene.py::test_the_backend_build_context_excludes_bytecode_at_any_depth
       - backend/rbac_backend/tests/test_release_tree_hygiene.py::test_release_scripts_never_write_bytecode
 
-# Paths where a candidate may differ from production on purpose. Each entry
-# needs a reason and the owner's approval; review them at every release.
-intentional_differences: []
+# Who may grant approvals. Approvals are honoured only when they are in the
+# registry of the protected base branch (the gate never reads them from the
+# candidate), so adding an approval is itself a reviewed governance change.
+governance:
+  approvers:
+    - ManishPandey21
+
+# Approvals: replacement | test_change | registry_change |
+# intentional_difference | governance_change. Every field is required:
+#   id, kind, scope {paths|tests|controls}, reason, baseline_sha (the
+#   production release it was granted against), reviewed_change (PR),
+#   approved_by, approved_on, expires_on (at most 180 days), evidence.
+# A malformed, expired, foreign or out-of-scope approval counts as none.
+approvals: []
 
 # One entry per production release tag: who brings the release back to main,
 # through which PR, and whether that is done. Status:
