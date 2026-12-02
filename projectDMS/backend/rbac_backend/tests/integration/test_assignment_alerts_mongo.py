@@ -418,7 +418,9 @@ async def test_the_email_health_check_reports_from_shared_state() -> None:
         ])
         report = await check(db, window_hours=24, max_pending_age_hours=2)
         assert report["status"] == "failing" and report["notification_emails"] == {"transient_failure": 3}
-        await db.notification_delivery_logs.insert_one({"channel": "email", "status": "sent", "created_at": recent})
+        # Deliveries resume: enough successes to fall below the 20% failure-rate threshold.
+        await db.notification_delivery_logs.insert_many(
+            [{"channel": "email", "status": "sent", "created_at": recent} for _ in range(12)])
         assert (await check(db, window_hours=24, max_pending_age_hours=2))["status"] == "ok"
         lid = await _letter(db, await _user(db, "d@example.test"), updated_at=datetime.utcnow() - timedelta(days=9))
         await _processor(db, _Mail(), _Clock(datetime.now(timezone.utc))).scan()
