@@ -104,7 +104,7 @@ from .grounding import GroundingInputs, grounding_findings
 from .grounding import analyse as analyse_grounding
 from .planning import PlanningSheetBuilder
 from .prompts import PromptRegistry
-from .repository import DraftRunRepository
+from .repository import DraftRunRepository, RevisionConflict
 from .section_editor import SECTION_EDIT_PROMPT_VERSION, ScopedSectionEditor
 from .user_direction import UserDirectionAgent
 from .validator import DraftValidator
@@ -2510,11 +2510,17 @@ class DraftRunService:
             current_user,
         )
         if stage == "drafter":
-            await self.repository.accept_draft(
-                letter_id,
-                approved,
-                self._user_id(current_user),
-            )
+            try:
+                await self.repository.accept_draft(
+                    letter_id,
+                    approved,
+                    self._user_id(current_user),
+                )
+            except RevisionConflict as exc:
+                raise HTTPException(
+                    status_code=409,
+                    detail="The letter's draft versions changed at the same time. Reload and try again.",
+                ) from exc
         return approved
 
     async def _bench_board_version(self, run: DraftRun) -> Optional[int]:
@@ -2773,6 +2779,14 @@ class DraftRunService:
         return run
 
     async def accept_draft(self, letter_id: str, run_id: str, current_user: Any) -> DraftRun:
+        """Make an AI draft the letter's working copy (an unlocked draft version).
+
+        Not an approval: nothing here records an approval step or unlocks export
+        or issue. It still holds the same line on what it writes: a letter whose
+        approved version is locked is not repointed at another draft, a Bench
+        draft must pass the Bench checks (grounding, sources, board), and the
+        version write is compare-and-set so concurrent accepts cannot lose one.
+        """
         await self._load_and_authorize(
             letter_id,
             current_user,
@@ -2811,7 +2825,21 @@ class DraftRunService:
                     "section_indices": integrity_violations,
                 },
             )
-        version = await self.repository.accept_draft(letter_id, run, self._user_id(current_user))
+        bench_blockers = await bench_approval_blockers(getattr(self, "db", None), run)
+        if bench_blockers:
+            raise HTTPException(status_code=409, detail="; ".join(bench_blockers))
+        try:
+            version = await self.repository.accept_draft(
+                letter_id, run, self._user_id(current_user), refuse_locked=True
+            )
+        except RevisionConflict as exc:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "The letter has a locked approved version, or its draft versions changed "
+                    "at the same time. Reload before accepting another draft."
+                ),
+            ) from exc
         await self.repository.append_event(
             letter_id,
             run_id,

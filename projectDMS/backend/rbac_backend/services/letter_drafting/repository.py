@@ -638,15 +638,26 @@ class DraftRunRepository:
         *,
         lock: bool = False,
         session: Any = None,
+        refuse_locked: bool = False,
     ) -> int:
+        """Bind ``run`` to a letter version, compare-and-set on the version list.
+
+        The version list is read, extended and written back; the write only
+        lands if the list still has the length that was read, so two accepts
+        landing together cannot overwrite each other's version. With
+        ``refuse_locked`` the write also refuses a letter whose approved
+        version is locked. Either refusal raises :class:`RevisionConflict`.
+        """
         find_kwargs = {"session": session} if session is not None else {}
         existing = await self.db.letters.find_one(
             {"_id": ObjectId(letter_id)},
-            {"draft_versions": 1},
+            {"draft_versions": 1, "approved_version_locked": 1},
             **find_kwargs,
         )
         if not existing:
             raise RuntimeError("Letter disappeared while accepting draft")
+        if refuse_locked and existing.get("approved_version_locked"):
+            raise RevisionConflict()
         original_versions = list(existing.get("draft_versions", []) or [])
         versions = [dict(version) for version in original_versions]
         last_version = 0
@@ -717,11 +728,16 @@ class DraftRunRepository:
                 }
             )
         update_kwargs = {"session": session} if session is not None else {}
-        await self.db.letters.update_one(
-            {"_id": ObjectId(letter_id)},
-            {"$set": update},
-            **update_kwargs,
-        )
+        guard: Dict[str, Any] = {"_id": ObjectId(letter_id)}
+        if original_versions:
+            guard["draft_versions"] = {"$size": len(original_versions)}
+        else:
+            guard["$or"] = [{"draft_versions": {"$exists": False}}, {"draft_versions": {"$size": 0}}]
+        if refuse_locked:
+            guard["approved_version_locked"] = {"$ne": True}
+        result = await self.db.letters.update_one(guard, {"$set": update}, **update_kwargs)
+        if result.matched_count == 0:
+            raise RevisionConflict()
         return version_number
 
     async def accept_draft(
@@ -731,6 +747,7 @@ class DraftRunRepository:
         accepted_by: Optional[str],
         *,
         lock: bool = False,
+        refuse_locked: bool = False,
     ) -> int:
         """Idempotently bind one run to one letter version in a single write."""
         return await self._accept_draft_document(
@@ -738,6 +755,7 @@ class DraftRunRepository:
             run,
             accepted_by,
             lock=lock,
+            refuse_locked=refuse_locked,
         )
 
     async def lock_approved_draft_version(

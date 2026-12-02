@@ -25,6 +25,9 @@ What it pins:
   ``drafting.admin`` nor Super Admin is an exemption;
 * the legacy ``/approve`` endpoint walks the same gate;
 * export and issue commit only against the approved revision.
+* ``accept-draft`` (the working-copy path, not an approval) does not repoint
+  a letter whose approved version is locked, holds a Bench draft that fails
+  the Bench checks, and loses no draft version to a concurrent accept.
 
 Opt-in: set ``LETTER_BENCH_APPROVAL_MONGODB_URI`` to a disposable replica set.
 Every test creates and drops its own database.
@@ -568,5 +571,80 @@ def test_an_approved_draft_exports_and_issues_once(monkeypatch) -> None:
             issued_events = await env.db.letter_draft_events.count_documents({"run_id": "bench-1",
                                                                               "event_type": "issued"})
             assert issued_events == 1
+
+    _run(scenario)
+
+
+# --------------------------------------------------------------------------- #
+# accept-draft: the working-copy path holds the same line
+# --------------------------------------------------------------------------- #
+def _accept(env: Env, persona: str, run_id: str) -> Awaitable[httpx.Response]:
+    return env.call(persona, "POST", f"/api/letters/{LETTER}/drafting/runs/{run_id}/accept-draft")
+
+
+def test_accept_draft_cannot_repoint_a_letter_whose_approved_version_is_locked(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await _approve_chain(env)
+            before = await env.db.letters.find_one({"_id": ObjectId(LETTER)})
+            assert before["approved_version_locked"] is True
+            # Take the letter off the Bench and use a non-Bench run, so only the
+            # lock can refuse it.
+            await env.db.letter_position_boards.delete_many({"letter_id": LETTER})
+            await env.db.letter_draft_runs.insert_one(
+                _run_doc("other-1", board_version=None, text="We accept the claim in full."))
+            response = await _accept(env, "reviewer_a", "other-1")
+            assert response.status_code == 409 and "locked approved version" in response.text, response.text
+            after = await env.db.letters.find_one({"_id": ObjectId(LETTER)})
+            for field in ("graph_run_id", "draft_output", "governed_draft_hash", "current_draft_version",
+                          "draft_versions"):
+                assert after.get(field) == before.get(field), field
+
+    _run(scenario)
+
+
+def test_accept_draft_holds_a_bench_draft_whose_source_was_withdrawn(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await env.db.documents.update_one({"_id": DOC}, {"$set": {"lifecycle_state": "deleted"}})
+            response = await _accept(env, "reviewer_a", "bench-1")
+            assert response.status_code == 409 and "no longer available" in response.text, response.text
+            letter = await env.db.letters.find_one({"_id": ObjectId(LETTER)})
+            assert not letter.get("draft_versions") and not letter.get("graph_run_id")
+
+    _run(scenario)
+
+
+def test_two_accepts_landing_together_lose_no_draft_version(monkeypatch) -> None:
+    from rbac_backend.services.letter_drafting.repository import DraftRunRepository
+
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            # A letter not on the Bench, so the Bench check passes non-Bench runs.
+            await env.db.letter_position_boards.delete_many({"letter_id": LETTER})
+            for run_id in ("other-1", "other-2"):
+                await env.db.letter_draft_runs.insert_one(
+                    _run_doc(run_id, board_version=None, text=f"Draft from {run_id}."))
+            # Hold both requests once each has read its run, so both read the
+            # letter's versions before either writes.
+            hold = _barrier(2)
+            real_get = DraftRunRepository.get
+
+            async def held_get(self: Any, letter_id: str, run_id: str) -> Any:
+                run = await real_get(self, letter_id, run_id)
+                await hold(None, run)
+                return run
+
+            monkeypatch.setattr(DraftRunRepository, "get", held_get)
+            first, second = await asyncio.gather(_accept(env, "reviewer_a", "other-1"),
+                                                 _accept(env, "reviewer_b", "other-2"))
+            codes = sorted([first.status_code, second.status_code])
+            assert codes in ([200, 200], [200, 409]), (first.text, second.text)
+            letter = await env.db.letters.find_one({"_id": ObjectId(LETTER)})
+            versions = letter.get("draft_versions") or []
+            # Every accept that answered 200 left its version; none was overwritten.
+            assert len(versions) == codes.count(200), versions
+            assert sorted(v["version"] for v in versions) == list(range(1, len(versions) + 1))
+            assert letter["current_draft_version"] == max(v["version"] for v in versions)
 
     _run(scenario)

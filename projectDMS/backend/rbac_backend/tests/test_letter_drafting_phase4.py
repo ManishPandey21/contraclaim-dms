@@ -51,7 +51,7 @@ class FakeRepo:
     async def append_event(self, letter_id, run_id, event_type, **kwargs):
         self.events.append({"type": event_type, **kwargs})
 
-    async def accept_draft(self, letter_id, run, user_id):
+    async def accept_draft(self, letter_id, run, user_id, **kwargs):
         self.accepted.append(user_id)
         return 1
 
