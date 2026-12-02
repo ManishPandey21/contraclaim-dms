@@ -59,6 +59,51 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  production-parity:
+    name: Production parity (advisory)
+    runs-on: ubuntu-latest
+    # ADVISORY until the parity-gate hardening lands: the report is published,
+    # but a failure does not fail the workflow. The gate reads its registry from
+    # the candidate and trusts ancestry, so it cannot yet stop a candidate from
+    # weakening it; see projectDMS/docs/PRODUCTION_READINESS_RELEASE_GATE.md.
+    continue-on-error: true
+    # A release must not lose what production runs. Production releases are
+    # tagged prod-* at promotion; the gate compares this commit with the tip of
+    # that line by ancestry, patch and file, checks that the required security
+    # regression tests still exist and are wired into the real-Mongo step, and
+    # checks the backport ledger (projectDMS/release/production_parity.yml).
+    # Pull requests into release branches are release candidates and are held
+    # to `release`; everything else to `main`, where a backport that is under
+    # way (an open ledger entry with an owner) is reported, not blocked.
+    # Procedure: projectDMS/docs/PRODUCTION_READINESS_RELEASE_GATE.md.
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch production tags
+        run: git fetch --force --tags origin
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install PyYAML
+        run: python -m pip install pyyaml
+      - name: Run the production parity gate
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          mode=main
+          case "$BASE_REF" in release/*) mode=release ;; esac
+          python projectDMS/scripts/production_parity_gate.py --mode "$mode"             --json-out production-parity.json --md-out production-parity.md
+      - name: Upload the parity report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-parity-report
+          path: |
+            production-parity.json
+            production-parity.md
+          if-no-files-found: warn
+
   backend-checks:
     name: Backend lint and tests
     # mongo:8.0 refuses to start on Linux kernels 6.19-7.0.13
@@ -184,6 +229,9 @@ jobs:
           ENCLOSURE_CHILD_MONGODB_URI: mongodb://localhost:27018/?replicaSet=rs0&directConnection=true
           # FU-1: rejoinder permission receipt commit vs stale-receipt cleanup.
           ARBITRATION_PERMISSION_RECEIPTS_MONGODB_URI: mongodb://localhost:27018/?replicaSet=rs0&directConnection=true
+          # Letter Bench pilot controls: rollout x RBAC x approval gate over real
+          # JWT, PolicyService and Mongo (no dependency overrides).
+          LETTER_BENCH_PILOT_MONGODB_URI: mongodb://localhost:27018/?replicaSet=rs0&directConnection=true
           ASSIGNMENT_ALERTS_MONGODB_URI: mongodb://localhost:27018/?replicaSet=rs0&directConnection=true
         # Every real-Mongo module is in this list or excused by name, with a
         # reason, in test_ci_real_mongo_coverage.py: a module in neither is red.
@@ -204,6 +252,7 @@ jobs:
             backend/rbac_backend/tests/integration/test_child_documents_mongo.py
             backend/rbac_backend/tests/integration/test_enclosure_child_processing_mongo.py
             backend/rbac_backend/tests/integration/test_contract_master_policy_mongo.py
+            backend/rbac_backend/tests/integration/test_letter_bench_pilot_mongo.py
             backend/rbac_backend/tests/integration/test_contract_master_routes_mongo.py
             backend/rbac_backend/tests/integration/test_contract_migration_claim_mongo.py
             backend/rbac_backend/tests/integration/test_contract_promotion_mongo.py
