@@ -78,7 +78,7 @@ PERSONAS: Dict[str, Dict[str, Any]] = {
     # On the allow-list and a project member, but a client user with no drafting permission.
     "listed_viewer": {"roles": ["projectuser"], "organization_id": ORG_A, "projects": [PROJ_A1]},
     # Allocated to another organisation, on the allow-list by id.
-    "foreign": {"roles": ["pilot_drafting"], "organization_id": ORG_B, "projects": [PROJ_B1],
+    "foreign": {"roles": ["pilot_drafting_b"], "organization_id": ORG_B, "projects": [PROJ_B1],
                 "account_type": STAFF, "allocation": (ORG_B, None)},
     "superadmin": {"roles": ["superadmin"], "organization_id": None, "projects": []},
     # Holds drafting.admin only: must not administer system skills.
@@ -117,12 +117,19 @@ async def _seed(db: Any) -> None:
     await initialize_permissions(db)
     await initialize_roles(db)
     now = datetime.utcnow()
+    # Custom roles count only where they were granted (SEC-1, services/role_grants.py):
+    # a custom role with no organisation is a platform role and grants nothing to an
+    # organisation's user. Each role is therefore bound to its persona's organisation,
+    # so every refusal below comes from the rollout, the allocation or the skill-admin
+    # check under test, not from a role that confers nothing.
     await db.roles.insert_many([
-        {"_id": "pilot_drafting", "name": "Pilot drafting", "scope": "project", "is_active": True,
-         "is_system": False, "permissions": DRAFTING, "created_at": now, "updated_at": now},
+        {"_id": "pilot_drafting", "name": "Pilot drafting", "scope": "project", "organization_id": ORG_A,
+         "is_active": True, "is_system": False, "permissions": DRAFTING, "created_at": now, "updated_at": now},
+        {"_id": "pilot_drafting_b", "name": "Pilot drafting (B)", "scope": "project", "organization_id": ORG_B,
+         "is_active": True, "is_system": False, "permissions": DRAFTING, "created_at": now, "updated_at": now},
         {"_id": "reporter_with_drafting_admin", "name": "Reporter (drafting.admin)", "scope": "project",
-         "is_active": True, "is_system": False, "permissions": ["dms.document.view", "drafting.admin"],
-         "created_at": now, "updated_at": now},
+         "organization_id": ORG_A, "is_active": True, "is_system": False,
+         "permissions": ["dms.document.view", "drafting.admin"], "created_at": now, "updated_at": now},
     ])
     await db.organizations.insert_many([{"_id": ORG_A, "name": "A"}, {"_id": ORG_B, "name": "B"}])
     await db.projects.insert_many([
