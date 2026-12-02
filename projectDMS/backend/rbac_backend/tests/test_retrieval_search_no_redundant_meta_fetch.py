@@ -72,7 +72,7 @@ async def test_search_does_not_fetch_document_metadata_it_never_reads():
     service = _service()
     calls: list[list[str]] = []
 
-    async def _mongo(request):
+    async def _mongo(request, document_scope=None):
         return _two_hits()
 
     async def _tripwire(ids):
@@ -103,7 +103,7 @@ async def test_search_does_not_fetch_document_metadata_it_never_reads():
 async def test_search_still_returns_every_unblocked_result():
     service = _service()
 
-    async def _mongo(request):
+    async def _mongo(request, document_scope=None):
         return _two_hits()
 
     async def _blocked(ids):

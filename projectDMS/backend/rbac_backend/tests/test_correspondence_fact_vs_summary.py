@@ -112,7 +112,7 @@ def test_drafting_falls_back_to_the_summary_only_without_a_body() -> None:
     from rbac_backend.services.letter_drafting.context import DraftContextBuilder
 
     class _Docs:
-        async def get_documents_by_ids(self, ids):
+        async def get_documents_by_ids_in_scope(self, ids, current_user=None, **scope):
             return [_model(ocrText=None)]
 
         async def get_comments(self, doc_id):
@@ -133,7 +133,7 @@ def test_v2_draft_context_document_fact_is_the_body() -> None:
     from rbac_backend.services.letter_drafting.context import DraftContextBuilder
 
     class _Docs:
-        async def get_documents_by_ids(self, ids):
+        async def get_documents_by_ids_in_scope(self, ids, current_user=None, **scope):
             return [_model()]
 
         async def get_comments(self, doc_id):

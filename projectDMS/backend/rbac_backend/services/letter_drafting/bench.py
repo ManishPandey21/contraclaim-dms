@@ -104,6 +104,8 @@ _QUESTIONS_REPLACED_BY_VERDICTS = {"position", "scope"}
 # The whole cleaned letter goes to the analysis; a letter cut short would lose
 # its closing demands without anyone being told.
 MAX_MATERIAL_CHARS = MAX_BENCH_TEXT_CHARS
+# Project-document passages offered to one reply paragraph, beside its clauses.
+DOCUMENT_PASSAGES_PER_ASSERTION = 2
 _CLOSING_TAGS = re.compile(r"</\s*(incoming_material|assertion|prior_step_output)\s*>", re.IGNORECASE)
 
 
@@ -1705,6 +1707,17 @@ class LetterBenchService:
             board.organization_id, board.project_id, current_user
         )
         notes.extend(f"Evidence: {warning}" for warning in evidence_warnings)
+        # Project documents this actor may draft from, decided BEFORE any search
+        # and pushed into the store filter (M2). The incoming letter is excluded:
+        # the sender's own words are never independent support for the sender.
+        eligible_documents, document_warnings = await self.evidence.eligible_document_ids(
+            board.organization_id,
+            board.project_id,
+            current_user,
+            exclude=[board.incoming_document_id] if board.incoming_document_id else [],
+        )
+        notes.extend(f"Evidence: {warning}" for warning in document_warnings)
+        known_sources = {source.source_id for source in ledger}
 
         for assertion in sorted(board.assertions, key=lambda item: item.order):
             current = by_assertion.get(assertion.assertion_id)
@@ -1732,6 +1745,20 @@ class LetterBenchService:
                 assertion.quoted_text,
                 [check.clause_number for check in assertion.clause_checks if check.clause_number],
             )
+            document_passages, retrieval_warnings = await self.evidence.document_passages(
+                board.organization_id,
+                board.project_id,
+                current_user,
+                assertion.quoted_text,
+                eligible_documents,
+                limit=DOCUMENT_PASSAGES_PER_ASSERTION,
+            )
+            notes.extend(f"Evidence: {warning}" for warning in retrieval_warnings)
+            for passage in document_passages:
+                if passage.source_id not in known_sources:
+                    known_sources.add(passage.source_id)
+                    ledger.append(passage)  # the run ledger carries what the prompt saw
+                passages.append(passage)
             step = await self._execute(
                 letter_id=letter_id,
                 version=version,
@@ -1765,7 +1792,8 @@ class LetterBenchService:
                     )
                     or "None.",
                     "sources": render_passages(passages, lambda text: _untrusted(text, 1500))
-                    or "No contract clause sources are available. Use [CONFIRM: ...] for clause wording.",
+                    or "No contract clause or project document sources are available. "
+                    "Use [CONFIRM: ...] for clause wording and for any fact.",
                 },
                 fallback=_constant(fallback_output),
                 parents=[item.step_id for item in evaluations],

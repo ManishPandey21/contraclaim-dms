@@ -8,7 +8,7 @@ import re
 import zipfile
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
 
@@ -611,7 +611,7 @@ class DraftRunService:
                     )
             elif request.mode in _AI_DRAFT_MODES:
                 generator = DraftGenerator(self.prompt_registry)
-                artifact, draft_warnings = await llm_usage.in_stage(
+                drafted: Tuple[DraftArtifact, List[str]] = await llm_usage.in_stage(
                     "draft",
                     generator.generate(
                         letter,
@@ -624,6 +624,7 @@ class DraftRunService:
                         finalized=request.finalized,
                     ),
                 )
+                artifact, draft_warnings = drafted
                 warnings.extend(draft_warnings)
                 if not stop_after_generation:
                     (

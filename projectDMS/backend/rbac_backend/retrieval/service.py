@@ -86,7 +86,20 @@ class RetrievalService:
         request: SearchRequest,
         current_user: Optional[CurrentUser],
         log_run: bool = True,
+        *,
+        eligible_document_ids: Optional[Sequence[str]] = None,
     ) -> SearchResponse:
+        """Search the project's indexed content.
+
+        ``eligible_document_ids`` is the drafting contract: the caller has
+        already decided which documents this actor may draft from, and the
+        search must not look beyond them. The set is re-resolved against the
+        canonical ``documents`` rows (same organisation and project, consumable;
+        an id that resolves to nothing counts as blocked) and pushed into every
+        store's filter, so an ineligible candidate is never scored and cannot
+        displace an eligible one from the top K. An empty or unresolvable set
+        returns no results; it never widens to the unscoped search.
+        """
         timings: Dict[str, float] = {}
         strategy = request.strategy
         start_total = time.perf_counter()
@@ -96,6 +109,15 @@ class RetrievalService:
             return SearchResponse(
                 results=[], strategy_used=strategy, backend_used=request.backend
             )
+        document_scope: Optional[List[str]] = None
+        if eligible_document_ids is not None:
+            document_scope = await self._drafting_document_scope(
+                request, eligible_document_ids
+            )
+            if not document_scope:
+                return SearchResponse(
+                    results=[], strategy_used=strategy, backend_used=request.backend
+                )
 
         query_vectors: List[List[float]] = []
         queries: List[str] = []
@@ -124,10 +146,15 @@ class RetrievalService:
         if backend_used == SearchBackend.MONGO:
             if self._is_contract_request(request):
                 retrievals = [
-                    (queries[0], await self._search_contract_records(request))
+                    (
+                        queries[0],
+                        await self._search_contract_records(request, document_scope),
+                    )
                 ]
             else:
-                retrievals = [(queries[0], await self._search_mongo(request))]
+                retrievals = [
+                    (queries[0], await self._search_mongo(request, document_scope))
+                ]
         else:
             try:
                 is_contract = self._is_contract_request(request)
@@ -137,7 +164,9 @@ class RetrievalService:
                         # Structured clause records are the primary retrieval
                         # source for contract/legal workflows; the token-chunk
                         # collection below stays as compatibility fallback.
-                        results = await self._search_contract_clauses(q_vector, request)
+                        results = await self._search_contract_clauses(
+                            q_vector, request, document_scope
+                        )
                     if not results:
                         # Authority LAST, after caller metadata stripped of
                         # authority keys: `metadata.org_id` once replaced the
@@ -145,7 +174,9 @@ class RetrievalService:
                         results = await self.vector_client.search(
                             q_vector,
                             filters={
-                                "document_id": request.filters.document_id,
+                                "document_id": self._document_condition(
+                                    request, document_scope
+                                ),
                                 "tags": request.filters.tags,
                                 **user_metadata_filters(request.filters.metadata),
                                 "org_id": request.filters.org_id,
@@ -163,7 +194,9 @@ class RetrievalService:
                             if hasattr(request, "model_copy")
                             else request.copy(update={"query": q})
                         )
-                        results = await self._search_contract_records(mongo_request)
+                        results = await self._search_contract_records(
+                            mongo_request, document_scope
+                        )
                         if results:
                             backend_used = SearchBackend.MONGO
                     retrievals.append((q, results))
@@ -178,10 +211,17 @@ class RetrievalService:
                 backend_used = SearchBackend.MONGO
                 if self._is_contract_request(request):
                     retrievals = [
-                        (queries[0], await self._search_contract_records(request))
+                        (
+                            queries[0],
+                            await self._search_contract_records(
+                                request, document_scope
+                            ),
+                        )
                     ]
                 else:
-                    retrievals = [(queries[0], await self._search_mongo(request))]
+                    retrievals = [
+                        (queries[0], await self._search_mongo(request, document_scope))
+                    ]
         timings["vector_search_ms"] = (time.perf_counter() - search_start) * 1000
 
         fused = self._fuse_results(retrievals, request.limit, request.strategy)
@@ -199,11 +239,19 @@ class RetrievalService:
         # discarded. `test_retrieval_search_no_redundant_meta_fetch.py` keeps it
         # gone.
         blocked = await self._blocked_document_ids(candidate_ids)
+        allowed = set(document_scope) if document_scope is not None else None
         search_results = []
         for item in fused:
             payload = normalize_source_payload(item["payload"])
             doc_id = str(payload.get("document_id"))
             if doc_id in blocked:
+                continue
+            if allowed is not None and doc_id not in allowed:
+                # Defence in depth only: every store filtered on the scope
+                # above, so reaching here means a store ignored its filter.
+                logger.error(
+                    "retrieval: a store returned a document outside the drafting scope"
+                )
                 continue
             search_results.append(
                 SearchResult(
@@ -555,7 +603,48 @@ class RetrievalService:
             return IS_NULL
         return _NO_ROWS
 
-    async def _search_mongo(self, request: SearchRequest) -> List[Dict[str, Any]]:
+    async def _drafting_document_scope(
+        self, request: SearchRequest, eligible_document_ids: Sequence[str]
+    ) -> List[str]:
+        """The caller's eligible ids that are still eligible now, sorted.
+
+        Intersected with the request's own ``document_id`` when it names one.
+        """
+        from ..services.publication_policy import consumable_document_ids_in_workspace
+
+        wanted = [str(i) for i in eligible_document_ids if i]
+        if request.filters.document_id:
+            wanted = [i for i in wanted if i == str(request.filters.document_id)]
+        if not wanted:
+            return []
+        eligible = await consumable_document_ids_in_workspace(
+            getattr(self, "db", None),
+            wanted,
+            organization_id=request.filters.org_id,
+            project_id=request.filters.project_id,
+        )
+        return sorted(eligible)
+
+    @staticmethod
+    def _document_condition(
+        request: SearchRequest, document_scope: Optional[List[str]]
+    ) -> Any:
+        """The ``document_id`` filter value: the drafting scope when one is set."""
+        if document_scope is not None:
+            return list(document_scope)
+        return request.filters.document_id
+
+    @staticmethod
+    def _mongo_document_condition(
+        request: SearchRequest, document_scope: Optional[List[str]]
+    ) -> Any:
+        if document_scope is not None:
+            return {"$in": list(document_scope)}
+        return request.filters.document_id or None
+
+    async def _search_mongo(
+        self, request: SearchRequest, document_scope: Optional[List[str]] = None
+    ) -> List[Dict[str, Any]]:
         # `search` has already refused a null project the actor may not use;
         # a null that reaches here is organisation-level scope.
         project: Any = request.filters.project_id
@@ -565,8 +654,9 @@ class RetrievalService:
             "org_id": request.filters.org_id,
             "project_id": project,
         }
-        if request.filters.document_id:
-            query["document_id"] = request.filters.document_id
+        document_condition = self._mongo_document_condition(request, document_scope)
+        if document_condition:
+            query["document_id"] = document_condition
         if request.filters.tags:
             query["tags"] = {"$in": request.filters.tags}
         for key, value in user_metadata_filters(request.filters.metadata).items():
@@ -608,7 +698,10 @@ class RetrievalService:
         )
 
     async def _search_contract_clauses(
-        self, query_vector: List[float], request: SearchRequest
+        self,
+        query_vector: List[float],
+        request: SearchRequest,
+        document_scope: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         """Search the structured clause vectors (contract_clauses namespace).
 
@@ -624,7 +717,7 @@ class RetrievalService:
                 filters={
                     "org_id": request.filters.org_id,
                     "project_id": request.filters.project_id,
-                    "document_id": request.filters.document_id,
+                    "document_id": self._document_condition(request, document_scope),
                     "is_current": True,
                     "is_authorised_for_ai": True,
                 },
@@ -638,14 +731,16 @@ class RetrievalService:
             return []
 
     async def _search_contract_mongo(
-        self, request: SearchRequest
+        self, request: SearchRequest, document_scope: Optional[List[str]] = None
     ) -> List[Dict[str, Any]]:
         query: Dict[str, Any] = {
             "uploadType": "contract",
             "organization_id": request.filters.org_id,
             "project_id": request.filters.project_id,
         }
-        if request.filters.document_id:
+        if document_scope is not None:
+            query["document_id"] = {"$in": list(document_scope)}
+        elif request.filters.document_id:
             query["$or"] = [
                 {"document_id": request.filters.document_id},
                 {"upload_id": request.filters.document_id},
@@ -729,7 +824,7 @@ class RetrievalService:
         return scored[: request.limit]
 
     async def _search_contract_clauses_mongo(
-        self, request: SearchRequest
+        self, request: SearchRequest, document_scope: Optional[List[str]] = None
     ) -> List[Dict[str, Any]]:
         """Keyword-score structured clause records (contract_clauses collection).
 
@@ -742,8 +837,9 @@ class RetrievalService:
             "is_current": True,
             "is_authorised_for_ai": True,
         }
-        if request.filters.document_id:
-            query["document_id"] = request.filters.document_id
+        document_condition = self._mongo_document_condition(request, document_scope)
+        if document_condition:
+            query["document_id"] = document_condition
         try:
             cursor = self.db.contract_clauses.find(query).limit(
                 self._contract_mongo_scan_limit(request)
@@ -792,15 +888,15 @@ class RetrievalService:
         return scored[: request.limit]
 
     async def _search_contract_records(
-        self, request: SearchRequest
+        self, request: SearchRequest, document_scope: Optional[List[str]] = None
     ) -> List[Dict[str, Any]]:
         """Mongo contract retrieval: merge clause records and document chunks."""
         merged: Dict[str, Dict[str, Any]] = {}
-        for item in await self._search_contract_clauses_mongo(request):
+        for item in await self._search_contract_clauses_mongo(request, document_scope):
             chunk_id = str(item.get("payload", {}).get("chunk_id") or "")
             if chunk_id:
                 merged[chunk_id] = item
-        for item in await self._search_contract_mongo(request):
+        for item in await self._search_contract_mongo(request, document_scope):
             chunk_id = str(item.get("payload", {}).get("chunk_id") or "")
             if not chunk_id:
                 continue
