@@ -135,9 +135,11 @@ approvals: []
 backport_ledger:
   - release_tag: prod-letterbench-2026-11-29
     production_sha: d090a2819c774178decbfad7b681989e11265382
-    backport_pr: "#117"
+    # #117 restored the content by cherry-pick (merged 2026-11-29), but the
+    # release commit is not in main's history; #132's merge completes it.
+    backport_pr: "#117 (content, merged) + #132 (production ancestry)"
     owner: ManishPandey21
-    status: complete
+    status: proposed
   - release_tag: prod-letterbench-maint1-2026-11-29
     production_sha: 82df03a3e5be2416c02c57c8c43afeb65d9b2637
     backport_pr: "#132"
