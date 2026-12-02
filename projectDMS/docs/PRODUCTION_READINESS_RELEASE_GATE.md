@@ -930,20 +930,30 @@ release). `--production` cannot override the pointer in release mode.
 
 ### Enforcement and its limits
 
-| Protection | Technical or procedural | In force today |
-|---|---|---|
-| Verdict from base-branch records (pointer, registry, approvals, ledger) | technical, inside the gate | yes |
-| Gate script run from the base branch, not the candidate | technical, in CI | yes, once the base branch carries gate v2 |
-| Execution evidence for this commit's required tests | technical, in CI | yes |
-| The gate step itself cannot be removed by a pull request | **not enforceable in the workflow**: a `pull_request` run uses the PR's own workflow file | **no**: needs a branch protection or ruleset requiring the `Backend lint and tests` check |
-| Changes to gate, registry, pointer, workflows and this document reviewed | procedural: `.github/CODEOWNERS` | **no**: CODEOWNERS is enforced only when branch protection or a ruleset requires code-owner review. Neither repository has any branch protection |
-| Production tags cannot be moved or deleted | needs a tag ruleset | **no** |
+Repository rulesets enabled on `ManishPandey21/contraclaim-dms` on 2026-12-02
+(IDs 28547068, 28547070, 28547079, 28547080):
 
-Until the owner enables a ruleset on `main` and `release/*` (required check
-`Backend lint and tests`, required code-owner review, no force-push or
-deletion) and a tag ruleset for `prod-*`, the gate is strong against honest
-mistakes but not against someone with write access acting deliberately. Do not
-describe it as preventing that.
+| Protection | How | In force |
+|---|---|---|
+| Verdict from base-branch records (pointer, registry, approvals, ledger) | the gate | yes |
+| Gate script run from the base branch, not the candidate | CI | yes, once `main` carries gate v2 |
+| Execution evidence for this commit's required tests | CI | yes |
+| No force-push or deletion of `main` and `release/*` | rulesets `protect-main`, `protect-release-branches` | **yes**, for everyone; admins have no bypass for direct pushes |
+| Changes to `main` and `release/*` only through a pull request, with threads resolved | same rulesets | **yes**. Admin bypass only through a pull request merge |
+| Required checks: Backend lint and tests, Frontend lint, tests and build, Secret scan, Dependency vulnerability scan, Docker build and image scan, up to date with the base | same rulesets, bound to the GitHub Actions app (integration 15368) | **yes**. A status posted by another app or token does not count |
+| `release/*` merges keep history (merge commits only) | `protect-release-branches` | **yes** |
+| `prod-*` tags cannot be moved or deleted | `prod-tags-immutable`, no bypass | **yes**. Changing one needs the ruleset disabled first, which the audit log records |
+| Only admins create `prod-*` tags | `prod-tags-creation-admin-only` | **yes** |
+| Code-owner review of governance files | `.github/CODEOWNERS` + ruleset `require_code_owner_review` | **no**. The only code owner is also the author of every pull request, and GitHub never counts an author's own approval, so requiring it would block every merge. It needs a second maintainer account |
+| The gate step cannot be removed by a pull request | needs an organisation-level required workflow | **no**. A `pull_request` run uses the PR's own workflow file, so a PR can rename or remove the job that produces a required check name. Required workflows exist only for organisation-owned repositories |
+
+Emergency recovery: an admin can disable a ruleset in Settings → Rules. That is
+the break-glass, and the audit log records it. Re-enable the ruleset
+immediately afterwards.
+
+Merging: `main` and `release/*` no longer accept direct pushes. Merge through the
+pull request with a merge commit (`gh pr merge --merge`) whenever production
+ancestry matters. Squash or rebase would drop it.
 
 ## Future Production Update Method
 
