@@ -133,20 +133,28 @@ approvals: []
 # A release candidate is blocked whatever the ledger says. Set complete only
 # after the merge, in a change of its own.
 backport_ledger:
+  # Completed by PR #132: main fast-forwarded 9f3890af..cfdefdb3 on
+  # 2026-12-02T06:56:20Z. cfdefdb3 contains every release below by ancestry
+  # (git merge-base --is-ancestor <release> cfdefdb3). CI on cfdefdb3:
+  # workflow run 46806312437, 6/6 checks green.
   - release_tag: prod-letterbench-2026-11-29
     production_sha: d090a2819c774178decbfad7b681989e11265382
-    # #117 restored the content by cherry-pick (merged 2026-11-29), but the
-    # release commit is not in main's history; #132's merge completes it.
-    backport_pr: "#117 (content, merged) + #132 (production ancestry)"
+    backport_pr: "#117 (content, merged 2026-11-29) + #132 (production ancestry)"
     owner: ManishPandey21
-    status: proposed
+    status: complete
+    completed_by: cfdefdb350a0ecf74a7c2d54e4d304fb37e7de31
+    evidence: "PR #132 merged; CI run 46806312437"
   - release_tag: prod-letterbench-maint1-2026-11-29
     production_sha: 82df03a3e5be2416c02c57c8c43afeb65d9b2637
     backport_pr: "#132"
     owner: ManishPandey21
-    status: proposed
+    status: complete
+    completed_by: cfdefdb350a0ecf74a7c2d54e4d304fb37e7de31
+    evidence: "PR #132 merged; CI run 46806312437"
   - release_tag: prod-smtp-hotfix-2026-12-02
     production_sha: c4ea15eaaf56952cfee731684b9c2ae649188ce7
-    backport_pr: "#124 (code, merged) + #132 (production ancestry)"
+    backport_pr: "#124 (code, merged 2026-12-01) + #132 (production ancestry)"
     owner: ManishPandey21
-    status: proposed
+    status: complete
+    completed_by: cfdefdb350a0ecf74a7c2d54e4d304fb37e7de31
+    evidence: "PR #132 merged; CI run 46806312437"
