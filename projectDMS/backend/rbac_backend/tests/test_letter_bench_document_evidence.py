@@ -14,7 +14,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from typing import Any, Dict, List
 
-from rbac_backend.models.letter_drafting import DraftRun
+from rbac_backend.models.letter_drafting import DraftRun, SourceEvidence
 from rbac_backend.retrieval.models import SearchResponse, SearchResult, SearchStrategy
 from rbac_backend.services.assertion_evidence import AssertionEvidence
 from rbac_backend.tests import test_letter_bench_service as harness
@@ -113,3 +113,51 @@ async def test_no_eligible_documents_means_no_search(monkeypatch) -> None:
 def test_the_default_facade_builds_no_retrieval_until_it_is_needed() -> None:
     evidence = AssertionEvidence(SimpleNamespace())
     assert evidence._retrieval is None
+
+
+def _background(source_id: str, text: str, allowed_use: str, **extra: Any) -> SourceEvidence:
+    return SourceEvidence(
+        source_id=source_id,
+        source_type="prior_correspondence" if allowed_use == "history_only" else "context_document",
+        allowed_use=allowed_use,
+        organization_id=harness.ORG,
+        project_id=harness.PROJECT,
+        label=source_id,
+        text=text,
+        metadata={"retrieved": True},
+        **extra,
+    )
+
+
+async def test_thread_letters_and_register_rows_reach_the_prompt_for_this_actor(monkeypatch) -> None:
+    retrieval = _Retrieval()
+    service, db, llm = _setup(monkeypatch, retrieval)
+    seen: Dict[str, Any] = {}
+    letter_id = await harness._opened(service)
+    board = await service._load_board(letter_id)
+    words = board.assertions[0].quoted_text if board.assertions else PASSAGE
+
+    async def thread(letter, org, project, user, chain_loader, *, exclude_document_ids=()):
+        seen["thread"] = (letter, org, project, chain_loader is not None, list(exclude_document_ids))
+        return [_background("thread:L-1", f"Our earlier letter said: {words}", "history_only", letter_id="L-1")], []
+
+    async def registers(org, project, user, permission_check):
+        seen["registers"] = (org, project, permission_check)
+        return [_background("register:claims:C-1", f"Claim register: {words}", "fact")], ["Register ipc unavailable: TimeoutError"]
+
+    service.evidence.thread_passages = thread  # type: ignore[method-assign]
+    service.evidence.register_passages = registers  # type: ignore[method-assign]
+    bench = await harness._composed(service, letter_id)
+
+    assert seen["thread"] == (letter_id, harness.ORG, harness.PROJECT, True, [harness.DOC_ID])
+    assert seen["registers"][:2] == (harness.ORG, harness.PROJECT)
+    assert seen["registers"][2] == service.drafts.policy_service.has_permission  # the canonical permission seam
+    prompts = [p for p in llm.calls if "write the reply paragraph" in p]
+    assert prompts
+    assert any("[history only - what was said, not proof] thread:L-1" in p for p in prompts)
+    assert any("Claim register:" in p for p in prompts)
+    assert "Evidence: Register ipc unavailable: TimeoutError" in bench.board.internal_note
+    run = DraftRun(**next(d for d in db.letter_draft_runs.docs if d["run_id"] == bench.board.draft_run_id))
+    ledger = {s.source_id: s for s in run.sources}
+    assert ledger["thread:L-1"].allowed_use == "history_only"
+    assert ledger["register:claims:C-1"].allowed_use == "fact"

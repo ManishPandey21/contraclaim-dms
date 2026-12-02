@@ -34,18 +34,27 @@ project, keeps only consumable documents, and excludes contract documents
 (contract text reaches drafting only through the clause universe above). That
 set is pushed into the store filter, so nothing outside it is ever scored,
 ranked or returned, and nothing outside it can reach a prompt.
+Correspondence thread and registers (M2) - the letters of this conversation
+come only from ``ConversationService.get_authorized_conversation_chain`` (the
+actor's canonical letter visibility, narrowed to the anchor's workspace), and
+each letter's body is read through the publication policy. They are history,
+never proof (``allowed_use="history_only"``): what a party said earlier is
+not evidence that it is true. Register rows (key dates, variations, claims
+and EOT, hindrances, IPC bills, bank guarantees) are read with the actor's
+``build_scope_query`` intersected with the draft's organisation and project.
 """
 
 from __future__ import annotations
 
 import logging
 import re
-from typing import Any, Awaitable, Callable, Iterable, List, Optional, Sequence, Set, Tuple
+from datetime import datetime, timezone
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from ..models.contract_document import CurrentState
 from ..models.letter_drafting import SourceEvidence
 from .contract_scope_resolver import resolve_authorized_project_universe
-from .publication_policy import is_consumable
+from .publication_policy import consumable_fact_text, is_consumable
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +69,11 @@ MAX_ELIGIBLE_DOCUMENTS = 5000
 #: Contract documents go through the clause universe (applicability,
 #: projection currency); generic retrieval resolves neither.
 _EXCLUDED_UPLOAD_TYPES = ("contract",)
+#: Letters of the conversation thread offered to drafting (most recent last).
+THREAD_LETTERS = 6
+#: Most recent rows read from each register.
+REGISTER_ROWS = 5
+THREAD_CHARS = 1200
 _WORD = re.compile(r"[a-z0-9][a-z0-9.\-/]*", re.IGNORECASE)
 _STOP = {
     "shall", "which", "where", "there", "their", "these", "those", "under", "within", "without", "about",
@@ -254,6 +268,136 @@ class AssertionEvidence:
                 break
         return passages, []
 
+    async def thread_passages(
+        self,
+        letter_id: Optional[str],
+        organization_id: Optional[str],
+        project_id: Optional[str],
+        current_user: Any,
+        chain_loader: Optional[Callable[[str, Any], Awaitable[Sequence[Any]]]],
+        *,
+        exclude_document_ids: Iterable[str] = (),
+    ) -> Tuple[List[SourceEvidence], List[str]]:
+        """Earlier letters of this conversation that the actor may read, as history.
+
+        ``chain_loader`` is ``ConversationService.get_authorized_conversation_chain``:
+        the one seam that re-authorises every thread member against the actor.
+        A member outside the draft's organisation and project is dropped as
+        well (never trust a single gate), and so is any letter whose body the
+        publication policy withholds. A failure is a warning and no letters.
+        """
+        org, project = str(organization_id or ""), str(project_id or "")
+        if not letter_id or not org or not project or current_user is None or chain_loader is None:
+            return [], []
+        try:
+            chain = list(await chain_loader(str(letter_id), current_user))
+        except Exception as exc:
+            logger.warning("assertion evidence: thread unavailable: %s", type(exc).__name__)
+            return [], [f"Correspondence thread unavailable: {type(exc).__name__}"]
+        skip_docs = {str(i) for i in exclude_document_ids if i}
+        passages: List[SourceEvidence] = []
+        withheld = 0
+        for entry in chain[-(THREAD_LETTERS + 1):]:
+            row = _mapping(entry)
+            entry_id = str(row.get("id") or row.get("_id") or "")
+            if not entry_id or entry_id == str(letter_id):
+                continue
+            if str(row.get("organization_id") or "") != org or str(row.get("project_id") or "") != project:
+                withheld += 1
+                continue
+            if skip_docs & {str(row.get(k) or "") for k in ("document_id", "source_document_id")}:
+                continue
+            if not is_consumable(row):
+                withheld += 1
+                continue
+            body = (consumable_fact_text(row) or str(row.get("content") or "")).strip()
+            if not body:
+                continue
+            letter_no = row.get("letter_no")
+            date = _date_label(row.get("date") or row.get("created_at"))
+            label = " - ".join(str(p) for p in (letter_no, row.get("subject"), date) if p) or "Earlier letter"
+            passages.append(
+                SourceEvidence(
+                    source_id=f"thread:{entry_id}",
+                    source_type="prior_correspondence",
+                    allowed_use="history_only",
+                    organization_id=org,
+                    project_id=project,
+                    label=f"Earlier letter: {label}"[:200],
+                    text=body[:THREAD_CHARS],
+                    snippet=body[:300],
+                    letter_id=entry_id,
+                    metadata={"retrieved": True, "thread": True, "letter_no": letter_no, "date": date},
+                )
+            )
+        warnings = [f"{withheld} letter(s) of the thread were not used."] if withheld else []
+        return passages[-THREAD_LETTERS:], warnings
+
+    async def register_passages(
+        self,
+        organization_id: Optional[str],
+        project_id: Optional[str],
+        current_user: Any,
+        permission_check: Optional[Callable[[Any, str], Awaitable[bool]]],
+    ) -> Tuple[List[SourceEvidence], List[str]]:
+        """The project's most recent register rows the actor may see, as facts.
+
+        A register is read only when ``permission_check`` (``PolicyService.has_permission``)
+        grants the actor that register's view permission; with no checker,
+        nothing is read.
+
+        Each register is read with the actor's ``build_scope_query`` AND the
+        draft's organisation and project, so a row of another workspace is
+        never read. An unreadable register is a warning naming the register
+        and the error type, never a wider read.
+        """
+        org, project = str(organization_id or ""), str(project_id or "")
+        if self.db is None or not org or not project or current_user is None or permission_check is None:
+            return [], []
+        from ..core.security import build_scope_query
+
+        try:
+            scope = build_scope_query(current_user, organization_id=org, project_id=project)
+        except Exception as exc:  # an unresolvable actor scope denies, never widens
+            return [], [f"Registers unavailable: {type(exc).__name__}"]
+        query = {"$and": [scope, {"organization_id": org, "project_id": project}]}
+        passages: List[SourceEvidence] = []
+        warnings: List[str] = []
+        for register, (collection, sort_field, permission, render) in _REGISTERS.items():
+            try:
+                allowed = await permission_check(current_user, permission)
+            except Exception as exc:
+                warnings.append(f"Register {register} unavailable: {type(exc).__name__}")
+                continue
+            if not allowed:
+                continue
+            try:
+                cursor = self.db[collection].find(query).sort(sort_field, -1).limit(REGISTER_ROWS)
+                rows = [row async for row in cursor]
+            except Exception as exc:
+                warnings.append(f"Register {register} unavailable: {type(exc).__name__}")
+                continue
+            for row in rows:
+                if str(row.get("organization_id") or "") != org or str(row.get("project_id") or "") != project:
+                    continue  # the query enforces this; never trust a single gate
+                label, text = render(row)
+                if not text:
+                    continue
+                passages.append(
+                    SourceEvidence(
+                        source_id=f"register:{register}:{row.get('_id')}",
+                        source_type="context_document",
+                        allowed_use="fact",
+                        organization_id=org,
+                        project_id=project,
+                        label=label[:200],
+                        text=text[:PASSAGE_CHARS],
+                        snippet=text[:300],
+                        metadata={"retrieved": True, "register": register},
+                    )
+                )
+        return passages, warnings
+
     async def clause_ledger(
         self, organization_id: Optional[str], project_id: Optional[str], current_user: Any
     ) -> Tuple[List[SourceEvidence], List[str]]:
@@ -355,5 +499,130 @@ def select_for_assertion(
 
 
 def render_passages(passages: Sequence[SourceEvidence], fence: Callable[[str], str] = lambda s: s) -> str:
-    """Prompt text for the passages: label, then the clause words, verbatim."""
-    return "\n".join(f"- {p.label}: \"{fence(p.text or '')}\"" for p in passages)
+    """Prompt text for the passages: label, then the words, verbatim.
+
+    A history-only source (an earlier letter) is marked as such: it shows what
+    was said, never that it is true.
+    """
+    return "\n".join(
+        f"- {_HISTORY_MARK if p.allowed_use == 'history_only' else ''}{p.label}: \"{fence(p.text or '')}\""
+        for p in passages
+    )
+
+
+_HISTORY_MARK = "[history only - what was said, not proof] "
+
+
+def _date_label(value: Any) -> Optional[str]:
+    if isinstance(value, datetime):
+        stamp = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return stamp.astimezone(timezone.utc).date().isoformat()
+    return str(value)[:10] if value else None
+
+
+def _mapping(entry: Any) -> Dict[str, Any]:
+    if isinstance(entry, dict):
+        return entry
+    dump = getattr(entry, "model_dump", None)
+    if callable(dump):
+        data = dump()
+        return data if isinstance(data, dict) else {}
+    return dict(getattr(entry, "__dict__", {}) or {})
+
+
+def _short(value: Any, width: int = 240) -> Optional[str]:
+    text = " ".join(str(value or "").split())
+    return text[:width] if text else None
+
+
+def _join(parts: Iterable[Any]) -> str:
+    return " - ".join(str(p) for p in parts if p not in (None, ""))
+
+
+def _key_date(row: Dict[str, Any]) -> Tuple[str, str]:
+    date = _date_label(row.get("current_approved_key_date") or row.get("original_planned_key_date"))
+    name = row.get("title") or row.get("milestone_ref") or "milestone"
+    return f"Key date: {name}", _join([row.get("milestone_ref"), row.get("title"), date, _short(row.get("remarks"), 200)])
+
+
+def _variation(row: Dict[str, Any]) -> Tuple[str, str]:
+    return f"Variation {row.get('variation_number') or ''}".strip(), _join(
+        [
+            row.get("variation_number"),
+            _short(row.get("description")),
+            f"submitted {row.get('submitted_amount')}" if row.get("submitted_amount") else None,
+            f"approved {row.get('approved_amount')}" if row.get("approved_amount") else None,
+            row.get("status"),
+            row.get("letter_reference"),
+        ]
+    )
+
+
+def _claim(row: Dict[str, Any]) -> Tuple[str, str]:
+    return f"Claim {row.get('claim_ref') or row.get('title') or ''}".strip(), _join(
+        [
+            row.get("claim_ref"),
+            row.get("title"),
+            _short(row.get("description")),
+            f"status {row.get('status')}" if row.get("status") else None,
+            f"event {_date_label(row.get('event_date'))}" if row.get("event_date") else None,
+            f"notice {_date_label(row.get('notice_date'))}" if row.get("notice_date") else None,
+            f"amount claimed {row.get('amount_claimed')} {row.get('currency') or ''}".strip()
+            if row.get("amount_claimed") is not None
+            else None,
+            f"EOT claimed {row.get('eot_days_claimed')} days" if row.get("eot_days_claimed") is not None else None,
+            f"EOT granted {row.get('eot_days_granted')} days" if row.get("eot_days_granted") is not None else None,
+        ]
+    )
+
+
+def _hindrance(row: Dict[str, Any]) -> Tuple[str, str]:
+    ref = row.get("hindrance_ref") or row.get("delay_ref") or ""
+    return f"Hindrance {ref}".strip(), _join(
+        [
+            ref,
+            row.get("title"),
+            _short(row.get("description")),
+            row.get("cause"),
+            f"from {_date_label(row.get('start_date'))}" if row.get("start_date") else None,
+            f"to {_date_label(row.get('end_date'))}" if row.get("end_date") else None,
+            row.get("status"),
+        ]
+    )
+
+
+def _ipc(row: Dict[str, Any]) -> Tuple[str, str]:
+    return f"IPC {row.get('ipc_number') or ''}".strip(), _join(
+        [
+            row.get("ipc_number"),
+            f"period {_date_label(row.get('period_from'))} to {_date_label(row.get('period_to'))}"
+            if row.get("period_from") or row.get("period_to")
+            else None,
+            f"submitted {_date_label(row.get('submission_date'))}" if row.get("submission_date") else None,
+            f"status {row.get('status')}" if row.get("status") else None,
+        ]
+    )
+
+
+def _guarantee(row: Dict[str, Any]) -> Tuple[str, str]:
+    expiry = _date_label(row.get("bg_expiry_date"))
+    return f"Bank guarantee {row.get('bg_number') or ''}".strip(), _join(
+        [
+            row.get("bg_number"),
+            row.get("bg_type"),
+            f"amount {row.get('bg_amount')} {row.get('currency') or ''}".strip() if row.get("bg_amount") else None,
+            f"expires {expiry}" if expiry else None,
+            row.get("bg_status"),
+        ]
+    )
+
+
+#: register name -> (collection, newest-first sort field, view permission, renderer)
+_REGISTERS: Dict[str, Tuple[str, str, str, Callable[[Dict[str, Any]], Tuple[str, str]]]] = {
+    "key_dates": ("key_date_milestones", "current_approved_key_date", "dms.keydate.view", _key_date),
+    "variations": ("variations", "created_at", "dms.variation.view", _variation),
+    "claims": ("claims", "created_at", "dms.claim.view", _claim),
+    "hindrances": ("delay_events", "start_date", "dms.hindrance.view", _hindrance),
+    "ipc": ("ipc_bills", "submission_date", "dms.ipc.view", _ipc),
+    "bank_guarantees": ("bank_guarantees", "bg_expiry_date", "dms.bankguarantee.view", _guarantee),
+}

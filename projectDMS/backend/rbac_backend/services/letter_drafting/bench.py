@@ -34,6 +34,7 @@ from pymongo.errors import DuplicateKeyError
 
 from ...core.config import settings
 from ...models.letter import Letter
+from ..conversation_service import ConversationService
 from ..assertion_evidence import AssertionEvidence, render_passages, select_for_assertion
 from ...models.letter_bench import (
     VERDICT_LABELS,
@@ -106,6 +107,8 @@ _QUESTIONS_REPLACED_BY_VERDICTS = {"position", "scope"}
 MAX_MATERIAL_CHARS = MAX_BENCH_TEXT_CHARS
 # Project-document passages offered to one reply paragraph, beside its clauses.
 DOCUMENT_PASSAGES_PER_ASSERTION = 2
+#: Thread letters and register rows offered per paragraph, by relevance.
+BACKGROUND_PASSAGES_PER_ASSERTION = 2
 _CLOSING_TAGS = re.compile(r"</\s*(incoming_material|assertion|prior_step_output)\s*>", re.IGNORECASE)
 
 
@@ -1717,6 +1720,21 @@ class LetterBenchService:
             exclude=[board.incoming_document_id] if board.incoming_document_id else [],
         )
         notes.extend(f"Evidence: {warning}" for warning in document_warnings)
+        # The conversation thread (history, never proof) and the project's
+        # registers (facts), each read for THIS actor before any prompt (M2).
+        thread, thread_warnings = await self.evidence.thread_passages(
+            letter_id,
+            board.organization_id,
+            board.project_id,
+            current_user,
+            ConversationService(self.drafts.letter_service).get_authorized_conversation_chain,
+            exclude_document_ids=[board.incoming_document_id] if board.incoming_document_id else [],
+        )
+        registers, register_warnings = await self.evidence.register_passages(
+            board.organization_id, board.project_id, current_user, self.drafts.policy_service.has_permission
+        )
+        notes.extend(f"Evidence: {warning}" for warning in [*thread_warnings, *register_warnings])
+        background = [*registers, *thread]
         known_sources = {source.source_id for source in ledger}
 
         for assertion in sorted(board.assertions, key=lambda item: item.order):
@@ -1754,7 +1772,10 @@ class LetterBenchService:
                 limit=DOCUMENT_PASSAGES_PER_ASSERTION,
             )
             notes.extend(f"Evidence: {warning}" for warning in retrieval_warnings)
-            for passage in document_passages:
+            related = select_for_assertion(
+                background, assertion.quoted_text, (), limit=BACKGROUND_PASSAGES_PER_ASSERTION, min_overlap=0.15
+            )
+            for passage in [*document_passages, *related]:
                 if passage.source_id not in known_sources:
                     known_sources.add(passage.source_id)
                     ledger.append(passage)  # the run ledger carries what the prompt saw

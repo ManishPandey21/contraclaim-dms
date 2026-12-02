@@ -16,7 +16,13 @@ Real Mongo, real ``build_scope_query``, real ``DocumentService`` and the real
   eligible passage out (the post-filter gap), and nothing outside the scope is
   returned;
 * the drafting context builder reads selected documents through the scoped
-  lookup: another organisation's or project's document never reaches a source.
+  lookup: another organisation's or project's document never reaches a source;
+* register rows (key dates, variations, claims, hindrances, IPC bills, bank
+  guarantees) are read with the actor's entitlement AND the draft's workspace,
+  and only for registers the actor holds the view permission of;
+* the conversation thread is read through the real
+  ``get_authorized_conversation_chain``: a reply chain that crosses into
+  another project or organisation contributes only the draft's own workspace.
 
 Opt-in: set ``LETTER_BENCH_EVIDENCE_MONGODB_URI`` to a disposable Mongo. Every
 test creates and drops its own database.
@@ -335,3 +341,144 @@ async def test_selected_context_documents_are_read_through_the_scoped_lookup() -
             orphan, request, "", "", warnings, _user("superadmin", ORG_A, [])
         )
         assert selected == [] and sources == [] and warnings
+
+
+# --------------------------------------------------------------------------- #
+# Registers and the correspondence thread
+
+
+def _register_rows(org: str, project: str, tag: str) -> Dict[str, Dict[str, Any]]:
+    when = datetime(2026, 10, 1, tzinfo=timezone.utc)
+    base = {"organization_id": org, "project_id": project, "created_at": when}
+    return {
+        "key_date_milestones": {**base, "title": f"KD {tag}", "current_approved_key_date": when},
+        "variations": {**base, "variation_number": f"VO {tag}", "description": f"variation {tag}"},
+        "claims": {**base, "claim_ref": f"CL {tag}", "title": f"claim {tag}", "eot_days_claimed": 40},
+        "delay_events": {**base, "hindrance_ref": f"H {tag}", "title": f"hindrance {tag}", "start_date": when},
+        "ipc_bills": {**base, "ipc_number": f"IPC {tag}", "submission_date": when, "status": "submitted"},
+        "bank_guarantees": {**base, "bg_number": f"BG {tag}", "bg_amount": 10, "bg_expiry_date": when},
+    }
+
+
+async def _seed_registers(db: Any) -> None:
+    for org, project, tag in ((ORG_A, PROJ_A1, "A1"), (ORG_A, PROJ_A2, "A2"), (ORG_B, PROJ_B1, "B1")):
+        for collection, row in _register_rows(org, project, tag).items():
+            await db[collection].insert_one(row)
+
+
+async def _allow_all(user: Any, permission: str) -> bool:
+    return True
+
+
+async def test_registers_are_read_for_the_actor_in_the_drafts_workspace_only() -> None:
+    from rbac_backend.services.assertion_evidence import AssertionEvidence
+
+    async with _world() as world:
+        db = world["db"]
+        await _seed_registers(db)
+        evidence = AssertionEvidence(db)
+
+        member, warnings = await evidence.register_passages(
+            ORG_A, PROJ_A1, _user("projectuser", ORG_A, [PROJ_A1]), _allow_all
+        )
+        assert warnings == []
+        registers = {p.metadata["register"] for p in member}
+        assert registers == {"key_dates", "variations", "claims", "hindrances", "ipc", "bank_guarantees"}
+        text = " ".join(p.text or "" for p in member)
+        assert "A1" in text and "A2" not in text and "B1" not in text
+        assert all(p.organization_id == ORG_A and p.project_id == PROJ_A1 for p in member)
+        assert all(p.allowed_use == "fact" for p in member)
+
+        other_project, _ = await evidence.register_passages(
+            ORG_A, PROJ_A1, _user("projectuser", ORG_A, [PROJ_A2]), _allow_all
+        )
+        assert other_project == []
+        other_org, _ = await evidence.register_passages(ORG_A, PROJ_A1, _user("orgadmin", ORG_B, []), _allow_all)
+        assert other_org == []
+        admin, _ = await evidence.register_passages(ORG_A, PROJ_A1, _user("superadmin", ORG_B, []), _allow_all)
+        assert admin and " ".join(p.text or "" for p in admin).count("A2") == 0
+        assert all("B1" not in (p.text or "") for p in admin)
+
+
+async def test_a_register_the_actor_may_not_view_is_never_read() -> None:
+    from rbac_backend.services.assertion_evidence import AssertionEvidence
+
+    async with _world() as world:
+        db = world["db"]
+        await _seed_registers(db)
+        evidence = AssertionEvidence(db)
+        asked: List[str] = []
+
+        async def no_claims(user: Any, permission: str) -> bool:
+            asked.append(permission)
+            return permission != "dms.claim.view"
+
+        rows, _ = await evidence.register_passages(
+            ORG_A, PROJ_A1, _user("projectuser", ORG_A, [PROJ_A1]), no_claims
+        )
+        assert "dms.claim.view" in asked
+        assert rows and "claims" not in {p.metadata["register"] for p in rows}
+        assert not any("CL A1" in (p.text or "") for p in rows)
+        # No checker means no registers: the default denies.
+        none, _ = await evidence.register_passages(ORG_A, PROJ_A1, _user("projectuser", ORG_A, [PROJ_A1]), None)
+        assert none == []
+
+
+def _letter(org: str, project: str, subject: str, conversation: str, depth: int) -> Dict[str, Any]:
+    when = datetime(2026, 10, 1 + depth, tzinfo=timezone.utc)
+    return {
+        "_id": ObjectId(),
+        "title": subject,
+        "recipient": "Engineer",
+        "subject": subject,
+        "content": f"{subject}: {QUERY}.",
+        "status": "Sent",
+        "created_by": "seed",
+        "assigned_to": "seed",
+        "organization_id": org,
+        "project_id": project,
+        "conversation_id": conversation,
+        "depth": depth,
+        "created_at": when,
+        "updated_at": when,
+        "date": when,
+        "letter_no": f"L-{subject[:6]}",
+    }
+
+
+async def test_the_thread_crossing_workspaces_contributes_only_the_drafts_own_letters() -> None:
+    from rbac_backend.services.assertion_evidence import AssertionEvidence
+    from rbac_backend.services.conversation_service import ConversationService
+    from rbac_backend.services.letter_service import LetterService
+
+    async with _world() as world:
+        db = world["db"]
+        conversation = f"conv-{uuid.uuid4().hex[:8]}"
+        letters = {
+            "earlier": _letter(ORG_A, PROJ_A1, "Earlier site letter", conversation, 0),
+            "sibling": _letter(ORG_A, PROJ_A2, "Sibling project letter", conversation, 1),
+            "foreign": _letter(ORG_B, PROJ_B1, "Foreign org letter", conversation, 2),
+            "anchor": _letter(ORG_A, PROJ_A1, "Anchor reply", conversation, 3),
+        }
+        # A reply chain: anchor -> foreign -> sibling -> earlier, by previous_letter_id.
+        order = ["earlier", "sibling", "foreign", "anchor"]
+        for parent, child in zip(order, order[1:]):
+            letters[child]["previous_letter_id"] = str(letters[parent]["_id"])
+        await db.letters.insert_many(list(letters.values()))
+        ids = {k: str(v["_id"]) for k, v in letters.items()}
+        conversations = ConversationService(LetterService(db))
+        conversations._db = db  # the service otherwise opens the app's global database
+        chain = conversations.get_authorized_conversation_chain
+        evidence = AssertionEvidence(db)
+
+        for actor in (_user("projectuser", ORG_A, [PROJ_A1]), _user("superadmin", ORG_B, [])):
+            thread, _ = await evidence.thread_passages(ids["anchor"], ORG_A, PROJ_A1, actor, chain)
+            assert {p.letter_id for p in thread} == {ids["earlier"]}
+            assert all(p.allowed_use == "history_only" for p in thread)
+            joined = " ".join(p.text or "" for p in thread)
+            assert "Sibling" not in joined and "Foreign" not in joined and "Anchor" not in joined
+
+        outsider, _ = await evidence.thread_passages(
+            ids["anchor"], ORG_A, PROJ_A1, _user("projectuser", ORG_A, [PROJ_A2]), chain
+        )
+        assert outsider == []
