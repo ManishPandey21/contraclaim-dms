@@ -599,9 +599,10 @@ class NotificationService:
                 [("notification_id", 1), ("user_id", 1), ("channel", 1), ("status", 1)],
                 background=True,
             )
-            # Recovery pass for deferred notification emails.
+            # Recovery pass for deferred notification emails; only rows marked
+            # retry_schema are eligible, so the index leads with it.
             await self.db.notification_delivery_logs.create_index(
-                [("channel", 1), ("status", 1), ("next_retry_at", 1)],
+                [("retry_schema", 1), ("channel", 1), ("status", 1), ("next_retry_at", 1)],
                 background=True,
             )
             await self.db.notification_action_logs.create_index(

@@ -13,6 +13,11 @@ service. Behaviour is scripted per test:
 * ``drop_quit``: close the socket instead of answering QUIT.
 * ``drop_after_messages``: close the connection silently after this many
   messages on it (a server ending an idle or long-lived session).
+* ``drop_data_reply``: for this many messages, read the whole body, keep the
+  message (the server has it) and close the connection before answering 250:
+  the client cannot know whether it was accepted.
+* ``stall_data_reply``: seconds to wait before answering the body.
+* ``reject_body_rcpt``: messages to these recipients get 554 after the body.
 
 Counters: connections, logins (successful), login_attempts, max_concurrent,
 and ``messages`` (one entry per accepted message: auth user, recipients, raw).
@@ -43,6 +48,9 @@ class FakeSmtpServer:
     defer_rcpt: Set[str] = field(default_factory=set)
     drop_quit: bool = False
     drop_after_messages: Optional[int] = None
+    drop_data_reply: int = 0
+    stall_data_reply: float = 0.0
+    reject_body_rcpt: Set[str] = field(default_factory=set)
 
     connections: int = 0
     open_connections: int = 0
@@ -68,7 +76,9 @@ class FakeSmtpServer:
     def recipients(self) -> List[str]:
         return [rcpt for msg in self.messages for rcpt in msg.recipients]
 
-    async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    async def _handle(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
         self.connections += 1
         self.open_connections += 1
         self.max_concurrent = max(self.max_concurrent, self.open_connections)
@@ -89,7 +99,9 @@ class FakeSmtpServer:
                 line = raw.decode(errors="replace").rstrip("\r\n")
                 verb = line.split(" ", 1)[0].upper()
                 if verb in ("EHLO", "HELO"):
-                    writer.write(b"250-fake.smtp.test\r\n250-AUTH PLAIN LOGIN\r\n250 8BITMIME\r\n")
+                    writer.write(
+                        b"250-fake.smtp.test\r\n250-AUTH PLAIN LOGIN\r\n250 8BITMIME\r\n"
+                    )
                     await writer.drain()
                 elif verb == "AUTH":
                     self.login_attempts += 1
@@ -104,13 +116,20 @@ class FakeSmtpServer:
                         _, name, password = base64.b64decode(blob).decode().split("\0")
                     elif mech == "LOGIN":
                         await reply("334 " + base64.b64encode(b"Username:").decode())
-                        name = base64.b64decode((await reader.readline()).strip()).decode()
+                        name = base64.b64decode(
+                            (await reader.readline()).strip()
+                        ).decode()
                         await reply("334 " + base64.b64encode(b"Password:").decode())
-                        password = base64.b64decode((await reader.readline()).strip()).decode()
+                        password = base64.b64decode(
+                            (await reader.readline()).strip()
+                        ).decode()
                     else:
                         await reply("504 unsupported")
                         continue
-                    if self.drop_login_after is not None and self.logins >= self.drop_login_after:
+                    if (
+                        self.drop_login_after is not None
+                        and self.logins >= self.drop_login_after
+                    ):
                         return  # close without a reply code
                     if self.accounts.get(name) != password:
                         await reply("535 5.7.8 credentials rejected")
@@ -143,11 +162,27 @@ class FakeSmtpServer:
                         chunks.append(data)
                     body = b"".join(chunks)
                     parsed = email.message_from_bytes(body)
-                    self.messages.append(Accepted(user, list(rcpts), str(parsed.get("Subject", "")), body))
+                    if set(rcpts) & self.reject_body_rcpt:
+                        rcpts = []
+                        await reply("554 5.7.1 message refused")
+                        continue
+                    self.messages.append(
+                        Accepted(
+                            user, list(rcpts), str(parsed.get("Subject", "")), body
+                        )
+                    )
+                    if self.drop_data_reply > 0:
+                        self.drop_data_reply -= 1
+                        return  # the server has the message; the client never hears 250
+                    if self.stall_data_reply:
+                        await asyncio.sleep(self.stall_data_reply)
                     on_this_connection += 1
                     rcpts = []
                     await reply("250 2.0.0 queued")
-                    if self.drop_after_messages is not None and on_this_connection >= self.drop_after_messages:
+                    if (
+                        self.drop_after_messages is not None
+                        and on_this_connection >= self.drop_after_messages
+                    ):
                         return
                 elif verb == "RSET":
                     rcpts = []

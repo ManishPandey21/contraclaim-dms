@@ -319,6 +319,11 @@ async def stop_background_services():
         processor = get_background_processor()
         await processor.stop()
 
+        # Close pooled SMTP connections (smtp_session_pool) cleanly.
+        from .smtp_session_pool import close_session_pool
+
+        await close_session_pool()
+
         logger.info("Background services stopped successfully")
 
     except Exception as e:

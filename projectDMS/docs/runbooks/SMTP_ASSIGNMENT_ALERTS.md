@@ -45,7 +45,34 @@ Since the fix:
   `NOTIFICATION_EMAIL_RETRY_WINDOW_HOURS`, whichever comes first. Circuit-open
   deferrals make no attempt and are not counted.
 * Rows written before the fix are never replayed: the recovery pass only
-  takes `deferred` rows and `pending` rows inside the retry window.
+  takes rows carrying `retry_schema: 1`, which only the fixed code writes.
+  The 12 reminders lost on 2026-12-02 (and any older `failed` or `pending`
+  row) are not resent unless an operator decides to.
+* Leases: the inline send holds the row's lease from creation; the recovery
+  pass takes a row only once its lease has expired. Immediately before
+  transmitting, the holder renews the lease by compare-and-set on its token;
+  if another worker took the row over, it does not send. Outcomes are written
+  only under the holder's token.
+* Uncertain delivery: aiosmtplib sends DATA, the body and the final dot as one
+  call, so a connection lost (or timed out) after DATA began may follow an
+  acceptance the client never heard. Such a send is `delivery_uncertain`: the
+  pool never resends it on its own. The retry pass resends it at most
+  `NOTIFICATION_EMAIL_MAX_UNCERTAIN_RESENDS` times (default 1, so at most one
+  duplicate), then marks it `failed` with `delivery_uncertain`. A row claimed
+  with `in_flight_at` still set (its sender died mid-transmission) is counted
+  the same way (`attempts[].path = recovery-crash`). A connection lost before
+  DATA (e.g. a reused connection the server had closed) submitted nothing and
+  is resent once on a new connection. Delivery is at least once within these
+  limits, never exactly once. Assignment alerts (`assignment_alerts.py`) treat
+  `delivery_uncertain` like a transient failure, so their duplicates are
+  bounded by `ALERT_MAX_ATTEMPTS`; the outcome is kept in `last_result`.
+* Before every retry the recipient and the reminder are checked again
+  (`retry_block_reason`); a failed check marks the row `skipped` with one of
+  `recipient_removed`, `notification_expired`, `recipient_inactive`,
+  `recipient_out_of_scope`, `resource_missing`, `reminder_obsolete` (the
+  key date was achieved or moved, the guarantee released, the policy renewed,
+  the claim closed: the scanner's own rule no longer fires that reminder) or
+  `preference_disabled`. The in-app notification is not changed.
 
 To see what is waiting:
 
