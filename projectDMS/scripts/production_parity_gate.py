@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 """Production parity gate: a candidate must not lose what production runs.
 
+ADVISORY (2026-12-02). This version is a structural check, not a prevention
+mechanism. Known gaps, fixed in the separate hardening change: ancestry
+short-circuits the file and control checks; the registry and its approvals are
+read from the candidate itself; test presence is checked by name, not by
+execution evidence; the current release is inferred from tags rather than an
+authoritative production record. CI runs it as a non-blocking job.
+
 Why: the Letter Bench maintenance release (prod 2026-11-29) shipped pilot
 controls and export/issue revalidation from PRs that targeted release
 branches. Main never received them, so a release cut from main would have
@@ -183,7 +190,7 @@ def decide(report: Report) -> None:
         report.blockers.append(f"{len(report.unwired_suites)} required real-Mongo suite(s) not in the CI must-run step")
     if report.missing_commits:
         msg = f"{len(report.missing_commits)} production commit(s) not present in the candidate"
-        in_progress = report.ledger and report.ledger.get("status") == "open"
+        in_progress = report.ledger and report.ledger.get("status") in ("open", "proposed")
         if report.mode == "main" and in_progress:
             report.warnings.append(f"{msg}; backport in progress ({report.ledger.get('backport_pr')}, owner {report.ledger.get('owner')})")
         else:

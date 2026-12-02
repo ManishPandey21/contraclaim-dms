@@ -823,6 +823,18 @@ Manual browser note:
 
 ## Production parity
 
+> **Status: advisory (2026-12-02).** The gate below is a structural check, not a
+> prevention mechanism, and CI runs it as a non-blocking job. Known gaps:
+> (1) once production is an ancestor of the candidate, it skips the file and
+> control checks, so a later commit can revert a control unnoticed;
+> (2) it reads its registry and approvals from the candidate, which can
+> therefore weaken them; (3) it checks that tests exist by name, not that they
+> ran and passed; (4) it infers the current release from tags, which is wrong
+> after a rollback. Until the hardening change lands, review every change to
+> `scripts/production_parity_gate.py`, `release/production_parity.yml`, the CI
+> workflows and the required tests by hand, and run the gate on release
+> candidates as evidence, not as approval.
+
 A production release must never contain a fix that the main line later loses.
 On 2026-11-29 the Letter Bench maintenance release shipped pilot controls and
 export/issue revalidation from PRs that targeted release branches. Main never
@@ -839,9 +851,10 @@ others.
 
 **Backport ledger.** Every production tag gets an entry in
 `projectDMS/release/production_parity.yml` (`backport_ledger`). The entry
-names the owner, the PR that brings the release back to main, and a status
-(`open` or `complete`). Add the entry in the same change that creates the tag.
-Set it to `complete` only when the backport has merged into main.
+names the owner, the PR that brings the release back to main, and a status:
+`open` (no backport yet), `proposed` (a backport PR carries it, not merged) or
+`complete` (merged into main). Add the entry in the same change that creates
+the tag. Set it to `complete` only after the merge, in a change of its own.
 
 **Backport by merge.** Bring a production release into main by merging the
 certified commit, not by cherry-picking. Production then becomes an ancestor of

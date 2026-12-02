@@ -97,9 +97,13 @@ required_tests:
 intentional_differences: []
 
 # One entry per production release tag: who brings the release back to main,
-# through which PR, and whether that is done. On main, an open entry turns
-# "production commits missing" into a warning while the backport is under way.
-# A release candidate is blocked whatever the ledger says.
+# through which PR, and whether that is done. Status:
+#   open      no backport yet
+#   proposed  a backport PR carries the release; not yet merged into main
+#   complete  merged into main; completed_by names the merge
+# On main, open or proposed turns "production commits missing" into a warning.
+# A release candidate is blocked whatever the ledger says. Set complete only
+# after the merge, in a change of its own.
 backport_ledger:
   - release_tag: prod-letterbench-2026-11-29
     production_sha: d090a2819c774178decbfad7b681989e11265382
@@ -108,11 +112,11 @@ backport_ledger:
     status: complete
   - release_tag: prod-letterbench-maint1-2026-11-29
     production_sha: 82df03a3e5be2416c02c57c8c43afeb65d9b2637
-    backport_pr: "backport/letterbench-maint1-production-parity"
+    backport_pr: "#132"
     owner: ManishPandey21
-    status: open
+    status: proposed
   - release_tag: prod-smtp-hotfix-2026-12-02
     production_sha: c4ea15eaaf56952cfee731684b9c2ae649188ce7
-    backport_pr: "#124 (code) + backport/letterbench-maint1-production-parity (ancestry)"
+    backport_pr: "#124 (code, merged) + #132 (production ancestry)"
     owner: ManishPandey21
-    status: open
+    status: proposed

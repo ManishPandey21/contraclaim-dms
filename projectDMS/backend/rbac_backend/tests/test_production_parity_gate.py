@@ -173,3 +173,11 @@ def test_reports_are_written(repo: Path, tmp_path_factory) -> None:
     assert code == 1
     assert '"status": "blocked"' in (out / "r.json").read_text(encoding="utf-8")
     assert "# Production parity: BLOCKED" in (out / "r.md").read_text(encoding="utf-8")
+
+
+def test_a_proposed_backport_is_still_reported_and_still_blocks_a_release(repo: Path) -> None:
+    _write(repo, "projectDMS/release/production_parity.yml", _registry(
+        backport_ledger=[{"release_tag": "prod-1", "owner": "owner", "status": "proposed", "backport_pr": "#2"}]))
+    _commit(repo, "backport proposed, not merged")
+    assert _run(repo, mode="main").warnings
+    assert _run(repo, mode="release").status == "blocked"

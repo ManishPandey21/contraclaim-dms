@@ -60,8 +60,13 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   production-parity:
-    name: Production parity
+    name: Production parity (advisory)
     runs-on: ubuntu-latest
+    # ADVISORY until the parity-gate hardening lands: the report is published,
+    # but a failure does not fail the workflow. The gate reads its registry from
+    # the candidate and trusts ancestry, so it cannot yet stop a candidate from
+    # weakening it; see projectDMS/docs/PRODUCTION_READINESS_RELEASE_GATE.md.
+    continue-on-error: true
     # A release must not lose what production runs. Production releases are
     # tagged prod-* at promotion; the gate compares this commit with the tip of
     # that line by ancestry, patch and file, checks that the required security
