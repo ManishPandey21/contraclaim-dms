@@ -680,6 +680,10 @@ class LetterController:
 
 
 
+            _refuse_protected_status_update(letter, validated_update.status)
+
+
+
 
 
 
@@ -2700,6 +2704,102 @@ def _enforce_letter_separation_of_duties(letter: Any, current_user: CurrentUser)
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Separation of duties: the drafter/creator cannot approve their own letter",
         )
+
+
+def _refuse_protected_status_update(letter: Any, new_status: Optional[str]) -> None:
+
+
+
+    """Keep approval and completion out of the generic update.
+
+
+
+
+
+
+
+    Approval and Completed carry revision binding and separation of duties,
+
+
+
+    which only POST /approve and /complete enforce. Forward review goes through
+
+
+
+    /submit. The generic update may still send an Approval letter back to
+
+
+
+    Review, move a letter between the non-final statuses, or repeat the
+
+
+
+    current status unchanged. A Completed letter's status is terminal here.
+
+
+
+    """
+
+
+
+    if not new_status:
+
+
+
+        return
+
+
+
+    current = str(getattr(letter, "status", "") or "")
+
+
+
+    if new_status == current:
+
+
+
+        return
+
+
+
+    if current == "Completed":
+
+
+
+        raise HTTPException(
+
+
+
+            status_code=status.HTTP_409_CONFLICT,
+
+
+
+            detail="A completed letter's status cannot be changed here",
+
+
+
+        )
+
+
+
+    if new_status in ("Approval", "Completed") or (new_status == "Review" and current != "Approval"):
+
+
+
+        raise HTTPException(
+
+
+
+            status_code=status.HTTP_409_CONFLICT,
+
+
+
+            detail="Submit, approve or complete the letter through its workflow actions",
+
+
+
+        )
+
 
 
 def _enforce_letter_transition(letter: Any, new_status: str) -> None:

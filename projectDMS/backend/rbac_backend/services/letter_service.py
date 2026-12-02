@@ -508,6 +508,10 @@ class LetterService:
 
             update_dict.pop("_id", None)
             update_dict.pop("id", None)
+            # The history is append-only through the $push below. The merged
+            # model carries the stored history, and $set-ing it beside $push
+            # is a Mongo path conflict (code 40) that 500ed every status change.
+            update_dict.pop("status_history", None)
 
             if not update_dict:
                 logger.warning(f"No fields to update for letter: {letter_id}")
@@ -1162,37 +1166,22 @@ class LetterService:
                 "href": link,
             }
         ]
+        # Approve, complete and mark-done are not offered: a letter is approved
+        # or completed only from the letter, where the approval chain is checked.
         if event == NotificationType.APPROVAL_ASSIGNED:
-            actions.extend(
-                [
-                    {
-                        "key": "approve",
-                        "label": "Approve",
-                        "method": "post",
-                        "href": None,
-                    },
-                    {
-                        "key": "reject",
-                        "label": "Reject",
-                        "method": "post",
-                        "href": None,
-                    },
-                ]
+            actions.append(
+                {
+                    "key": "reject",
+                    "label": "Reject",
+                    "method": "post",
+                    "href": None,
+                }
             )
         elif event == NotificationType.DRAFT_REQUESTED:
             actions.append(
                 {
                     "key": "start_draft",
                     "label": "Start Draft",
-                    "method": "post",
-                    "href": None,
-                }
-            )
-        elif event in {NotificationType.APPROVAL_COMPLETED, NotificationType.APPROVAL_REJECTED}:
-            actions.append(
-                {
-                    "key": "mark_done",
-                    "label": "Mark Done",
                     "method": "post",
                     "href": None,
                 }
@@ -1274,10 +1263,6 @@ class LetterService:
             extra={"message": "Draft created"},
         )
         return created
-
-    async def update_status(self, letter_id: str, new_status: str, user: Optional[Any] = None) -> bool:
-        """Compatibility alias mapping to change_status."""
-        return await self.change_status(letter_id, new_status, None, getattr(user, "id", None))
 
     async def record_langgraph_result(
         self,

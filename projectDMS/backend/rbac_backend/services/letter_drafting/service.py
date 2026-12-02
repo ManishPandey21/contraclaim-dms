@@ -2328,6 +2328,7 @@ class DraftRunService:
 
         now = datetime.now(timezone.utc)
         step = bound_step(existing, stage, actor, now, request.comment)
+        step.approved_board_version = board_version
         fields: Dict[str, Any] = {"approval_status": self._APPROVAL_STAGE_STATUS[stage]}
         if stage == "final":
             fields.update(
@@ -2521,6 +2522,12 @@ class DraftRunService:
                     status_code=409,
                     detail="The letter's draft versions changed at the same time. Reload and try again.",
                 ) from exc
+        if stage == "final":
+            # approve_stage returns early for a stage already given, so the
+            # letter's Completed transition re-checks the chain itself, as
+            # export and issue do.
+            self._require_independent_approval(approved, "completion")
+            await self._revalidate_bench_draft(approved, "completion")
         return approved
 
     async def _bench_board_version(self, run: DraftRun) -> Optional[int]:
@@ -2556,6 +2563,11 @@ class DraftRunService:
         until it is composed and approved again. Non-Bench letters are unaffected.
         """
         blockers = await bench_approval_blockers(getattr(self, "db", None), run)
+        final = next((step for step in run.approvals or [] if step.stage == "final"), None)
+        if final is not None and run.board_version is not None:
+            live = await self._bench_board_version(run)
+            if final.approved_board_version is None or live != final.approved_board_version:
+                blockers.append("The Letter Bench board changed after the final approval.")
         if blockers:
             raise HTTPException(
                 status_code=409,

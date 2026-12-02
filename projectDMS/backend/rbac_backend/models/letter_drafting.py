@@ -244,6 +244,9 @@ class ApprovalStep(BaseModel):
     board_version: Optional[int] = None
     draft_hash: Optional[str] = None
     revision_fingerprint: Optional[str] = None
+    # The live Letter Bench board version the approval checks read. Every Bench
+    # save bumps it, so a later version means the board changed after approval.
+    approved_board_version: Optional[int] = None
 
 
 class ApproveStageRequest(BaseModel):
