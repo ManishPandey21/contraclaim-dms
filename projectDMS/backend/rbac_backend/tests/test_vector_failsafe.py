@@ -230,7 +230,7 @@ async def test_qdrant_outage_falls_back_to_mongo_not_empty_200():
     )
     sentinel = [{"score": 0.5, "payload": {"document_id": "d1", "chunk_id": "m1", "text": "from mongo"}}]
 
-    async def _mongo(request):
+    async def _mongo(request, document_scope=None):
         return sentinel
 
     service._search_mongo = _mongo
