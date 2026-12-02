@@ -53,13 +53,41 @@ def _percentile(values: List[int], q: float) -> Optional[int]:
     return ordered[min(len(ordered) - 1, int(round(q * (len(ordered) - 1))))]
 
 
-def _usage(steps: List[Mapping[str, Any]]) -> Dict[str, Any]:
-    """Bench step usage (M0): counts, latency, outcomes and estimated cost, per letter."""
+def _error_types(record: Mapping[str, Any]) -> List[str]:
+    """A record's provider error types, else its step-level error type."""
+    if record.get("error_types"):
+        return [str(t) for t in record["error_types"]]
+    return [str(record["error_type"])] if record.get("error_type") else []
+
+
+def _models(record: Mapping[str, Any]) -> List[str]:
+    if record.get("models"):
+        return [str(m) for m in record["models"]]
+    return [str(record["model"])] if record.get("model") else []
+
+
+def _usage(steps: List[Mapping[str, Any]], runs: List[Mapping[str, Any]] = ()) -> Dict[str, Any]:
+    """Model usage (M0): Bench steps plus the run pipeline's own calls, per letter.
+
+    Step records (``letter_skill_steps.usage``) and run records
+    (``letter_draft_runs.model_usage``) never count the same call twice: a
+    skill step's calls are made outside any draft run.
+    """
     records = [s.get("usage") or {} for s in steps if s.get("usage")]
+    run_records = [r.get("model_usage") or {} for r in runs if r.get("model_usage")]
     per_letter: Dict[str, float] = {}
-    for step in steps:
-        cost = (step.get("usage") or {}).get("estimated_cost_usd") or 0.0
-        per_letter[str(step.get("letter_id"))] = per_letter.get(str(step.get("letter_id")), 0.0) + float(cost)
+    unpriced = 0
+    for item, key in [*((s, "usage") for s in steps), *((r, "model_usage") for r in runs)]:
+        record = item.get(key) or {}
+        if not record:
+            continue
+        cost = record.get("estimated_cost_usd")
+        if cost is None:
+            unpriced += 1
+            cost = 0.0
+        letter = str(item.get("letter_id"))
+        per_letter[letter] = per_letter.get(letter, 0.0) + float(cost)
+    every = [*records, *run_records]
     latencies = [int(r.get("latency_ms") or 0) for r in records if r.get("calls")]
     return {
         "steps_with_usage": len(records),
@@ -67,13 +95,22 @@ def _usage(steps: List[Mapping[str, Any]]) -> Dict[str, Any]:
         "prompt_tokens": sum(int(r.get("prompt_tokens") or 0) for r in records),
         "cached_tokens": sum(int(r.get("cached_tokens") or 0) for r in records),
         "completion_tokens": sum(int(r.get("completion_tokens") or 0) for r in records),
-        "estimated_cost_usd": round(sum(float(r.get("estimated_cost_usd") or 0) for r in records), 4),
+        "estimated_cost_usd": round(sum(float(r.get("estimated_cost_usd") or 0) for r in every), 4),
+        "records_without_price": unpriced,
+        "pipeline_runs_with_usage": len(run_records),
+        "pipeline_model_calls": sum(int(r.get("calls") or 0) for r in run_records),
+        "pipeline_embedding_calls": sum(int(r.get("embedding_calls") or 0) for r in run_records),
+        "pipeline_prompt_tokens": sum(int(r.get("prompt_tokens") or 0) for r in run_records),
+        "pipeline_completion_tokens": sum(int(r.get("completion_tokens") or 0) for r in run_records),
+        "pipeline_estimated_cost_usd": round(sum(float(r.get("estimated_cost_usd") or 0) for r in run_records), 4),
+        "failed_calls": sum(int(r.get("failed_calls") or 0) for r in every),
+        "retries": sum(int(r.get("retries") or 0) for r in every),
         "median_estimated_cost_per_letter_usd": round(statistics.median(per_letter.values()), 4) if per_letter else None,
         "latency_ms_p50": _percentile(latencies, 0.5),
         "latency_ms_p95": _percentile(latencies, 0.95),
         "outcomes": dict(Counter(str(r.get("outcome")) for r in records)),
-        "error_types": dict(Counter(str(r.get("error_type")) for r in records if r.get("error_type"))),
-        "models": dict(Counter(str(r.get("model")) for r in records if r.get("model"))),
+        "error_types": dict(Counter(t for r in every for t in _error_types(r))),
+        "models": dict(Counter(str(m) for r in every for m in _models(r))),
     }
 
 
@@ -174,7 +211,7 @@ def build_report(
             "by_status": dict(Counter(str(s.get("status")) for s in steps)),
             "degraded": sum(1 for s in steps if s.get("degraded")),
         },
-        "model_usage": _usage(steps),
+        "model_usage": _usage(steps, runs),
         "timing_hours": {
             "median_open_to_composed": _median(to_compose),
             "median_open_to_final_approval": _median(to_approval),
@@ -187,7 +224,7 @@ def build_report(
             "approval_chain_with_repeated_actor": self_approved,
         },
         "not_recorded_in_database": [
-            "model usage of the governed run pipeline's own calls (incoming analysis, guardrails); Bench steps are recorded",
+            "model usage of runs created before M0 (no model_usage on the run)",
             "assertion extraction accuracy, party attribution, citation correctness (reviewer log)",
             "user feedback (pilot feedback form)",
         ],

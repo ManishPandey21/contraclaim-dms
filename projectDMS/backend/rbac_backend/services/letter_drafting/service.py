@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import io
+import logging
+import time
 import re
 import zipfile
 import uuid
@@ -66,6 +68,7 @@ from ...models.ai_guardrails import GuardrailReport
 from ...models.evidence_ledger import EvidenceLedgerEntry
 from ...models.notification import NotificationPriority, NotificationSeverity, NotificationType
 from ...core.config import settings
+from ...services import llm_usage
 from ...services.ai_guardrails import AIOutputGuardrailService
 from ...services.authorization_service import AuthorizationService
 from ...services.policy_service import PolicyService
@@ -107,6 +110,8 @@ from .user_direction import UserDirectionAgent
 from .validator import DraftValidator
 
 
+logger = logging.getLogger(__name__)
+
 # Draft run status / mode groupings referenced across the workflow. Named once
 # here so a new status or mode is classified in a single place instead of by
 # hand-copied set literals scattered through the service.
@@ -138,6 +143,59 @@ class DraftRunService:
         self.guardrails = AIOutputGuardrailService.from_settings(settings)
 
     async def create_run(
+        self,
+        letter_id: str,
+        request: DraftRunCreateRequest,
+        current_user: Any,
+        *,
+        idempotency_key: Optional[str] = None,
+        request_hash: Optional[str] = None,
+        engine_metadata: Optional[Dict[str, Any]] = None,
+        stop_after_generation: bool = False,
+        bench: Optional[Any] = None,
+    ) -> DraftRun:
+        """Run the drafting pipeline and record its own model usage on the run (M0).
+
+        Every model call the pipeline makes itself (context retrieval embeddings
+        and query rewriting, strategy, draft, refinement) is captured, per stage,
+        and stored as ``model_usage`` on the run it produced: counts, timings,
+        retries, error types and estimated cost, never prompt or output text.
+        Bench skill steps keep their own records; the compose run counts only
+        the pipeline's calls.
+        """
+        started = time.perf_counter()
+        called_at = datetime.now(timezone.utc)
+        with llm_usage.capture() as box:
+            run = await self._create_run_pipeline(
+                letter_id,
+                request,
+                current_user,
+                idempotency_key=idempotency_key,
+                request_hash=request_hash,
+                engine_metadata=engine_metadata,
+                stop_after_generation=stop_after_generation,
+                bench=bench,
+            )
+        run_started = getattr(run, "started_at", None)
+        if run_started is not None and run_started.tzinfo is None:
+            run_started = run_started.replace(tzinfo=timezone.utc)
+        if getattr(run, "model_usage", None) is not None or (run_started is not None and run_started < called_at):
+            return run  # an idempotent replay returns the run as first recorded
+        usage = llm_usage.summarise(
+            box,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            outcome="error" if box["failed_calls"] else "ok",
+            error_type=box["error_types"][0] if box["error_types"] else None,
+            fallback_model=None,
+        )
+        try:
+            await self.repository.update_fields(str(letter_id), run.run_id, {"model_usage": usage})
+        except Exception as exc:  # usage is evidence, never a reason to lose the draft
+            logger.warning("letter drafting: model usage not stored for run %s: %s", run.run_id, type(exc).__name__)
+            return run
+        return run.model_copy(update={"model_usage": usage})
+
+    async def _create_run_pipeline(
         self,
         letter_id: str,
         request: DraftRunCreateRequest,
@@ -241,8 +299,8 @@ class DraftRunService:
         )
 
         try:
-            context, sources, context_warnings = await context_builder.build(
-                letter, request, current_user
+            context, sources, context_warnings = await llm_usage.in_stage(
+                "context", context_builder.build(letter, request, current_user)
             )
             sources = await self._add_governance_comment_context(
                 letter_id,
@@ -288,8 +346,9 @@ class DraftRunService:
             probing_questions: list[ProbingQuestion] = []
             legal_risk_report: Optional[LegalRiskReport] = None
             if request.draft_type == "reply":
-                incoming_analysis = await self.incoming_analyzer.analyze(
-                    letter, request, document_service
+                incoming_analysis = await llm_usage.in_stage(
+                    "incoming_analysis",
+                    self.incoming_analyzer.analyze(letter, request, document_service),
                 )
                 trace.append({"stage": "incoming_analysis", "status": "success"})
                 # Clause Checking Agent: verify cited clauses against the
@@ -469,8 +528,9 @@ class DraftRunService:
                 # client, and only this branch uses it — a plain draft/review
                 # run must not pay to build a client it never calls.
                 planner = StrategyPlanner(self.prompt_registry)
-                plan, prompt_version, plan_warnings = await planner.generate(
-                    letter, role, recipient_focus, context, sources, inputs
+                plan, prompt_version, plan_warnings = await llm_usage.in_stage(
+                    "strategy",
+                    planner.generate(letter, role, recipient_focus, context, sources, inputs),
                 )
                 plan = plan or deterministic_plan
                 warnings.extend(plan_warnings)
@@ -551,15 +611,18 @@ class DraftRunService:
                     )
             elif request.mode in _AI_DRAFT_MODES:
                 generator = DraftGenerator(self.prompt_registry)
-                artifact, draft_warnings = await generator.generate(
-                    letter,
-                    role,
-                    recipient_focus,
-                    context,
-                    sources,
-                    inputs,
-                    plan=plan,
-                    finalized=request.finalized,
+                artifact, draft_warnings = await llm_usage.in_stage(
+                    "draft",
+                    generator.generate(
+                        letter,
+                        role,
+                        recipient_focus,
+                        context,
+                        sources,
+                        inputs,
+                        plan=plan,
+                        finalized=request.finalized,
+                    ),
                 )
                 warnings.extend(draft_warnings)
                 if not stop_after_generation:

@@ -1,12 +1,33 @@
 from __future__ import annotations
 
 import logging
-from typing import Optional
+import time
+from typing import Any, Dict, Optional, Tuple
 
 from ..config.document_processing_config import DocumentProcessingConfig
 from ..services import llm_usage
 
 logger = logging.getLogger(__name__)
+
+
+def _elapsed_ms(started: float) -> int:
+    return int((time.perf_counter() - started) * 1000)
+
+
+async def _create_with_retry_count(
+    resource: Any, kwargs: Dict[str, Any]
+) -> Tuple[Any, int]:
+    """Call ``resource.create`` and report how many retries the client took.
+
+    The OpenAI client retries transient failures itself and hides that from the
+    parsed result; its raw-response wrapper exposes ``retries_taken``. A client
+    without that wrapper (a test double) is called directly and reports 0.
+    """
+    raw_api = getattr(resource, "with_raw_response", None)
+    if raw_api is not None and callable(getattr(raw_api, "create", None)):
+        raw = await raw_api.create(**kwargs)
+        return raw.parse(), int(getattr(raw, "retries_taken", 0) or 0)
+    return await resource.create(**kwargs), 0
 
 
 class LLMGenerator:
@@ -41,9 +62,12 @@ class LLMGenerator:
         self, prompt: str, max_tokens: int = 512, model: Optional[str] = None
     ) -> str:
         if self._client:
+            chosen = model or self._model
+            started = time.perf_counter()
+            retries = 0
             try:
-                completion = await self._client.chat.completions.create(
-                    model=model or self._model,
+                kwargs = dict(
+                    model=chosen,
                     messages=[
                         {
                             "role": "system",
@@ -54,13 +78,29 @@ class LLMGenerator:
                     max_tokens=max_tokens,
                     temperature=0.2,
                 )
+                completion, retries = await _create_with_retry_count(
+                    self._client.chat.completions, kwargs
+                )
                 llm_usage.record(
-                    "openai", model or self._model, getattr(completion, "usage", None)
+                    "openai",
+                    chosen,
+                    getattr(completion, "usage", None),
+                    latency_ms=_elapsed_ms(started),
+                    retries=retries,
                 )
                 content = completion.choices[0].message.content
                 return content or ""
             except Exception as exc:  # pragma: no cover - external call
-                logger.warning("LLM generation failed, using fallback: %s", exc)
+                llm_usage.record_failure(
+                    "openai",
+                    chosen,
+                    type(exc).__name__,
+                    latency_ms=_elapsed_ms(started),
+                    retries=retries,
+                )
+                logger.warning(
+                    "LLM generation failed, using fallback: %s", type(exc).__name__
+                )
         return self._fallback(prompt)
 
     def _fallback(self, prompt: str) -> str:

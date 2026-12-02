@@ -936,6 +936,10 @@ class DraftRun(BaseModel):
     # publishing a new skill version never alters what a past run records.
     skill_chain: List[Dict[str, Any]] = Field(default_factory=list)
     board_version: Optional[int] = None
+    # Model usage of the pipeline's own calls on this run (M0): per-stage
+    # counts, tokens, latency, retries, error types and estimated cost. Never
+    # prompt or output text (services/llm_usage.py).
+    model_usage: Optional[Dict[str, Any]] = None
     skill_manifest_hash: Optional[str] = None
     # Letter Bench: per-sentence factual grounding of the composed letter.
     grounding: List["GroundingStatement"] = Field(default_factory=list)

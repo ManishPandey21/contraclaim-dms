@@ -164,6 +164,10 @@ class SkillExecutor:
                 error = f"{type(exc).__name__}: {str(exc)[:300]}"
                 error_type = type(exc).__name__
         degraded = output is None
+        if degraded and box["error_types"]:
+            # The generator turns a provider failure into fallback text, which then
+            # fails validation here; the provider's error type is the real cause.
+            error_type = box["error_types"][0]
         usage = llm_usage.summarise(
             box,
             latency_ms=int((time.perf_counter() - started) * 1000),
