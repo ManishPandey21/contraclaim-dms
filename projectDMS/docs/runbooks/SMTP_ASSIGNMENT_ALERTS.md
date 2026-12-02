@@ -103,11 +103,58 @@ a stopped timer is noticed by the missing heartbeat.
 Cost: one short process every 15 minutes, capped at 20% CPU and 256 MB; a
 handful of indexed counts and one aggregate over `notification_delivery_logs`.
 
+What it reports:
+
+| Signal | Source | Level |
+|---|---|---|
+| SMTP authentication failures (any, in 24 h) | `notification_delivery_logs.error_code` | failing |
+| Delivery failures with no success in 24 h | delivery logs | failing |
+| More than 20% of notification emails failed | delivery logs | attention |
+| Open SMTP circuit | `smtp_circuit_breakers` | failing |
+| Held alerts (exhausted, permanent failure, expired) | alert state on records | attention |
+| More than 50 alerts pending, per kind | alert state on records | attention |
+| Alert owed for more than 2 h | `*_alert_first_seen_at` | failing |
+| Lease expired and not reclaimed (more than 2 lease periods) | `*_alert_lease_until` | failing |
+| Scanner errors in the last 15 min | backend log | failing |
+| The check itself failed or timed out (120 s) | wrapper exit code | alert (`check_error`) |
+| Host down, Docker down or timer stopped | missing heartbeat | alert at the heartbeat service |
+
+The wrapper alerts on a change of state, repeats at most hourly while the state
+lasts, and sends a recovery message when the state returns to `ok`.
+
+Measured on production (2026-12-02, read-only): one run takes 3.1 s and 46 MB
+on the client side; backend CPU stays below 1%. Every 15 minutes is ample. Once
+it has run for a week, 5 minutes is reasonable if faster detection is wanted.
+
+**Alert destinations** (`ALERT_WEBHOOK_URL`, `ALERT_FORMAT`), all independent of
+the mail system:
+
+| Option | `ALERT_FORMAT` | Notes |
+|---|---|---|
+| Slack incoming webhook | `slack` | One channel per webhook |
+| Mattermost or Rocket.Chat incoming webhook | `slack` | Self-hosted |
+| ntfy (ntfy.sh topic or self-hosted) | `text` | Phone push; use a long random topic or an access token |
+| Telegram bot | needs a small adapter | Not supported as is |
+
+Heartbeat (`HEARTBEAT_URL`): any dead-man service that alerts when a ping is
+late, for example healthchecks.io, Better Stack heartbeats, Cronitor or Uptime
+Kuma (self-hosted). Set its period to 15 minutes with a 10-minute grace.
+
+**Privileges and secrets.** The service runs as `ubuntu`, because it needs
+`docker compose exec`. Membership of the `docker` group is equivalent to root,
+so this is the same privilege the operator already uses, not a minimal one. For
+a minimal account, create a `contraclaim-monitor` user with one sudoers line
+allowing only the exact `docker compose ... exec -T backend python -m
+rbac_backend.scripts.email_health_check` command. The webhook and heartbeat
+URLs are secrets. They live only in `/etc/contraclaim/email-health.env` (root,
+0600), which systemd reads before switching user. The script never prints them,
+and the report it sends holds counts and states only.
+
 Install (an operator step, after approval; nothing in a deploy installs it):
 
 ```bash
 sudo install -d -m 0750 /etc/contraclaim
-sudo install -m 0600 /dev/null /etc/contraclaim/email-health.env   # then add ALERT_WEBHOOK_URL=... and HEARTBEAT_URL=...
+sudo install -m 0600 /dev/null /etc/contraclaim/email-health.env   # then add ALERT_WEBHOOK_URL=..., ALERT_FORMAT=slack or text, HEARTBEAT_URL=...
 sudo install -m 0644 ops/monitoring/contraclaim-email-health.{service,timer} /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now contraclaim-email-health.timer
 systemctl list-timers contraclaim-email-health.timer

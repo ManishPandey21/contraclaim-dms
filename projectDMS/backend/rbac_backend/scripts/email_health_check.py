@@ -29,6 +29,10 @@ from rbac_backend.core.database import disconnect, get_database
 from rbac_backend.services.assignment_alerts import KINDS, LEASE_DURATION, TERMINAL_STATES, _as_aware
 
 
+MAX_PENDING_ALERTS = 50
+MAX_FAILURE_RATE = 0.2
+
+
 async def check(db, *, window_hours: float, max_pending_age_hours: float) -> dict:
     now = datetime.now(timezone.utc)
     since = (now - timedelta(hours=window_hours)).replace(tzinfo=None)
@@ -44,6 +48,13 @@ async def check(db, *, window_hours: float, max_pending_age_hours: float) -> dic
         by_result[key] = by_result.get(key, 0) + row["n"]
     sent = by_result.get("sent", 0)
     failed = sum(n for k, n in by_result.items() if k != "sent")
+    # A rejected credential is never transient: report it even when some mail
+    # still went out (another source, or the credential flapping).
+    auth_failures = by_result.get("authentication_failure", 0)
+    if auth_failures:
+        problems.append(f"{auth_failures} SMTP authentication failure(s) in {window_hours:g} h")
+    if sent and failed / (sent + failed) > MAX_FAILURE_RATE:
+        attention.append(f"{failed} of {sent + failed} notification emails failed in {window_hours:g} h")
     if failed and not sent:
         problems.append(f"{failed} notification emails failed and none was delivered in {window_hours:g} h")
 
@@ -68,7 +79,10 @@ async def check(db, *, window_hours: float, max_pending_age_hours: float) -> dic
         # scanner died mid-delivery and has not run since.
         stale = await coll.count_documents(
             {kind.f("lease_until"): {"$lt": (now - 2 * LEASE_DURATION).replace(tzinfo=None)}})
-        alerts[kind.name] = {"held": held, "oldest_pending_hours": age_h, "stale_leases": stale}
+        pending = await coll.count_documents({"$and": [needed, {kind.f("state"): {"$nin": list(TERMINAL_STATES)}}]})
+        alerts[kind.name] = {"held": held, "pending": pending, "oldest_pending_hours": age_h, "stale_leases": stale}
+        if pending > MAX_PENDING_ALERTS:
+            attention.append(f"{pending} {kind.name} alerts pending (limit {MAX_PENDING_ALERTS})")
         if stale:
             problems.append(f"{stale} {kind.name} alert lease(s) expired and not reclaimed")
         if age_h > max_pending_age_hours:

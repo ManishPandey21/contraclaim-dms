@@ -21,15 +21,26 @@ status=ok
 [ "$scanner_errors" -gt 0 ] && status=failing
 
 summary="contraclaim email health: $status (check exit $rc, scanner errors 15m: $scanner_errors)"
+[ "$rc" -gt 2 ] && summary="$summary - the check itself failed or timed out (exit $rc)"
+
+# ALERT_FORMAT: slack (JSON {"text": ...}; Slack, Mattermost, Rocket.Chat and
+# most chat webhooks) or text (plain body; ntfy). URLs are never printed.
+send_alert() {
+  local body="$1"
+  case "${ALERT_FORMAT:-slack}" in
+    text) curl -fsS -m 10 -H 'Content-Type: text/plain' --data-binary "$body" "$ALERT_WEBHOOK_URL" >/dev/null ;;
+    *)    curl -fsS -m 10 -H 'Content-Type: application/json'             -d "$(python3 -c 'import json,sys; print(json.dumps({"text": sys.argv[1]}))' "$body")"             "$ALERT_WEBHOOK_URL" >/dev/null ;;
+  esac
+}
+
 prev=$(cat "$STATE/last_status" 2>/dev/null || echo ok)
-# Alert on change of state, and repeat a failing state hourly, not every run.
+# Deduplicate: alert on a change of state, then repeat at most hourly while it lasts.
 if [ "$status" != ok ] && { [ "$status" != "$prev" ] || [ -z "$(find "$STATE/last_alert" -mmin -60 2>/dev/null)" ]; }; then
-  curl -fsS -m 10 -H 'Content-Type: application/json' \
-    -d "$(python3 -c 'import json,sys; print(json.dumps({"text": sys.argv[1] + "\n" + sys.argv[2][:1500]}))' "$summary" "$report")" \
-    "$ALERT_WEBHOOK_URL" >/dev/null && touch "$STATE/last_alert"
+  send_alert "$summary
+$(printf '%s' "$report" | head -c 1500)" && touch "$STATE/last_alert"
 fi
 if [ "$status" = ok ] && [ "$prev" != ok ]; then
-  curl -fsS -m 10 -H 'Content-Type: application/json' -d "{\"text\": \"contraclaim email health recovered\"}" "$ALERT_WEBHOOK_URL" >/dev/null
+  send_alert "contraclaim email health recovered (was: $prev)"
 fi
 echo "$status" > "$STATE/last_status"
 [ -n "${HEARTBEAT_URL:-}" ] && curl -fsS -m 10 "$HEARTBEAT_URL" >/dev/null

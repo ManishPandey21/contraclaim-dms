@@ -413,11 +413,11 @@ async def test_the_email_health_check_reports_from_shared_state() -> None:
         recent = datetime.utcnow() - timedelta(hours=1)
         assert (await check(db, window_hours=24, max_pending_age_hours=2))["status"] == "ok"
         await db.notification_delivery_logs.insert_many([
-            {"channel": "email", "status": "failed", "error_code": "authentication_failure", "created_at": recent}
+            {"channel": "email", "status": "failed", "error_code": "transient_failure", "created_at": recent}
             for _ in range(3)
         ])
         report = await check(db, window_hours=24, max_pending_age_hours=2)
-        assert report["status"] == "failing" and report["notification_emails"] == {"authentication_failure": 3}
+        assert report["status"] == "failing" and report["notification_emails"] == {"transient_failure": 3}
         await db.notification_delivery_logs.insert_one({"channel": "email", "status": "sent", "created_at": recent})
         assert (await check(db, window_hours=24, max_pending_age_hours=2))["status"] == "ok"
         lid = await _letter(db, await _user(db, "d@example.test"), updated_at=datetime.utcnow() - timedelta(days=9))
@@ -440,3 +440,23 @@ async def test_the_email_health_check_reports_a_lease_that_was_never_reclaimed()
         assert report["status"] == "failing" and report["assignment_alerts"]["drafter"]["stale_leases"] == 1
         await db.letters.update_one({"_id": lid}, {"$set": {"drafter_alert_lease_until": datetime.utcnow()}})
         assert (await check(db, window_hours=24, max_pending_age_hours=2))["assignment_alerts"]["drafter"]["stale_leases"] == 0
+
+
+async def test_authentication_failures_and_a_large_backlog_are_reported() -> None:
+    from rbac_backend.scripts import email_health_check as health
+
+    async with _Env() as env:
+        db = env.db
+        recent = datetime.utcnow() - timedelta(hours=1)
+        await db.notification_delivery_logs.insert_many(
+            [{"channel": "email", "status": "sent", "created_at": recent} for _ in range(9)]
+            + [{"channel": "email", "status": "failed", "error_code": "authentication_failure", "created_at": recent}])
+        report = await health.check(db, window_hours=24, max_pending_age_hours=2)
+        # a rejected credential is a problem even while other mail is delivered
+        assert report["status"] == "failing" and any("authentication failure" in p for p in report["problems"])
+        uid = await _user(db, "d@example.test")
+        for _ in range(health.MAX_PENDING_ALERTS + 1):
+            await _letter(db, uid)
+        report = await health.check(db, window_hours=24, max_pending_age_hours=2)
+        assert report["assignment_alerts"]["drafter"]["pending"] == health.MAX_PENDING_ALERTS + 1
+        assert any("drafter alerts pending" in a for a in report["attention"])
