@@ -80,6 +80,8 @@ from ..skills.router import apply_routing, propose_chain
 from ..skills.skill_validators import run_skill_validators
 from ..skills.system_skills import ANALYSIS_SKILL_KEY, LETTERS_SKILL_KEY
 from . import bench_logic as logic
+from .assessment import build_assessment, paragraph_statements
+from .semantic_verifier import verify_paragraph
 from .clause_checker import normalize_cited_clause
 from .context import condense_text
 from .incoming_analyzer import (
@@ -1626,6 +1628,44 @@ class LetterBenchService:
         await self._mutate(letter_id, _accepted, user_id)
         return await self.get(letter_id, current_user)
 
+    async def _verify(
+        self,
+        board: PositionBoard,
+        paragraphs: Sequence[ReplyParagraph],
+        grounding: List[Any],
+        inputs: Dict[str, Any],
+        run_ledger: Dict[str, Any],
+        version: SkillVersion,
+    ) -> Any:
+        """Judge each point paragraph's supported statements against its own passages.
+
+        Returns the grounding with judged statements replaced (never raised) and
+        the outcome per assertion. A verifier failure leaves every judged
+        statement at most partially supported and marked for review.
+        """
+        sender = str((board.incoming_meta or {}).get("sender") or "") or None
+        outcomes: Dict[str, Any] = {}
+        verified = list(grounding)
+        for assertion in sorted(board.assertions, key=lambda item: item.order):
+            paragraph = next((p for p in paragraphs if p.assertion_id == assertion.assertion_id), None)
+            passages = _passages_for(assertion.assertion_id, paragraph, inputs, run_ledger)
+            result = await verify_paragraph(
+                self.executor,
+                version,
+                role=board.role,
+                sender=sender,
+                assertion_text=assertion.quoted_text,
+                statements=paragraph_statements(paragraph, grounding),
+                grounding=grounding,
+                passages=passages,
+                fence=lambda text: _untrusted(text, 1500),
+                skip_llm=board.model_blocked_reason,
+            )
+            for position, statement in result.statements.items():
+                verified[position] = statement
+            outcomes[assertion.assertion_id] = result
+        return verified, outcomes
+
     @staticmethod
     def _skill_chain(board: PositionBoard, steps: Sequence[SkillStep]) -> List[Dict[str, Any]]:
         """Provenance pinned on the run: every skill, version and hash that shaped it."""
@@ -1736,6 +1776,8 @@ class LetterBenchService:
         notes.extend(f"Evidence: {warning}" for warning in [*thread_warnings, *register_warnings])
         background = [*registers, *thread]
         known_sources = {source.source_id for source in ledger}
+        # What each newly written paragraph was given, for its assessment (M3).
+        assessment_inputs: Dict[str, Any] = {}
 
         for assertion in sorted(board.assertions, key=lambda item: item.order):
             current = by_assertion.get(assertion.assertion_id)
@@ -1823,6 +1865,10 @@ class LetterBenchService:
                 skip_llm=board.model_blocked_reason,
             )
             output = step.output or {}
+            assessment_inputs[assertion.assertion_id] = (
+                list(passages),
+                [str(risk) for risk in output.get("residual_risks") or []],
+            )
             if step.degraded:
                 degraded.append(assertion.assertion_id)
             if output.get("internal_note"):
@@ -1989,6 +2035,11 @@ class LetterBenchService:
                 {"_id": ObjectId(str(letter_id))},
                 {"$set": {"content": run.draft_artifact.draft_letter, "updated_at": _now()}},
             )
+        run_ledger = {source.source_id: source for source in run.sources}
+        # Semantic verification (M4): may only lower a statement's status.
+        verified, verification = await self._verify(
+            board, paragraphs, list(run.grounding), assessment_inputs, run_ledger, version
+        )
         clause_sources: Dict[str, List[str]] = {}
         for source in run.sources:
             if source.clause_number:
@@ -1999,7 +2050,10 @@ class LetterBenchService:
             fresh.reply_paragraphs = list(paragraphs)
             fresh.internal_note = note_text
             fresh.draft_run_id = run.run_id
-            fresh.grounding = list(run.grounding)
+            fresh.grounding = list(verified)
+            fresh.assessments = _assessments(
+                fresh, paragraphs, verified, assessment_inputs, run_ledger, verification
+            )
             fresh.composing = False
             fresh.stage = "composed"
             fresh.last_error = (
@@ -2129,6 +2183,17 @@ async def bench_approval_blockers(db: Any, run: DraftRun) -> List[str]:
             f"{len(unresolved)} factual statement(s) are unsupported or contradicted by the sources. "
             "Replace them, or confirm them with a recorded basis, and compose again."
         )
+    if board.draft_run_id == run.run_id:
+        lowered = [
+            s
+            for s in board.grounding
+            if s.status == "contradicted" and s.deterministic_status not in (None, "contradicted")
+        ]
+        if lowered:
+            blockers.append(
+                f"{len(lowered)} statement(s) are contradicted by their own sources according to the semantic "
+                "check. Replace them, or confirm them with a recorded basis, and compose again."
+            )
     undecided = [a.assertion_id for a in board.assertions if not a.verdict]
     if undecided:
         blockers.append(f"Undecided positions on the Letter Bench: {', '.join(undecided)}")
@@ -2149,3 +2214,57 @@ __all__ = [
     "bench_approval_blockers",
     "bench_rollout",
 ]
+
+
+def _passages_for(
+    assertion_id: str, paragraph: Optional[ReplyParagraph], inputs: Dict[str, Any], run_ledger: Dict[str, Any]
+) -> List[Any]:
+    """The passages a paragraph was written from: this run's, or the ledger entries it cites."""
+    if assertion_id in inputs:
+        return list(inputs[assertion_id][0])
+    return [run_ledger[i] for i in (paragraph.source_ids if paragraph else []) if i in run_ledger]
+
+
+def _assessments(
+    board: PositionBoard,
+    paragraphs: Sequence[ReplyParagraph],
+    grounding: Sequence[Any],
+    inputs: Dict[str, Any],
+    run_ledger: Dict[str, Any],
+    verification: Optional[Dict[str, Any]] = None,
+) -> List[Any]:
+    """One assessment per assertion (M3).
+
+    A paragraph written in this run is assessed from the passages its prompt
+    was given. A paragraph reused verbatim is re-assessed from the run's
+    ledger entries it cites, so its grounding is never stale.
+    """
+    sender = str((board.incoming_meta or {}).get("sender") or "") or None
+    out = []
+    for assertion in sorted(board.assertions, key=lambda item: item.order):
+        paragraph = next((p for p in paragraphs if p.assertion_id == assertion.assertion_id), None)
+        passages = _passages_for(assertion.assertion_id, paragraph, inputs, run_ledger)
+        risks = list((inputs.get(assertion.assertion_id) or ([], []))[1])
+        checked = (verification or {}).get(assertion.assertion_id)
+        if checked is not None and checked.omitted_contrary_evidence:
+            risks.append("The semantic check found contrary evidence the paragraph does not address.")
+        record = build_assessment(
+            assertion,
+            sender=sender,
+            paragraph=paragraph,
+            passages=passages,
+            grounding=grounding,
+            residual_risks=risks,
+        )
+        if checked is not None:
+            record.verifier = checked.outcome
+            if checked.outcome != "not_needed":
+                record.none_found.pop("contradicting_evidence", None)
+                if not record.contradicting_evidence:
+                    record.none_found["contradicting_evidence"] = (
+                        "The semantic check found no contradicting passage."
+                        if checked.outcome == "completed"
+                        else "The semantic check was unavailable; contradicting evidence was not rated."
+                    )
+        out.append(record)
+    return out

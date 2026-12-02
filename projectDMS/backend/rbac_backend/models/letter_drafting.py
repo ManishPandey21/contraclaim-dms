@@ -542,6 +542,15 @@ class GroundingStatement(BaseModel):
     confirmation_basis: Optional[str] = None
     confirmed_by: Optional[str] = None
     confirmed_at: Optional[str] = None
+    # Semantic verification (Letter Bench Phase 2, M4). It can only lower
+    # ``status``; what it said, and why, is kept beside the result.
+    deterministic_status: Optional[GroundingStatus] = None
+    verifier_verdict: Optional[str] = None
+    verifier_flags: List[str] = Field(default_factory=list)
+    verifier_rationale: Optional[str] = None
+    verifier_model: Optional[str] = None
+    verifier_prompt_version: Optional[int] = None
+    review_required: bool = False
 
 
 class DraftContextBundle(BaseModel):

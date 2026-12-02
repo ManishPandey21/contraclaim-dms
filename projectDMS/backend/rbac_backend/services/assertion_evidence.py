@@ -51,8 +51,9 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-from ..models.contract_document import CurrentState
+from ..models.contract_document import ApplicableInstrument, CurrentState
 from ..models.letter_drafting import SourceEvidence
+from .contract_qa_evidence import resolve_precedence
 from .contract_scope_resolver import resolve_authorized_project_universe
 from .publication_policy import consumable_fact_text, is_consumable
 
@@ -419,6 +420,9 @@ class AssertionEvidence:
         eligible = sorted(getattr(universe, "eligible_document_ids", None) or [])
         if not eligible:
             return [], []
+        instruments: Dict[str, ApplicableInstrument] = {
+            str(item.document_id): item for item in getattr(universe, "instruments", None) or ()
+        }
         cursor = self.db.contract_clauses.find(
             {
                 "org_id": org,
@@ -454,10 +458,16 @@ class AssertionEvidence:
                     clause_number=clause_no,
                     clause_title=record.get("clause_title"),
                     page_numbers=pages,
-                    metadata={"document_type": document_type or None, "structured": True},
+                    metadata=_instrument_metadata(
+                        {"document_type": document_type or None, "structured": True},
+                        instruments.get(str(record.get("document_id") or "")),
+                    ),
                 )
             )
-        return ledger, []
+        warnings = apply_clause_precedence(
+            ledger, list(instruments.values()), list(getattr(universe, "legal_effects", None) or ())
+        )
+        return ledger, warnings
 
 
 def select_for_assertion(
@@ -495,7 +505,7 @@ def select_for_assertion(
         used += size
         if len(chosen) >= limit:
             break
-    return chosen
+    return _complete_precedence(chosen, ledger)
 
 
 def render_passages(passages: Sequence[SourceEvidence], fence: Callable[[str], str] = lambda s: s) -> str:
@@ -505,12 +515,121 @@ def render_passages(passages: Sequence[SourceEvidence], fence: Callable[[str], s
     was said, never that it is true.
     """
     return "\n".join(
-        f"- {_HISTORY_MARK if p.allowed_use == 'history_only' else ''}{p.label}: \"{fence(p.text or '')}\""
+        f"- {_marker(p)}{p.label}: \"{fence(p.text or '')}\""
         for p in passages
     )
 
 
 _HISTORY_MARK = "[history only - what was said, not proof] "
+
+
+def _marker(passage: SourceEvidence) -> str:
+    if passage.allowed_use == "history_only":
+        return _HISTORY_MARK
+    meta = passage.metadata or {}
+    state = meta.get("precedence")
+    if state == "superseded":
+        return f"[amended - does not govern; {meta.get('governed_by') or 'another instrument'} governs] "
+    if state == "governs" and meta.get("supersedes"):
+        return "[governs - amends the clause below] "
+    if state == "unresolved":
+        return "[precedence unresolved - confirm which instrument governs] "
+    return ""
+
+
+#: Precedence (M3) --------------------------------------------------------- #
+
+
+def _clause_key(number: Optional[str]) -> str:
+    return str(number or "").strip().rstrip(".").lower()
+
+
+def _instrument_metadata(meta: Dict[str, Any], instrument: Optional[ApplicableInstrument]) -> Dict[str, Any]:
+    if instrument is None:
+        return meta
+    kind = instrument.contract_document_type
+    return {
+        **meta,
+        "contract_id": instrument.contract_id,
+        "contract_document_id": instrument.contract_document_id,
+        "contract_document_type": getattr(kind, "value", kind),
+    }
+
+
+def apply_clause_precedence(
+    ledger: List[SourceEvidence],
+    instruments: Sequence[ApplicableInstrument],
+    legal_effects: Sequence[Dict[str, Any]],
+) -> List[str]:
+    """Mark which instrument governs each clause that more than one instrument contains.
+
+    ``resolve_precedence`` decides at INSTRUMENT level from canonical legal
+    effects only (an SCC that OVERRIDES the GCC). It applies to a clause only
+    where both instruments carry that clause number in the same contract: a
+    clause found in one instrument alone has nothing to be amended by. No
+    passage is removed - the amended wording stays, marked as not governing,
+    because a reply that cannot see what was amended cannot say so. When no
+    canonical effect separates them the clause is marked unresolved and the
+    prompt asks for confirmation; relevance never picks a winner.
+    """
+    by_contract_document = {item.contract_document_id: item for item in instruments}
+    groups: Dict[Tuple[str, str], List[SourceEvidence]] = {}
+    for source in ledger:
+        meta = source.metadata or {}
+        key = _clause_key(source.clause_number)
+        if not key or not meta.get("contract_document_id") or not meta.get("contract_id"):
+            continue
+        groups.setdefault((str(meta["contract_id"]), key), []).append(source)
+    warnings: List[str] = []
+    for (contract_id, key), members in groups.items():
+        ids = sorted({str(m.metadata["contract_document_id"]) for m in members})
+        if len(ids) < 2:
+            continue
+        group_instruments = [by_contract_document[i] for i in ids if i in by_contract_document]
+        if len(group_instruments) != len(ids):
+            continue
+        try:
+            outcome = resolve_precedence(group_instruments, legal_effects=legal_effects)
+        except Exception as exc:  # an unreadable precedence is unresolved, never a pick
+            warnings.append(f"Precedence for clause {key} unavailable: {type(exc).__name__}")
+            outcome = None
+        governing = outcome.governing.contract_document_id if outcome and outcome.is_resolved else None
+        governing_label = next(
+            (m.label for m in members if governing and m.metadata.get("contract_document_id") == governing), None
+        )
+        group = f"{contract_id}:{key}"
+        for member in members:
+            mine = member.metadata.get("contract_document_id")
+            if governing is None:
+                state = "unresolved"
+            elif mine == governing:
+                state = "governs"
+            else:
+                state = "superseded"
+            member.metadata = {
+                **member.metadata,
+                "precedence": state,
+                "precedence_group": group,
+                "governed_by": governing_label if state == "superseded" else None,
+                "supersedes": state == "governs",
+            }
+    return warnings
+
+
+def _complete_precedence(chosen: List[SourceEvidence], ledger: Sequence[SourceEvidence]) -> List[SourceEvidence]:
+    """A chosen clause brings the rest of its precedence group with it.
+
+    Offering the GCC wording without the SCC that amends it is how a reply
+    relies on a superseded clause; offering the SCC alone hides what changed.
+    """
+    groups = {(c.metadata or {}).get("precedence_group") for c in chosen} - {None}
+    if not groups:
+        return chosen
+    have = {c.source_id for c in chosen}
+    extra = [
+        s for s in ledger if (s.metadata or {}).get("precedence_group") in groups and s.source_id not in have
+    ]
+    return [*chosen, *extra]
 
 
 def _date_label(value: Any) -> Optional[str]:
