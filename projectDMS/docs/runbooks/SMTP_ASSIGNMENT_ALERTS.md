@@ -20,6 +20,45 @@ Alert state is stored on the record as `{drafter,reviewer,overdue}_alert_*`
 `lease_token`, `lease_until`, `requeued_at`, `requeued_by`). A success removes
 it.
 
+## Notification emails: connection reuse and retry (F1)
+
+On 2026-12-02 the 08:15 UTC key-date scan emailed 31 notifications to four
+recipients each. Every email opened its own connection and logged in, about
+two logins a second. After 112 sends, four consecutive logins were closed by
+the provider during AUTH (`SMTPServerDisconnected`, no reply code). The shared
+circuit opened and deferred eight more, and all 12 were marked `failed` with no
+retry. The provider gave no reply code, so a login-rate limit is the most
+likely cause, but not proven; a credential rejection would have answered 535,
+and a sending quota would refuse the message, not the login.
+
+Since the fix:
+
+* One authenticated connection per server and credential is reused, so the
+  same burst needs three logins (`smtp_session_pool.py`). Tenants and replaced
+  credentials never share a connection. Limits are `SMTP_REUSE_MAX_MESSAGES`,
+  `SMTP_REUSE_MAX_LIFETIME_SECONDS`, `SMTP_REUSE_IDLE_SECONDS` and
+  `SMTP_SEND_INTERVAL_SECONDS` (see `.env.example`).
+* A notification email that fails for a reason that may clear is `deferred`
+  in `notification_delivery_logs`, not `failed`. The 30-second background loop
+  retries it (`notification_email_retry.py`) under a lease, with backoff and
+  jitter, until `NOTIFICATION_EMAIL_MAX_ATTEMPTS` charged attempts or
+  `NOTIFICATION_EMAIL_RETRY_WINDOW_HOURS`, whichever comes first. Circuit-open
+  deferrals make no attempt and are not counted.
+* Rows written before the fix are never replayed: the recovery pass only
+  takes `deferred` rows and `pending` rows inside the retry window.
+
+To see what is waiting:
+
+```
+db.notification_delivery_logs.aggregate([
+  {$match: {channel: "email", status: {$in: ["pending", "deferred"]}}},
+  {$group: {_id: {status: "$status", last: "$last_result"}, n: {$sum: 1},
+            oldest: {$min: "$created_at"}}}])
+```
+
+Each row's `attempts` array holds its last 20 outcomes with the path
+(`inline` or `recovery`).
+
 ## Checks
 
 ```bash

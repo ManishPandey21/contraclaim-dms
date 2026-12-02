@@ -220,6 +220,16 @@ async def scan_and_alert_assignments(db):
     await _scan(db)
 
 
+async def recover_notification_emails(db):
+    """Retry deferred notification emails (``services.notification_email_retry``)."""
+    from .notification_email_retry import recover_notification_emails as _recover
+
+    try:
+        await _recover(db)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("Error in notification email recovery: %s", type(exc).__name__)
+
+
 async def start_background_services():
     """Start background services."""
     try:
@@ -249,6 +259,7 @@ async def start_background_services():
                     db = await get_database()
                     if db is not None:
                         await scan_and_alert_assignments(db)
+                        await recover_notification_emails(db)
                 except asyncio.CancelledError:
                     break
                 except Exception as e:

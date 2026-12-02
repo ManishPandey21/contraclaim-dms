@@ -78,42 +78,57 @@ class EmailService:
         return bool(self.smtp_host and self.from_email and aiosmtplib)
 
     async def send_immediate_notification(self, user_id: str, notification: Notification) -> bool:
-        """Send email immediately for high-priority events."""
-        user = await self._load_user(user_id)
-        log_id = await self._create_delivery_log(notification, user_id, "email")
+        """Send email immediately for high-priority events.
 
+        A failure that may clear (circuit open, credential or connection
+        trouble) leaves the delivery log ``deferred``; the recovery pass in
+        ``notification_email_retry`` sends it later. True only when sent now.
+        """
+        log_id = await self._create_delivery_log(notification, user_id, "email")
+        prepared = await self.prepare_notification_email(user_id, notification)
+        if prepared.skip_code:
+            await self._finish_delivery_log(
+                log_id,
+                NotificationDeliveryStatus.SKIPPED,
+                error_code=prepared.skip_code,
+                error_message=prepared.skip_message,
+            )
+            return False
+
+        result = await self._deliver(prepared.message)
+        await self._record_inline_outcome(log_id, result)
+        return result is DeliveryResult.SENT
+
+    async def prepare_notification_email(self, user_id: str, notification: Any) -> SimpleNamespace:
+        """Build the email for one recipient, or say why none should be sent.
+
+        Used for the first attempt and again by every retry, so preferences,
+        the address and the template are read fresh each time and no message
+        body is stored.
+        """
+        if not isinstance(notification, Notification):
+            # A stored document: its _id is an ObjectId, the model wants a str.
+            doc = dict(notification)
+            if doc.get("_id") is not None:
+                doc["_id"] = str(doc["_id"])
+            notification = Notification(**doc)
         if not self._smtp_enabled:
             logger.debug("SMTP not configured; skipping immediate email")
-            await self._finish_delivery_log(
-                log_id,
-                NotificationDeliveryStatus.SKIPPED,
-                error_code="smtp_disabled",
-                error_message="SMTP is not configured",
-            )
-            return False
-
+            return SimpleNamespace(message=None, skip_code="smtp_disabled", skip_message="SMTP is not configured")
+        user = await self._load_user(user_id)
         if not user or not await self._email_notifications_enabled(user_id, user, notification.type.value):
-            await self._finish_delivery_log(
-                log_id,
-                NotificationDeliveryStatus.SKIPPED,
-                error_code="preference_disabled",
-                error_message="Email notifications are disabled for this user or event",
+            return SimpleNamespace(
+                message=None,
+                skip_code="preference_disabled",
+                skip_message="Email notifications are disabled for this user or event",
             )
-            return False
         if not user.get("email"):
-            await self._finish_delivery_log(
-                log_id,
-                NotificationDeliveryStatus.SKIPPED,
-                error_code="missing_email",
-                error_message="User has no email address",
-            )
-            return False
+            return SimpleNamespace(message=None, skip_code="missing_email", skip_message="User has no email address")
 
         rendered = await self._render_notification_email(
             notification,
             user.get("first_name") or user.get("username") or "there",
         )
-
         message = EmailMessage()
         message["Subject"] = rendered.subject
         message["From"] = self.from_email
@@ -121,16 +136,22 @@ class EmailService:
         message.set_content(rendered.text_body)
         if rendered.html_body:
             message.add_alternative(rendered.html_body, subtype="html")
+        return SimpleNamespace(message=message, skip_code=None, skip_message=None)
 
-        result = await self._deliver(message)
-        sent = result is DeliveryResult.SENT
-        await self._finish_delivery_log(
-            log_id,
-            NotificationDeliveryStatus.SENT if sent else NotificationDeliveryStatus.FAILED,
-            error_code=None if sent else result.value,
-            error_message=None if sent else "SMTP send failed",
-        )
-        return sent
+    async def _record_inline_outcome(self, log_id: Optional[Any], result: DeliveryResult) -> None:
+        if not log_id:
+            return
+        from .notification_email_retry import outcome_update
+
+        now = datetime.utcnow()
+        update = outcome_update(result, charged_before=0, created_at=now, now=now, path="inline")
+        try:
+            # A recovery pass that has claimed the row owns its outcome.
+            await self.db.notification_delivery_logs.update_one(
+                {"_id": log_id, "lease_token": {"$exists": False}}, update
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Unable to update notification delivery log: %s", exc)
 
     async def send_digest(
         self,
@@ -373,6 +394,7 @@ class EmailService:
             "status": NotificationDeliveryStatus.PENDING.value,
             "provider": "smtp",
             "attempt_count": 0,
+            "charged_attempts": 0,
             "created_at": now,
             "updated_at": now,
         }

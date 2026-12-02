@@ -24,6 +24,7 @@ except Exception:  # noqa: BLE001
 
 from ..core.config import settings
 from ..core.security import CurrentUser
+from .smtp_session_pool import get_session_pool
 from .smtp_circuit import CIRCUIT_COOL_DOWN, CIRCUIT_FAILURE_THRESHOLD, SmtpCircuit, circuit_key
 from ..models.smtp_settings import (
     SmtpSettingsResponse,
@@ -413,7 +414,9 @@ class SmtpSettingsService:
         """Send one message and report what happened.
 
         A circuit breaker shared by every process (``smtp_circuit``) stops
-        connections after repeated connection or authentication failures. Once
+        connections after repeated connection or authentication failures.
+        Messages for one server and credential share one authenticated
+        connection (``smtp_session_pool``). Once
         the server has accepted the message, a failure while closing the
         connection does not turn the delivery into a failure.
         """
@@ -426,68 +429,66 @@ class SmtpSettingsService:
 
         circuit = SmtpCircuit(self.db)
         key = circuit_key(config.source, config.host, config.port, config.username, config.password)
-        now = datetime.now(timezone.utc)
-        if await circuit.acquire(key, now) is not None:
-            await _observe_delivery(config.source, DeliveryResult.CIRCUIT_OPEN, None)
-            return DeliveryResult.CIRCUIT_OPEN
+
+        async def admit() -> bool:
+            # Checked while holding this credential's connection, so a send that
+            # queued behind a failing one sees a circuit that opened meanwhile.
+            return await circuit.acquire(key, datetime.now(timezone.utc)) is None
 
         started = time.monotonic()
-        smtp = None
-        stage = "connect"
-        accepted = False
-        result = DeliveryResult.TRANSIENT_FAILURE
-        try:
-            smtp = aiosmtplib.SMTP(
+
+        def connect() -> Any:
+            return aiosmtplib.SMTP(
                 hostname=config.host,
                 port=config.port,
                 use_tls=config.encryption == "ssl_tls",
                 start_tls=config.encryption == "starttls",
                 timeout=SMTP_TIMEOUT_SECONDS,
             )
-            await smtp.connect()
-            stage = "login"
-            if config.login_required:
-                await smtp.login(config.username, config.password)
-            stage = "send"
-            await smtp.send_message(message)
-            accepted = True
-            result = DeliveryResult.SENT
-        except Exception as exc:  # noqa: BLE001
-            result = classify_smtp_error(exc, stage)
+
+        credentials = (config.username, config.password) if config.login_required else None
+        settled: Dict[str, DeliveryResult] = {}
+
+        async def settle(outcome: Any) -> None:
+            if outcome.accepted:
+                settled["result"] = DeliveryResult.SENT
+                await circuit.record_success(key)
+                return
+            exc = outcome.error or RuntimeError("SMTP send failed")
+            failed = classify_smtp_error(exc, outcome.stage)
+            settled["result"] = failed
             logger.warning(
-                "SMTP send failed source=%s host=%s port=%s encryption=%s stage=%s result=%s error=%s",
+                "SMTP send failed source=%s host=%s port=%s encryption=%s stage=%s result=%s error=%s code=%s reused=%s",
                 config.source,
                 config.host,
                 config.port,
                 config.encryption,
-                stage,
-                result.value,
+                outcome.stage,
+                failed.value,
                 type(exc).__name__,
+                getattr(exc, "code", None),
+                outcome.reused or outcome.reconnected,
             )
-        finally:
-            if smtp is not None:
-                try:
-                    await smtp.quit()
-                except Exception as exc:  # noqa: BLE001
-                    if accepted:
-                        logger.info("SMTP QUIT failed after the message was accepted: %s", type(exc).__name__)
-        latency_ms = (time.monotonic() - started) * 1000.0
-
-        if result is DeliveryResult.SENT:
-            await circuit.record_success(key)
-        elif result in (DeliveryResult.TRANSIENT_FAILURE, DeliveryResult.AUTHENTICATION_FAILURE):
             # A rejected recipient (PERMANENT_FAILURE) says nothing about the
             # server or the credential, so it does not count toward the circuit.
-            if await circuit.record_failure(key, now):
-                logger.error(
-                    "SMTP circuit open for %s after %s consecutive failures: source=%s host=%s port=%s last=%s",
-                    CIRCUIT_COOL_DOWN,
-                    CIRCUIT_FAILURE_THRESHOLD,
-                    config.source,
-                    config.host,
-                    config.port,
-                    result.value,
-                )
+            if failed in (DeliveryResult.TRANSIENT_FAILURE, DeliveryResult.AUTHENTICATION_FAILURE):
+                if await circuit.record_failure(key, datetime.now(timezone.utc)):
+                    logger.error(
+                        "SMTP circuit open for %s after %s consecutive failures: source=%s host=%s port=%s last=%s",
+                        CIRCUIT_COOL_DOWN,
+                        CIRCUIT_FAILURE_THRESHOLD,
+                        config.source,
+                        config.host,
+                        config.port,
+                        failed.value,
+                    )
+
+        outcome = await get_session_pool().send(key, message, connect, credentials, admit, settle)
+        if outcome.stage == "circuit":
+            await _observe_delivery(config.source, DeliveryResult.CIRCUIT_OPEN, None)
+            return DeliveryResult.CIRCUIT_OPEN
+        result = settled.get("result", DeliveryResult.TRANSIENT_FAILURE)
+        latency_ms = (time.monotonic() - started) * 1000.0
         await _observe_delivery(config.source, result, latency_ms)
         return result
 
