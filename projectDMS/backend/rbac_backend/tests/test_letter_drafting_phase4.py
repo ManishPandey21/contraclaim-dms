@@ -59,21 +59,32 @@ class FakeRepo:
         self.locked.append(user_id)
         return 1
 
-    async def finalize_draft_approval(
-        self, letter_id, run, approvals, user_id, approved_at
+    async def commit_approval(
+        self, letter_id, expected, step, fields, statuses, *, finalize=False, board_version=None
     ):
-        self.accepted.append(user_id)
-        self.locked.append(user_id)
-        self.run = self.run.model_copy(
+        """Compare-and-set, as the Mongo repository does: a changed run loses."""
+        current = self.run
+        if (
+            current.state_version != expected.state_version
+            or len(current.approvals) != len(expected.approvals)
+            or current.status not in statuses
+            or current.plan != expected.plan
+            or current.draft_artifact != expected.draft_artifact
+        ):
+            return None
+        self.run = current.model_copy(
             update={
-                "approvals": approvals,
-                "approval_status": "approved",
-                "status": "approved",
-                "approved_by": user_id,
-                "approved_at": approved_at,
+                **fields,
+                "approvals": list(current.approvals) + [step],
+                "state_version": current.state_version + 1,
             }
         )
-        return self.run, 1
+        version = None
+        if finalize:
+            self.accepted.append(step.approved_by)
+            self.locked.append(step.approved_by)
+            version = 1
+        return self.run, version
 
 
 class FakePolicy:
@@ -219,20 +230,15 @@ async def test_reviewer_cannot_be_the_drafter():
 
 
 @pytest.mark.asyncio
-async def test_final_cannot_be_the_reviewer_but_admin_may():
+async def test_final_cannot_be_the_reviewer_even_for_drafting_admin():
+    # drafting.admin is no exemption from separation of duties.
     service = _service(_run(), admins={"reviewer-1"})
     await _approve(service, "drafter", "drafter-1")
     await _approve(service, "reviewer", "reviewer-1")
-    # reviewer-1 is admin here, so the same-actor final approval is allowed.
-    run = await _approve(service, "final", "reviewer-1")
-    assert run.status == "approved"
-
-    service2 = _service(_run())
-    await _approve(service2, "drafter", "drafter-1")
-    await _approve(service2, "reviewer", "reviewer-1")
     with pytest.raises(HTTPException) as exc:
-        await _approve(service2, "final", "reviewer-1")
+        await _approve(service, "final", "reviewer-1")
     assert exc.value.status_code == 403
+    assert service.repository.run.status != "approved"
 
 
 @pytest.mark.asyncio
