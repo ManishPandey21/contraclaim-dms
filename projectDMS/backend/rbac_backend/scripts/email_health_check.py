@@ -11,7 +11,9 @@ Production has no metrics scraper, and the /metrics counters are per process
 * notification email retry state (F1 fix, #136): a pending/deferred row whose
   lease expired long ago (the retry pass is not running), emails that
   exhausted their retries, and sends whose delivery could not be confirmed
-  (possible duplicates);
+  (possible duplicates); a marked email with no retry index (every recovery
+  scan is a collection scan); a backlog owed longer than the age limit; and
+  the emails deferred because the SMTP circuit was open;
 * an open SMTP circuit (``smtp_circuit_breakers``);
 * assignment alerts owed for longer than the age limit, or held for a decision;
 * assignment-alert leases that expired and were never reclaimed (a scanner
@@ -38,9 +40,11 @@ from rbac_backend.services.assignment_alerts import KINDS, LEASE_DURATION, TERMI
 
 MAX_PENDING_ALERTS = 50
 MAX_FAILURE_RATE = 0.2
+# The index the retry pass finds due rows through (utils/notification_service.py).
+RETRY_INDEX_KEYS = ["retry_schema", "channel", "status", "next_retry_at"]
 
 
-async def check(db, *, window_hours: float, max_pending_age_hours: float) -> dict:
+async def check(db, *, window_hours: float, max_pending_age_hours: float, max_backlog_age_hours: float = 4.0) -> dict:
     now = datetime.now(timezone.utc)
     since = (now - timedelta(hours=window_hours)).replace(tzinfo=None)
     problems, attention = [], []
@@ -106,6 +110,23 @@ async def check(db, *, window_hours: float, max_pending_age_hours: float) -> dic
     if uncertain:
         attention.append(f"{uncertain} notification email(s) with unconfirmed delivery (possible duplicate)")
 
+    # The retry index is created on first use, so it is absent until the first
+    # marked email; once one exists, a missing index means a collection scan
+    # every 30 s.
+    marked = await logs.count_documents({"channel": "email", "retry_schema": 1}, limit=1)
+    index_keys = [list((ix.get("key") or {}).keys()) async for ix in logs.list_indexes()]
+    retry_index_present = RETRY_INDEX_KEYS in index_keys
+    if marked and not retry_index_present:
+        problems.append("notification email retry index is missing")
+    backlog_filter = {"channel": "email", "retry_schema": 1, "status": {"$in": ["pending", "deferred"]}}
+    backlog = await logs.count_documents(backlog_filter)
+    oldest_owed = await logs.find_one(backlog_filter, {"created_at": 1}, sort=[("created_at", 1)])
+    owed_since = _as_aware((oldest_owed or {}).get("created_at"))
+    backlog_age_h = round((now - owed_since).total_seconds() / 3600, 1) if owed_since else 0.0
+    if backlog_age_h > max_backlog_age_hours:
+        problems.append(f"{backlog} notification email(s) still owed, the oldest owed for {backlog_age_h} h")
+    circuit_deferrals = by_result.get("circuit_open", 0)
+
     open_circuits = await db.smtp_circuit_breakers.count_documents({"open_until": {"$gt": now.replace(tzinfo=None)}})
     if open_circuits:
         problems.append(f"{open_circuits} SMTP circuit(s) open")
@@ -144,7 +165,9 @@ async def check(db, *, window_hours: float, max_pending_age_hours: float) -> dic
         "notification_emails": by_result,
         "notification_email_status": by_status,
         "notification_email_retry": {
-            "stale_leases": stale_email_leases, "exhausted": exhausted, "uncertain": uncertain},
+            "stale_leases": stale_email_leases, "exhausted": exhausted, "uncertain": uncertain,
+            "retry_index_present": retry_index_present, "backlog": backlog,
+            "oldest_backlog_hours": backlog_age_h, "circuit_open_deferrals": circuit_deferrals},
         "open_smtp_circuits": open_circuits,
         "assignment_alerts": alerts,
         "problems": problems,
@@ -156,7 +179,8 @@ async def check(db, *, window_hours: float, max_pending_age_hours: float) -> dic
 async def _main(args) -> int:
     db = await get_database()
     try:
-        report = await check(db, window_hours=args.window_hours, max_pending_age_hours=args.max_pending_age_hours)
+        report = await check(db, window_hours=args.window_hours, max_pending_age_hours=args.max_pending_age_hours,
+                             max_backlog_age_hours=args.max_backlog_age_hours)
     finally:
         await disconnect()
     print(json.dumps(report, indent=2))
@@ -167,6 +191,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--window-hours", type=float, default=24.0)
     parser.add_argument("--max-pending-age-hours", type=float, default=2.0)
+    parser.add_argument("--max-backlog-age-hours", type=float, default=4.0)
     raise SystemExit(asyncio.run(_main(parser.parse_args())))
 
 

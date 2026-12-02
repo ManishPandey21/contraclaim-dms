@@ -518,6 +518,48 @@ async def test_the_email_health_check_reports_notification_email_retry_trouble()
         assert any("2 notification email(s) exhausted their retries" in p for p in report["problems"])
 
 
+async def test_the_email_health_check_reports_retry_index_backlog_age_and_circuit_deferrals() -> None:
+    from rbac_backend.scripts.email_health_check import check
+
+    async with _Env() as env:
+        db = env.db
+        logs = db.notification_delivery_logs
+        now = datetime.utcnow()
+        # No marked email yet: the retry index is created on first use, so its
+        # absence is normal and is not reported.
+        await logs.insert_many(
+            [{"channel": "email", "status": "sent", "created_at": now, "updated_at": now} for _ in range(20)])
+        report = await check(db, window_hours=24, max_pending_age_hours=2)
+        assert report["status"] == "ok"
+        assert report["notification_email_retry"]["retry_index_present"] is False
+
+        # A marked email exists but the index does not: recovery scans the collection.
+        await logs.update_one({"status": "sent"}, {"$set": {"retry_schema": 1}})
+        report = await check(db, window_hours=24, max_pending_age_hours=2)
+        assert report["status"] == "failing"
+        assert any("retry index is missing" in p for p in report["problems"])
+        await logs.create_index(
+            [("retry_schema", 1), ("channel", 1), ("status", 1), ("next_retry_at", 1)], background=True)
+        report = await check(db, window_hours=24, max_pending_age_hours=2)
+        assert report["status"] == "ok" and report["notification_email_retry"]["retry_index_present"] is True
+
+        # Deferred because the circuit was open: counted, and waiting is attention only.
+        await logs.insert_one({
+            "channel": "email", "status": "deferred", "retry_schema": 1, "error_code": "circuit_open",
+            "created_at": now - timedelta(minutes=10), "updated_at": now, "next_retry_at": now + timedelta(minutes=5)})
+        report = await check(db, window_hours=24, max_pending_age_hours=2, max_backlog_age_hours=4)
+        retry = report["notification_email_retry"]
+        assert report["status"] == "attention"
+        assert retry["circuit_open_deferrals"] == 1 and retry["backlog"] == 1
+        assert retry["oldest_backlog_hours"] < 1
+
+        # The same backlog still owed after the age limit: retries are not draining it.
+        await logs.update_one({"status": "deferred"}, {"$set": {"created_at": now - timedelta(hours=5)}})
+        report = await check(db, window_hours=24, max_pending_age_hours=2, max_backlog_age_hours=4)
+        assert report["status"] == "failing"
+        assert any("owed for 5.0 h" in p for p in report["problems"])
+
+
 async def test_the_email_health_check_reports_a_lease_that_was_never_reclaimed() -> None:
     from rbac_backend.scripts.email_health_check import check
 
