@@ -92,7 +92,7 @@ required_tests:
       lease checked right before transmission fences stale senders; only
       rows carrying the retry marker are recovered; every retry rechecks
       recipient, scope, preference and that the reminder is still due.
-    source: "PR #136 / #137 (F1), not yet in production"
+    source: "PR #136 + #138 via #139 (5ee4b73e), prod 2026-12-02"
     tests:
       - backend/rbac_backend/tests/integration/test_notification_email_retry_mongo.py::test_the_124_message_scheduled_burst_is_sent_with_three_logins
       - backend/rbac_backend/tests/integration/test_notification_email_retry_mongo.py::test_a_throttled_burst_is_deferred_without_spending_attempts_and_recovered_once
@@ -144,5 +144,10 @@ backport_ledger:
   - release_tag: prod-smtp-hotfix-2026-12-02
     production_sha: c4ea15eaaf56952cfee731684b9c2ae649188ce7
     backport_pr: "#124 (code, merged) + #132 (production ancestry)"
+    owner: ManishPandey21
+    status: proposed
+  - release_tag: prod-smtp-batch-reliability-2026-12-02
+    production_sha: 5ee4b73e7e180a5254d128308d7db41df13f878f
+    backport_pr: "#137"
     owner: ManishPandey21
     status: proposed
