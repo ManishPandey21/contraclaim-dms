@@ -901,6 +901,8 @@ hashes. Update it in its own reviewed PR immediately after every promotion and
 every rollback. The gate follows the pointer, not the newest tag, so a rollback
 is handled. It fails closed (exit 2) when the pointer is missing, the tag is
 lightweight or absent, or the SHA or manifest hash does not match the tag.
+A candidate that points production at anything other than a real release is
+blocked; a valid move is announced in the report.
 
 **Protected controls.** Each registry control lists `protected_paths`, the
 files that implement it. When a candidate changes one, the change passes only

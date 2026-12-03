@@ -395,6 +395,28 @@ def test_an_untrustworthy_pointer_fails_closed(repo: Repo, pointer: Dict, error:
         _run(repo)
 
 
+def test_a_candidate_cannot_point_production_at_something_that_was_not_released(repo: Repo) -> None:
+    repo.baseline()
+    pointer = "projectDMS/release/production_pointer.yml"
+    for text in (yaml.safe_dump(_pointer("prod-1", "b" * 40)), "- not a pointer", None):
+        if text is None:
+            (repo.path / pointer).unlink()
+        else:
+            _write(repo.path, pointer, text)
+        _commit(repo.path, "quiet change of the production reference")
+        assert any("candidate production pointer" in b for b in _run(repo).blockers)
+
+
+def test_moving_the_production_reference_to_a_real_release_is_announced(repo: Repo) -> None:
+    repo.baseline()
+    _tag(repo.path, "prod-2", repo.prod)
+    _write(repo.path, "projectDMS/release/production_pointer.yml", yaml.safe_dump(_pointer("prod-2", repo.prod)))
+    _commit(repo.path, "promotion")
+    report = _run(repo)
+    assert any("moves the production reference: prod-1 -> prod-2" in w for w in report.warnings)
+    assert not any("pointer" in b for b in report.blockers)
+
+
 def test_a_missing_pointer_fails_closed(repo: Repo) -> None:
     repo.baseline()
     _git(repo.path, "checkout", "-q", "main")

@@ -444,6 +444,16 @@ def evaluate(
     report.production, report.production_tag = prod_sha, tag
     approvals = valid_approvals(registry, prod_sha, today, report)
 
+    # The candidate may move the production reference only to another real
+    # release, and never unannounced.
+    cand_pointer = show(repo, cand_sha, POINTER_PATH)
+    if cand_pointer != pointer_text:
+        try:
+            new_tag, new_sha = resolve_production(repo, yaml.safe_load(cand_pointer or "") or {}, pattern)
+            report.warnings.append(f"this change moves the production reference: {tag} -> {new_tag} ({new_sha[:12]})")
+        except (BaselineError, yaml.YAMLError, AttributeError) as exc:
+            report.blockers.append(f"candidate production pointer is not valid: {exc}")
+
     # history: informational, never a shortcut
     report.production_is_ancestor = git_ok(repo, "merge-base", "--is-ancestor", prod_sha, cand_sha)
     if not report.production_is_ancestor:
