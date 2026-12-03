@@ -151,3 +151,88 @@ recur daily.
 Only processes with `START_BACKGROUND_SERVICES=true` run the scanner (in
 production, `backend`). Check that container's health and logs for
 `Assignment alert scan failed`.
+
+## Scheduled monitoring (issue #129)
+
+Production has no metrics scraper, so outages are detected by
+`ops/monitoring/contraclaim-email-health.sh` on a systemd timer, every 15
+minutes. It runs `email_health_check` inside the backend container, which
+reports failing notification email, open SMTP circuits, owed or held
+assignment alerts and stale leases. It also counts `Assignment alert scan
+failed` / `record skipped` lines in the last 15 minutes of backend logs.
+
+Alerts never use email: the script posts to `ALERT_WEBHOOK_URL` (Slack, Teams
+or ntfy) when the state gets worse, repeats hourly while failing, and pings
+`HEARTBEAT_URL` (an external dead-man check) after every run in which the
+check itself ran. A dead host, a stopped timer or a backend that cannot run
+the check is noticed by the missing heartbeat.
+
+Cost: one short process every 15 minutes, capped at 20% CPU and 256 MB; a
+handful of indexed counts and one aggregate over `notification_delivery_logs`.
+
+What it reports:
+
+| Signal | Source | Level |
+|---|---|---|
+| SMTP authentication failures (any, in 24 h) | `notification_delivery_logs.error_code` | failing |
+| Delivery failures with no success in 24 h | delivery logs | failing |
+| More than 20% of notification emails failed | delivery logs | attention |
+| Open SMTP circuit | `smtp_circuit_breakers` | failing |
+| Held alerts (exhausted, permanent failure, expired) | alert state on records | attention |
+| More than 50 alerts pending, per kind | alert state on records | attention |
+| Alert owed for more than 2 h | `*_alert_first_seen_at` | failing |
+| Lease expired and not reclaimed (more than 2 lease periods) | `*_alert_lease_until` | failing |
+| Scanner errors in the last 15 min | backend log | failing |
+| The check itself failed or timed out (120 s) | wrapper exit code | alert (`check_error`) |
+| Host down, Docker down or timer stopped | missing heartbeat | alert at the heartbeat service |
+
+The wrapper alerts once, repeats at most hourly while the state lasts, and
+sends one recovery message when it returns to `ok`. Within the hour only a worse
+state alerts again, so a state that flips between runs does not alert every 15
+minutes; a second failure inside that hour is therefore reported when the hour
+ends. An alert or recovery message that could not be delivered is sent again on
+the next run. Its state is kept in `/var/lib/contraclaim-email-health`, which
+systemd creates for the service's own user (`StateDirectory=`).
+
+Measured on production (2026-12-02, read-only): one run takes 3.1 s and 46 MB
+on the client side; backend CPU stays below 1%. Every 15 minutes is ample. Once
+it has run for a week, 5 minutes is reasonable if faster detection is wanted.
+
+**Alert destinations** (`ALERT_WEBHOOK_URL`, `ALERT_FORMAT`), all independent of
+the mail system:
+
+| Option | `ALERT_FORMAT` | Notes |
+|---|---|---|
+| Slack incoming webhook | `slack` | One channel per webhook |
+| Mattermost or Rocket.Chat incoming webhook | `slack` | Self-hosted |
+| ntfy (ntfy.sh topic or self-hosted) | `text` | Phone push; use a long random topic or an access token |
+| Telegram bot | needs a small adapter | Not supported as is |
+
+Heartbeat (`HEARTBEAT_URL`): any dead-man service that alerts when a ping is
+late, for example healthchecks.io, Better Stack heartbeats, Cronitor or Uptime
+Kuma (self-hosted). Set its period to 15 minutes with a 10-minute grace.
+
+**Privileges and secrets.** The service runs as `ubuntu`, because it needs
+`docker compose exec`. Membership of the `docker` group is equivalent to root,
+so this is the same privilege the operator already uses, not a minimal one. For
+a minimal account, create a `contraclaim-monitor` user with one sudoers line
+allowing only the exact `docker compose ... exec -T backend python -m
+rbac_backend.scripts.email_health_check` command. The webhook and heartbeat
+URLs are secrets. They live only in `/etc/contraclaim/email-health.env` (root,
+0600), which systemd reads before switching user. The script never prints them,
+and the report it sends holds counts and states only.
+
+Install (an operator step, after approval; nothing in a deploy installs it):
+
+```bash
+sudo install -d -m 0750 /etc/contraclaim
+sudo install -m 0600 /dev/null /etc/contraclaim/email-health.env   # then add ALERT_WEBHOOK_URL=..., ALERT_FORMAT=slack or text, HEARTBEAT_URL=...
+sudo install -m 0644 ops/monitoring/contraclaim-email-health.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now contraclaim-email-health.timer
+systemctl list-timers contraclaim-email-health.timer
+sudo systemctl start contraclaim-email-health.service && journalctl -t contraclaim-email-health -n 5
+```
+
+Remove: `sudo systemctl disable --now contraclaim-email-health.timer` and
+delete the two unit files, `/etc/contraclaim/email-health.env` and
+`/var/lib/contraclaim-email-health`.
