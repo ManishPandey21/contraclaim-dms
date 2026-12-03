@@ -662,6 +662,10 @@ def test_a_role_held_in_one_organisation_does_not_apply_in_another(role: str, re
                 )
             path = f"/api/variations/{VAR_B1}"
             calls = {
+                "create": await env.request(
+                    "POST", "two_orgs", "/api/variations", project=PROJ_B1,
+                    json={"project_id": PROJ_B1, "variation_number": "VO-X", "description": "x"},
+                ),
                 "read": await env.request("GET", "two_orgs", path, project=PROJ_B1),
                 "write": await env.request("PUT", "two_orgs", path, project=PROJ_B1, json={"description": "changed"}),
                 "document": await env.request("GET", "two_orgs", f"/api/documents/{DOC_B_ID}", project=PROJ_B1),
@@ -705,5 +709,82 @@ def test_a_second_organisation_gives_no_project_access_and_no_notifications() ->
 
             assert await notified(DOC_IN_ID)
             assert not await notified(DOC_B_ID)
+
+    _run(scenario())
+
+
+#: name -> (account, permission, allowed in A / A1 / A2 / B / B1). Every account
+#: except the last three lists a second organisation.
+BOTH = [ORG_A, ORG_B]
+ACCESS_EXPECTED: dict[str, tuple[dict[str, Any], str, str]] = {
+    "org_admin": ({"roles": ["orgadmin"], "organization_id": ORG_A}, "dms.variation.edit", "YYY--"),
+    "org_user": ({"roles": ["orguser"], "organization_id": ORG_A}, "dms.document.view", "YYY--"),
+    "legacy_spelling": ({"roles": ["organization-admin"], "organization_id": ORG_A}, "dms.variation.edit", "YYY--"),
+    "project_admin": (
+        {"roles": ["projectadmin"], "organization_id": ORG_A, "projects": [PROJ_A1, PROJ_B1]}, "dms.variation.edit", "YY---"
+    ),
+    "project_user": (
+        {"roles": ["projectuser"], "organization_id": ORG_A, "projects": [PROJ_A1, PROJ_B1]}, "dms.document.view", "YY---"
+    ),
+    "custom_role": ({"roles": ["siteclerk"], "organization_id": ORG_A, "projects": [PROJ_A1]}, "dms.document.view", "YY---"),
+    "staff_billing": (
+        {"roles": ["contraclaim_billing_admin"], "account_type": "contraclaim_staff"}, "billing.plan.view", "Y--Y-"
+    ),
+    "staff_with_a_tenant_role": (
+        {"roles": ["contraclaim_billing_admin", "orgadmin"], "organization_id": ORG_A}, "dms.variation.edit", "YYY--"
+    ),
+    "staff_allocated_to_b1": (
+        {"roles": ["contraclaim_expert_drafter"], "account_type": "contraclaim_staff", "organizations": []},
+        "drafting.draft.edit", "---YY",
+    ),
+    "project_user_one_organisation": (
+        {"roles": ["projectuser"], "organization_id": ORG_A, "organizations": [ORG_A], "projects": [PROJ_A1]},
+        "dms.document.view", "YY---",
+    ),
+    "super_admin": ({"roles": ["superadmin"], "organizations": []}, "dms.variation.edit", "YYYYY"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(ACCESS_EXPECTED))
+def test_where_each_kind_of_account_may_act(name: str) -> None:
+    from fastapi import HTTPException
+
+    from rbac_backend.core.security import _principal_from_user_document
+    from rbac_backend.services.policy_service import PolicyService
+
+    account, permission, expected = ACCESS_EXPECTED[name]
+
+    async def scenario() -> None:
+        async with _env() as env:
+            await env.db.roles.insert_one(
+                {"_id": "siteclerk", "name": "Site Clerk", "scope": "organization", "organization_id": ORG_A,
+                 "is_active": True, "permissions": ["dms.document.view"]}
+            )
+            if permission.startswith("drafting."):
+                await env.db.subscriptions.update_many({}, {"$set": {"plan_code": "drafting_support_basic"}})
+                await env.db.expert_allocations.insert_one(
+                    {"_id": "allocation", "expert_user_id": "user-account", "status": "active",
+                     "assignment_role": "drafter", "organization_id": ORG_B, "project_id": PROJ_B1}
+                )
+            user = {
+                "_id": "user-account", "email": "account@example.com", "username": "account", "disabled": False,
+                "account_type": "client_user", "organization_id": None, "organizations": BOTH, "projects": [], **account,
+            }
+            await env.db.users.insert_one(user)
+            principal = _principal_from_user_document(user)
+
+            outcome = ""
+            for organization, project in (
+                (ORG_A, None), (ORG_A, PROJ_A1), (ORG_A, PROJ_A2), (ORG_B, None), (ORG_B, PROJ_B1)
+            ):
+                try:
+                    await PolicyService().authorize(
+                        principal, permission, organization_id=organization, project_id=project
+                    )
+                    outcome += "Y"
+                except HTTPException as exc:
+                    assert exc.status_code == 403
+                    outcome += "-"
+            assert outcome == expected
 
     _run(scenario())

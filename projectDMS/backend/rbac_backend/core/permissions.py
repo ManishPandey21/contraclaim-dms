@@ -483,18 +483,32 @@ def permission_domain(permission: str) -> str:
     return PERMISSION_DOMAINS.get(canonical, "system")
 
 
+#: ContraClaim's own roles, held by staff who serve the organisations listed on
+#: their account. ``superuser`` is the platform role defined over such a list.
+PLATFORM_ROLES = frozenset(
+    {
+        "superuser",
+        "contraclaim_drafting_manager",
+        "contraclaim_expert_drafter",
+        "contraclaim_expert_reviewer",
+        "contraclaim_billing_admin",
+    }
+)
+
+
 def tenant_organization_ids(roles: Any, organization_id: Any, organizations: Any) -> List[str]:
     """The organisations a principal's roles apply in.
 
     Roles are stored without an organisation, so a tenant account acts only in
     its own: a second organisation confers nothing until a role can be granted
     for it. An account with no organisation of its own keeps a single listed
-    one; several are ambiguous and give none. ``superuser`` is the platform role
-    defined over a list of organisations and keeps it.
+    one; several are ambiguous and give none. An account holding only platform
+    roles keeps its list; one tenant role among them is enough to lose it.
     """
     own = str(organization_id) if organization_id else None
     listed = list(dict.fromkeys(str(org) for org in (organizations or []) if org))
-    if "superuser" in {str(role).lower() for role in (roles or [])}:
+    held = {str(role).lower() for role in (roles or []) if role}
+    if held and held <= PLATFORM_ROLES:
         return listed if own is None or own in listed else [own, *listed]
     if own:
         return [own]
