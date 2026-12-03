@@ -14,6 +14,7 @@ from bson import ObjectId
 from pydantic import ConfigDict
 from ..services.permission_service import PermissionService, fetch_role_documents
 from ..services.credential_fields import credential_version, token_credential_version
+from .permissions import tenant_organization_ids
 from .role_reference import ROLE_ALIASES as _ROLE_REFERENCE_ALIASES, normalize_role_key, resolve_role_reference
 from ..utils.audit_logger import get_audit_logger
 
@@ -151,7 +152,7 @@ def _principal_from_user_document(user: Dict[str, Any], email: Optional[str] = N
             orgs = [org_id]
     roles = _normalize_roles_list(user.get("roles", []))
     org_id_sanitized = org_id
-    orgs_sanitized = orgs or []
+    orgs_sanitized = tenant_organization_ids(roles, org_id, orgs)
     projects_sanitized = (user.get("projects", []) or [])
     if "superadmin" in roles:
         org_id_sanitized = None

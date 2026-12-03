@@ -636,3 +636,158 @@ def test_selector_correspondence_filter_returns_incoming_and_outgoing_only() -> 
             assert by_date.json()["documents"] == []
 
     _run(scenario())
+
+
+# --------------------------------------------------------------------------- #
+# A tenant role applies in the holder's own organisation only
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("reach", ["listed", "membership"])
+@pytest.mark.parametrize("role", ["orgadmin", "orguser"])
+def test_a_role_held_in_one_organisation_does_not_apply_in_another(role: str, reach: str) -> None:
+    async def scenario() -> None:
+        async with _env() as env:
+            await env.db.users.insert_one(
+                {
+                    "_id": "user-two_orgs", "email": "two_orgs@example.com", "username": "two_orgs",
+                    "disabled": False, "account_type": "client_user", "roles": [role],
+                    "organization_id": ORG_A, "projects": [],
+                    "organizations": [ORG_A, ORG_B] if reach == "listed" else [ORG_A],
+                }
+            )
+            if reach == "membership":
+                await env.db.organization_memberships.insert_one(
+                    {"user_id": "user-two_orgs", "organization_id": ORG_B, "status": "active"}
+                )
+            path = f"/api/variations/{VAR_B1}"
+            calls = {
+                "create": await env.request(
+                    "POST", "two_orgs", "/api/variations", project=PROJ_B1,
+                    json={"project_id": PROJ_B1, "variation_number": "VO-X", "description": "x"},
+                ),
+                "read": await env.request("GET", "two_orgs", path, project=PROJ_B1),
+                "write": await env.request("PUT", "two_orgs", path, project=PROJ_B1, json={"description": "changed"}),
+                "document": await env.request("GET", "two_orgs", f"/api/documents/{DOC_B_ID}", project=PROJ_B1),
+                "delete": await env.request("DELETE", "two_orgs", path, project=PROJ_B1),
+            }
+            assert {name: r.status_code for name, r in calls.items()} == dict.fromkeys(calls, 403)
+            assert (await env.db.variations.find_one({"_id": VAR_B1})).get("description") != "changed"
+
+    _run(scenario())
+
+
+def test_the_holders_own_organisation_is_unaffected_by_a_second_one() -> None:
+    async def scenario() -> None:
+        async with _env() as env:
+            await env.db.users.update_one({"_id": "user-org_admin"}, {"$set": {"organizations": [ORG_A, ORG_B]}})
+            path = f"/api/variations/{VAR_A1}"
+            assert (await env.request("GET", "org_admin", path)).status_code == 200
+            changed = await env.request("PUT", "org_admin", path, json={"description": "changed"})
+            assert changed.status_code == 200, changed.text
+
+    _run(scenario())
+
+
+def test_a_second_organisation_gives_no_project_access_and_no_notifications() -> None:
+    from rbac_backend.models.notification import NotificationContext, NotificationType
+    from rbac_backend.services.permission_service import PermissionService
+    from rbac_backend.services.rbac_service import RBACService
+
+    async def scenario() -> None:
+        async with _env() as env:
+            await env.db.users.update_one({"_id": "user-org_admin"}, {"$set": {"organizations": [ORG_A, ORG_B]}})
+            access = PermissionService()
+            assert await access.check_resource_access("user-org_admin", "dms.dashboard.view", "project", PROJ_A1)
+            assert not await access.check_resource_access("user-org_admin", "dms.dashboard.view", "project", PROJ_B1)
+
+            async def notified(document_id: Any) -> bool:
+                users = await RBACService(env.db).get_notifiable_users(
+                    NotificationType.REPLY_ESCALATION, str(document_id), "document", NotificationContext.ORGANIZATION
+                )
+                return "user-org_admin" in users
+
+            assert await notified(DOC_IN_ID)
+            assert not await notified(DOC_B_ID)
+
+    _run(scenario())
+
+
+#: name -> (account, permission, allowed in A / A1 / A2 / B / B1). Every account
+#: except the last three lists a second organisation.
+BOTH = [ORG_A, ORG_B]
+ACCESS_EXPECTED: dict[str, tuple[dict[str, Any], str, str]] = {
+    "org_admin": ({"roles": ["orgadmin"], "organization_id": ORG_A}, "dms.variation.edit", "YYY--"),
+    "org_user": ({"roles": ["orguser"], "organization_id": ORG_A}, "dms.document.view", "YYY--"),
+    "legacy_spelling": ({"roles": ["organization-admin"], "organization_id": ORG_A}, "dms.variation.edit", "YYY--"),
+    "project_admin": (
+        {"roles": ["projectadmin"], "organization_id": ORG_A, "projects": [PROJ_A1, PROJ_B1]}, "dms.variation.edit", "YY---"
+    ),
+    "project_user": (
+        {"roles": ["projectuser"], "organization_id": ORG_A, "projects": [PROJ_A1, PROJ_B1]}, "dms.document.view", "YY---"
+    ),
+    "custom_role": ({"roles": ["siteclerk"], "organization_id": ORG_A, "projects": [PROJ_A1]}, "dms.document.view", "YY---"),
+    "staff_billing": (
+        {"roles": ["contraclaim_billing_admin"], "account_type": "contraclaim_staff"}, "billing.plan.view", "Y--Y-"
+    ),
+    "billing_admin_of_one_organisation": (
+        {"roles": ["contraclaim_billing_admin"], "organization_id": ORG_A}, "billing.plan.view", "Y----"
+    ),
+    "staff_with_a_tenant_role": (
+        {"roles": ["contraclaim_billing_admin", "orgadmin"]}, "dms.variation.edit", "-----"
+    ),
+    "staff_allocated_to_b1": (
+        {"roles": ["contraclaim_expert_drafter"], "account_type": "contraclaim_staff", "organizations": []},
+        "drafting.draft.edit", "---YY",
+    ),
+    "project_user_one_organisation": (
+        {"roles": ["projectuser"], "organization_id": ORG_A, "organizations": [ORG_A], "projects": [PROJ_A1]},
+        "dms.document.view", "YY---",
+    ),
+    "super_admin": ({"roles": ["superadmin"], "organizations": []}, "dms.variation.edit", "YYYYY"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(ACCESS_EXPECTED))
+def test_where_each_kind_of_account_may_act(name: str) -> None:
+    from fastapi import HTTPException
+
+    from rbac_backend.core.security import _principal_from_user_document
+    from rbac_backend.services.policy_service import PolicyService
+
+    account, permission, expected = ACCESS_EXPECTED[name]
+
+    async def scenario() -> None:
+        async with _env() as env:
+            await env.db.roles.insert_one(
+                {"_id": "siteclerk", "name": "Site Clerk", "scope": "organization", "organization_id": ORG_A,
+                 "is_active": True, "permissions": ["dms.document.view"]}
+            )
+            if permission.startswith("drafting."):
+                await env.db.subscriptions.update_many({}, {"$set": {"plan_code": "drafting_support_basic"}})
+                await env.db.expert_allocations.insert_one(
+                    {"_id": "allocation", "expert_user_id": "user-account", "status": "active",
+                     "assignment_role": "drafter", "organization_id": ORG_B, "project_id": PROJ_B1}
+                )
+            user = {
+                "_id": "user-account", "email": "account@example.com", "username": "account", "disabled": False,
+                "account_type": "client_user", "organization_id": None, "organizations": BOTH, "projects": [], **account,
+            }
+            await env.db.users.insert_one(user)
+            principal = _principal_from_user_document(user)
+
+            outcome = ""
+            for organization, project in (
+                (ORG_A, None), (ORG_A, PROJ_A1), (ORG_A, PROJ_A2), (ORG_B, None), (ORG_B, PROJ_B1)
+            ):
+                try:
+                    await PolicyService().authorize(
+                        principal, permission, organization_id=organization, project_id=project
+                    )
+                    outcome += "Y"
+                except HTTPException as exc:
+                    assert exc.status_code == 403
+                    outcome += "-"
+            assert outcome == expected
+
+    _run(scenario())

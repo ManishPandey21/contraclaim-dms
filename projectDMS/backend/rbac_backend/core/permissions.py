@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, List
+from typing import Any, Dict, List
 
 CLIENT_DMS_PERMISSIONS: List[str] = [
     "dms.document.view",
@@ -481,3 +481,34 @@ def equivalent_permissions(permission: str) -> set[str]:
 def permission_domain(permission: str) -> str:
     canonical = ALIAS_TO_CANONICAL.get(permission, permission)
     return PERMISSION_DOMAINS.get(canonical, "system")
+
+
+#: Roles held by ContraClaim's own staff. Staff accounts have no organisation of
+#: their own; the ones they serve are listed on the account.
+STAFF_ROLES = frozenset(
+    {
+        "contraclaim_drafting_manager",
+        "contraclaim_expert_drafter",
+        "contraclaim_expert_reviewer",
+        "contraclaim_billing_admin",
+    }
+)
+
+
+def tenant_organization_ids(roles: Any, organization_id: Any, organizations: Any) -> List[str]:
+    """The organisations a principal's roles apply in.
+
+    Roles are stored without an organisation, so an account acts only in its own:
+    a second organisation confers nothing until a role can be granted for it.
+    Without an organisation of its own, an account holding only staff roles keeps
+    the list; any other keeps a single listed one, as several are ambiguous.
+    ``superuser`` is the platform role defined over a list of organisations.
+    """
+    own = str(organization_id) if organization_id else None
+    listed = list(dict.fromkeys(str(org) for org in (organizations or []) if org))
+    held = {str(role).lower() for role in (roles or []) if role}
+    if "superuser" in held:
+        return listed if own is None or own in listed else [own, *listed]
+    if own:
+        return [own]
+    return listed if len(listed) == 1 or (held and held <= STAFF_ROLES) else []
