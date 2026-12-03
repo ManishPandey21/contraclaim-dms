@@ -6,9 +6,10 @@
 # external uptime service) only when the check itself ran, so a dead host or a
 # broken timer also alerts. URLs live in /etc/contraclaim/email-health.env (0600, root).
 set -uo pipefail
-cd /opt/contraclaim-dms/projectDMS
+cd "$(dirname "$0")/../.." || exit 1
 DC="docker compose --env-file .env -f docker-compose.prod.yml -f docker-compose.mongo-replicaset.yml"
-STATE=/var/lib/contraclaim-email-health; mkdir -p "$STATE"
+# systemd creates it (StateDirectory=) and names it here.
+STATE=${STATE_DIRECTORY:-/var/lib/contraclaim-email-health}
 
 report=$(timeout 120 $DC exec -T backend python -m rbac_backend.scripts.email_health_check --window-hours 24 2>/dev/null)
 rc=$?
@@ -17,11 +18,12 @@ scanner_errors=$(docker logs --since 15m contraclaim-backend-1 2>&1 | grep -cE "
 status=ok
 [ "$rc" = 1 ] && status=failing
 [ "$rc" = 2 ] && status=attention
-[ "$rc" -gt 2 ] && status=check_error
-[ "$scanner_errors" -gt 0 ] && status=failing
+# The check always prints a report; without one it did not run (backend down, timeout, crash).
+if [ "$rc" -gt 2 ] || [ -z "$report" ]; then status=check_error; fi
+[ "$scanner_errors" -gt 0 ] && [ "$status" != check_error ] && status=failing
 
 summary="contraclaim email health: $status (check exit $rc, scanner errors 15m: $scanner_errors)"
-[ "$rc" -gt 2 ] && summary="$summary - the check itself failed or timed out (exit $rc)"
+[ "$status" = check_error ] && summary="$summary - the check itself failed or timed out (exit $rc)"
 
 # ALERT_FORMAT: slack (JSON {"text": ...}; Slack, Mattermost, Rocket.Chat and
 # most chat webhooks) or text (plain body; ntfy). URLs are never printed.
@@ -33,16 +35,20 @@ send_alert() {
   esac
 }
 
-prev=$(cat "$STATE/last_status" 2>/dev/null || echo ok)
-# Deduplicate: alert on a change of state, then repeat at most hourly while it lasts.
-if [ "$status" != ok ] && { [ "$status" != "$prev" ] || [ -z "$(find "$STATE/last_alert" -mmin -60 2>/dev/null)" ]; }; then
+severity() { case "$1" in ok) echo 0 ;; attention) echo 1 ;; *) echo 2 ;; esac; }
+
+# One alert, then at most hourly while it lasts. Within the hour only something
+# worse alerts again, so a state that flips back and forth cannot alert on every run.
+last=$(cat "$STATE/last_alert" 2>/dev/null || echo ok)
+[ -z "$(find "$STATE/last_alert" -mmin -60 2>/dev/null)" ] && last=ok
+if [ "$(severity "$status")" -gt "$(severity "$last")" ]; then
+  # Recorded only once delivered: a failed alert is tried again on the next run.
   send_alert "$summary
-$(printf '%s' "$report" | head -c 1500)" && touch "$STATE/last_alert"
+$(printf '%s' "$report" | head -c 1500)" && echo "$status" > "$STATE/last_alert" && touch "$STATE/open"
 fi
-if [ "$status" = ok ] && [ "$prev" != ok ]; then
-  send_alert "contraclaim email health recovered (was: $prev)"
+if [ "$status" = ok ] && [ -e "$STATE/open" ]; then
+  send_alert "contraclaim email health recovered" && rm -f "$STATE/open"
 fi
-echo "$status" > "$STATE/last_status"
-[ -n "${HEARTBEAT_URL:-}" ] && curl -fsS -m 10 "$HEARTBEAT_URL" >/dev/null
+[ -n "${HEARTBEAT_URL:-}" ] && [ "$status" != check_error ] && curl -fsS -m 10 "$HEARTBEAT_URL" >/dev/null
 logger -t contraclaim-email-health "$summary"
 exit 0

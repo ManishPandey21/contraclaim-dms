@@ -162,9 +162,10 @@ assignment alerts and stale leases. It also counts `Assignment alert scan
 failed` / `record skipped` lines in the last 15 minutes of backend logs.
 
 Alerts never use email: the script posts to `ALERT_WEBHOOK_URL` (Slack, Teams
-or ntfy) when the state changes, repeats hourly while failing, and pings
-`HEARTBEAT_URL` (an external dead-man check) after every run. A dead host or
-a stopped timer is noticed by the missing heartbeat.
+or ntfy) when the state gets worse, repeats hourly while failing, and pings
+`HEARTBEAT_URL` (an external dead-man check) after every run in which the
+check itself ran. A dead host, a stopped timer or a backend that cannot run
+the check is noticed by the missing heartbeat.
 
 Cost: one short process every 15 minutes, capped at 20% CPU and 256 MB; a
 handful of indexed counts and one aggregate over `notification_delivery_logs`.
@@ -185,8 +186,13 @@ What it reports:
 | The check itself failed or timed out (120 s) | wrapper exit code | alert (`check_error`) |
 | Host down, Docker down or timer stopped | missing heartbeat | alert at the heartbeat service |
 
-The wrapper alerts on a change of state, repeats at most hourly while the state
-lasts, and sends a recovery message when the state returns to `ok`.
+The wrapper alerts once, repeats at most hourly while the state lasts, and
+sends one recovery message when it returns to `ok`. Within the hour only a worse
+state alerts again, so a state that flips between runs does not alert every 15
+minutes; a second failure inside that hour is therefore reported when the hour
+ends. An alert or recovery message that could not be delivered is sent again on
+the next run. Its state is kept in `/var/lib/contraclaim-email-health`, which
+systemd creates for the service's own user (`StateDirectory=`).
 
 Measured on production (2026-12-02, read-only): one run takes 3.1 s and 46 MB
 on the client side; backend CPU stays below 1%. Every 15 minutes is ample. Once
@@ -228,4 +234,5 @@ sudo systemctl start contraclaim-email-health.service && journalctl -t contracla
 ```
 
 Remove: `sudo systemctl disable --now contraclaim-email-health.timer` and
-delete the two unit files.
+delete the two unit files, `/etc/contraclaim/email-health.env` and
+`/var/lib/contraclaim-email-health`.

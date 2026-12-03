@@ -9,6 +9,7 @@ Type=oneshot
 User=ubuntu
 # /var/lib/contraclaim-email-health, owned by User: the alert state lives there.
 StateDirectory=contraclaim-email-health
+StateDirectoryMode=0750
 EnvironmentFile=/etc/contraclaim/email-health.env
 ExecStart=/opt/contraclaim-dms/projectDMS/ops/monitoring/contraclaim-email-health.sh
 Nice=10
