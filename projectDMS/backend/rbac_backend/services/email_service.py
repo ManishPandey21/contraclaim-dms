@@ -13,7 +13,7 @@ from email.message import EmailMessage
 import re
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional
 
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
@@ -78,42 +78,75 @@ class EmailService:
         return bool(self.smtp_host and self.from_email and aiosmtplib)
 
     async def send_immediate_notification(self, user_id: str, notification: Notification) -> bool:
-        """Send email immediately for high-priority events."""
-        user = await self._load_user(user_id)
-        log_id = await self._create_delivery_log(notification, user_id, "email")
+        """Send email immediately for high-priority events.
 
+        A failure that may clear (circuit open, credential or connection
+        trouble) leaves the delivery log ``deferred``; the recovery pass in
+        ``notification_email_retry`` sends it later. True only when sent now.
+
+        The row is created leased to this call and marked eligible for
+        recovery. The lease is renewed by compare-and-set immediately before
+        transmission, so if this call waited so long (queued behind a burst
+        for the credential's connection) that recovery took the row over, it
+        does not send it as well.
+        """
+        from .notification_email_retry import new_lease, renew_lease
+
+        lease = new_lease(datetime.utcnow())
+        log_id = await self._create_delivery_log(notification, user_id, "email", extra=lease)
+        prepared = await self.prepare_notification_email(user_id, notification)
+        if prepared.skip_code:
+            await self._finish_delivery_log(
+                log_id,
+                NotificationDeliveryStatus.SKIPPED,
+                error_code=prepared.skip_code,
+                error_message=prepared.skip_message,
+            )
+            return False
+
+        guard: Optional[Callable[[], Awaitable[bool]]] = None
+        if log_id:
+            logs = self.db.notification_delivery_logs
+
+            async def _guard() -> bool:
+                return await renew_lease(logs, log_id, lease["lease_token"], datetime.utcnow())
+
+            guard = _guard
+
+        result = await self._deliver(prepared.message, guard=guard)
+        await self._record_inline_outcome(log_id, lease["lease_token"], result)
+        return result is DeliveryResult.SENT
+
+    async def prepare_notification_email(self, user_id: str, notification: Any) -> SimpleNamespace:
+        """Build the email for one recipient, or say why none should be sent.
+
+        Used for the first attempt and again by every retry, so preferences,
+        the address and the template are read fresh each time and no message
+        body is stored.
+        """
+        if not isinstance(notification, Notification):
+            # A stored document: its _id is an ObjectId, the model wants a str.
+            doc = dict(notification)
+            if doc.get("_id") is not None:
+                doc["_id"] = str(doc["_id"])
+            notification = Notification(**doc)
         if not self._smtp_enabled:
             logger.debug("SMTP not configured; skipping immediate email")
-            await self._finish_delivery_log(
-                log_id,
-                NotificationDeliveryStatus.SKIPPED,
-                error_code="smtp_disabled",
-                error_message="SMTP is not configured",
-            )
-            return False
-
+            return SimpleNamespace(message=None, skip_code="smtp_disabled", skip_message="SMTP is not configured")
+        user = await self._load_user(user_id)
         if not user or not await self._email_notifications_enabled(user_id, user, notification.type.value):
-            await self._finish_delivery_log(
-                log_id,
-                NotificationDeliveryStatus.SKIPPED,
-                error_code="preference_disabled",
-                error_message="Email notifications are disabled for this user or event",
+            return SimpleNamespace(
+                message=None,
+                skip_code="preference_disabled",
+                skip_message="Email notifications are disabled for this user or event",
             )
-            return False
         if not user.get("email"):
-            await self._finish_delivery_log(
-                log_id,
-                NotificationDeliveryStatus.SKIPPED,
-                error_code="missing_email",
-                error_message="User has no email address",
-            )
-            return False
+            return SimpleNamespace(message=None, skip_code="missing_email", skip_message="User has no email address")
 
         rendered = await self._render_notification_email(
             notification,
             user.get("first_name") or user.get("username") or "there",
         )
-
         message = EmailMessage()
         message["Subject"] = rendered.subject
         message["From"] = self.from_email
@@ -121,16 +154,22 @@ class EmailService:
         message.set_content(rendered.text_body)
         if rendered.html_body:
             message.add_alternative(rendered.html_body, subtype="html")
+        return SimpleNamespace(message=message, skip_code=None, skip_message=None)
 
-        result = await self._deliver(message)
-        sent = result is DeliveryResult.SENT
-        await self._finish_delivery_log(
-            log_id,
-            NotificationDeliveryStatus.SENT if sent else NotificationDeliveryStatus.FAILED,
-            error_code=None if sent else result.value,
-            error_message=None if sent else "SMTP send failed",
-        )
-        return sent
+    async def _record_inline_outcome(self, log_id: Optional[Any], token: str, result: DeliveryResult) -> None:
+        if not log_id or result is DeliveryResult.LEASE_LOST:
+            # LEASE_LOST: recovery took the row over and records its outcome.
+            return
+        from .notification_email_retry import outcome_update
+
+        now = datetime.utcnow()
+        update = outcome_update(result, charged_before=0, created_at=now, now=now, path="inline")
+        update["$unset"].update({"lease_token": "", "lease_until": ""})
+        try:
+            # Written only while this call still holds the row's lease.
+            await self.db.notification_delivery_logs.update_one({"_id": log_id, "lease_token": token}, update)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Unable to update notification delivery log: %s", exc)
 
     async def send_digest(
         self,
@@ -364,7 +403,9 @@ class EmailService:
             "</body></html>"
         )
 
-    async def _create_delivery_log(self, notification: Notification, user_id: str, channel: str) -> Optional[Any]:
+    async def _create_delivery_log(
+        self, notification: Notification, user_id: str, channel: str, extra: Optional[Dict[str, Any]] = None
+    ) -> Optional[Any]:
         now = datetime.utcnow()
         payload = {
             "notification_id": str(notification.id) if notification.id else None,
@@ -373,8 +414,10 @@ class EmailService:
             "status": NotificationDeliveryStatus.PENDING.value,
             "provider": "smtp",
             "attempt_count": 0,
+            "charged_attempts": 0,
             "created_at": now,
             "updated_at": now,
+            **(extra or {}),
         }
         try:
             result = await self.db.notification_delivery_logs.insert_one(payload)
@@ -449,10 +492,15 @@ class EmailService:
     def _env_smtp_config(self) -> Optional[SmtpRuntimeConfig]:
         return SmtpSettingsService(self.db).env_runtime_config()
 
-    async def _deliver(self, message: EmailMessage, config: Optional[SmtpRuntimeConfig] = None) -> DeliveryResult:
+    async def _deliver(
+        self,
+        message: EmailMessage,
+        config: Optional[SmtpRuntimeConfig] = None,
+        guard: Optional[Callable[[], Awaitable[bool]]] = None,
+    ) -> DeliveryResult:
         """Send and report the DeliveryResult (see smtp_settings_service)."""
         config = config or self._env_smtp_config()
-        return await SmtpSettingsService(self.db).deliver(message, config)
+        return await SmtpSettingsService(self.db).deliver(message, config, guard=guard)
 
     async def _send(self, message: EmailMessage, config: Optional[SmtpRuntimeConfig] = None) -> bool:
         """Compatibility wrapper: True only when the server accepted the message."""

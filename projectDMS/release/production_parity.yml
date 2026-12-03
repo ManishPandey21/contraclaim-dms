@@ -100,6 +100,30 @@ required_tests:
     ci_must_run:
       - backend/rbac_backend/tests/integration/test_assignment_alerts_mongo.py
 
+  - id: smtp-burst-reuse-and-email-retry
+    control: >-
+      One SMTP session per credential for a burst; a reply lost after the
+      body is uncertain and resent at most a bounded number of times; a
+      lease checked right before transmission fences stale senders; only
+      rows carrying the retry marker are recovered; every retry rechecks
+      recipient, scope, preference and that the reminder is still due.
+    source: "PR #136 + #138 via #139 (5ee4b73e), prod 2026-12-02"
+    tests:
+      - backend/rbac_backend/tests/integration/test_notification_email_retry_mongo.py::test_the_124_message_scheduled_burst_is_sent_with_three_logins
+      - backend/rbac_backend/tests/integration/test_notification_email_retry_mongo.py::test_a_throttled_burst_is_deferred_without_spending_attempts_and_recovered_once
+      - backend/rbac_backend/tests/integration/test_notification_email_retry_mongo.py::test_an_unacknowledged_message_is_resent_at_most_once_and_audited
+      - backend/rbac_backend/tests/integration/test_notification_email_retry_mongo.py::test_with_no_uncertain_resends_an_unacknowledged_message_is_not_resent
+      - backend/rbac_backend/tests/integration/test_notification_email_retry_mongo.py::test_a_worker_that_died_mid_transmission_is_resent_once_then_never_again
+      - backend/rbac_backend/tests/integration/test_notification_email_retry_mongo.py::test_a_sender_whose_lease_expired_while_queued_does_not_send_after_takeover
+      - backend/rbac_backend/tests/integration/test_notification_email_retry_mongo.py::test_concurrent_recovery_workers_deliver_each_row_once
+      - backend/rbac_backend/tests/integration/test_notification_email_retry_mongo.py::test_workers_in_separate_event_loops_deliver_each_row_once
+      - backend/rbac_backend/tests/integration/test_notification_email_retry_mongo.py::test_a_stale_worker_cannot_overwrite_a_newer_outcome
+      - backend/rbac_backend/tests/integration/test_notification_email_retry_mongo.py::test_rows_without_the_retry_marker_are_never_recovered
+      - backend/rbac_backend/tests/integration/test_notification_email_retry_mongo.py::test_a_retry_is_skipped_when_it_is_no_longer_appropriate
+      - backend/rbac_backend/tests/integration/test_notification_email_retry_mongo.py::test_rows_past_the_retry_window_expire_instead_of_being_sent
+    ci_must_run:
+      - backend/rbac_backend/tests/integration/test_notification_email_retry_mongo.py
+
   - id: release-image-integrity
     control: Certified images never carry host bytecode; release scripts do not write it.
     source: "PR #118 (c01a9d4d), prod 2026-11-29"
@@ -158,3 +182,10 @@ backport_ledger:
     status: complete
     completed_by: cfdefdb350a0ecf74a7c2d54e4d304fb37e7de31
     evidence: "PR #132 merged; CI run 46806312437"
+  - release_tag: prod-smtp-batch-reliability-2026-12-02
+    production_sha: 5ee4b73e7e180a5254d128308d7db41df13f878f
+    backport_pr: "#137"
+    owner: ManishPandey21
+    status: complete
+    completed_by: 4148887eb6bbd9661a73125a203d36e73841f490
+    evidence: "#137 merged 2026-12-03 (pre-merge CI run 46941058116 green; post-merge main CI run 47008545386); 5ee4b73e is an ancestor of 4148887e"

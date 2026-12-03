@@ -192,6 +192,8 @@ jobs:
           # JWT, PolicyService and Mongo (no dependency overrides).
           LETTER_BENCH_PILOT_MONGODB_URI: mongodb://localhost:27018/?replicaSet=rs0&directConnection=true
           ASSIGNMENT_ALERTS_MONGODB_URI: mongodb://localhost:27018/?replicaSet=rs0&directConnection=true
+          # F1: notification email retry and SMTP connection reuse (real Mongo + in-process SMTP).
+          NOTIFICATION_EMAIL_MONGODB_URI: mongodb://localhost:27018/?replicaSet=rs0&directConnection=true
         # Every real-Mongo module is in this list or excused by name, with a
         # reason, in test_ci_real_mongo_coverage.py: a module in neither is red.
         # That is how the reprojection review, source-mutation and
@@ -200,6 +202,7 @@ jobs:
           suites=(
             backend/rbac_backend/tests/integration/test_document_relationships_cl1_mongo.py
             backend/rbac_backend/tests/integration/test_assignment_alerts_mongo.py
+            backend/rbac_backend/tests/integration/test_notification_email_retry_mongo.py
             backend/rbac_backend/tests/integration/test_variation_relationships_cl2_mongo.py
             backend/rbac_backend/tests/integration/test_cl3a_variation_hindrance_mongo.py
             backend/rbac_backend/tests/integration/test_cl3b_programme_chronology_mongo.py

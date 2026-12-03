@@ -93,7 +93,9 @@ def _fresh_circuits(monkeypatch):
 # --------------------------------------------------------------------------- #
 def test_results_that_consume_a_retry_attempt() -> None:
     consuming = {r for r in DeliveryResult if r.consumes_attempt}
-    assert consuming == {DeliveryResult.TRANSIENT_FAILURE, DeliveryResult.PERMANENT_FAILURE}
+    # UNCERTAIN (review A1): the connection dropped after the body may have
+    # been accepted; a resend risks a duplicate, so it is charged.
+    assert consuming == {DeliveryResult.TRANSIENT_FAILURE, DeliveryResult.PERMANENT_FAILURE, DeliveryResult.UNCERTAIN}
     assert not DeliveryResult.CIRCUIT_OPEN.attempted and not DeliveryResult.CONFIGURATION_UNAVAILABLE.attempted
 
 
