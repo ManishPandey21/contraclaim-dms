@@ -177,6 +177,8 @@ class PositionBoard(BaseModel):
     created_by: Optional[str] = None
     created_at: datetime = Field(default_factory=now_utc)
     updated_by: Optional[str] = None
+    # Everyone who has changed this board, in order of first change.
+    contributors: List[str] = Field(default_factory=list)
     updated_at: datetime = Field(default_factory=now_utc)
 
     @field_validator("id", mode="before")

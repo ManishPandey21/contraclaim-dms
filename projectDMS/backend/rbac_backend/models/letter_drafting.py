@@ -238,11 +238,23 @@ class ApprovalStep(BaseModel):
     approved_by: Optional[str] = None
     approved_at: datetime = Field(default_factory=now_utc)
     comment: Optional[str] = Field(default=None, max_length=2000)
+    # The exact revision this step approved. A step without a fingerprint was
+    # recorded before approvals were bound to a revision and approves nothing.
+    run_id: Optional[str] = None
+    board_version: Optional[int] = None
+    draft_hash: Optional[str] = None
+    revision_fingerprint: Optional[str] = None
+    # The live Letter Bench board version the approval checks read. Every Bench
+    # save bumps it, so a later version means the board changed after approval.
+    approved_board_version: Optional[int] = None
 
 
 class ApproveStageRequest(BaseModel):
     stage: ApprovalStage
     comment: Optional[str] = Field(default=None, max_length=2000)
+    # Optional: the revision the approver was looking at. A mismatch is a 409.
+    expected_draft_hash: Optional[str] = Field(default=None, min_length=64, max_length=64)
+    expected_board_version: Optional[int] = Field(default=None, ge=0)
 
 
 class ProbingQuestion(BaseModel):
@@ -885,6 +897,10 @@ class DraftRun(BaseModel):
     iteration_count: int = 0
     revision_of_run_id: Optional[str] = None
     revision_action: Optional[RevisionAction] = None
+    # Everyone else whose work this draft carries: creators of the runs it
+    # revises and editors of its Bench board. None of them may review or
+    # finally approve it.
+    contributors: List[str] = Field(default_factory=list)
     approval_status: Optional[str] = None
     approvals: List[ApprovalStep] = Field(default_factory=list)
     assigned_reviewer_id: Optional[str] = None

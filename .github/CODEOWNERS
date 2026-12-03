@@ -1,0 +1,9 @@
+# Release governance: a change to any of these needs a code owner's review.
+# This is enforced only when branch protection or a ruleset on `main` and
+# `release/*` requires code-owner review (see
+# projectDMS/docs/PRODUCTION_READINESS_RELEASE_GATE.md, "Production parity").
+/.github/                                                          @ManishPandey21
+/projectDMS/scripts/production_parity_gate.py                      @ManishPandey21
+/projectDMS/release/                                               @ManishPandey21
+/projectDMS/backend/rbac_backend/tests/test_production_parity_gate.py @ManishPandey21
+/projectDMS/docs/PRODUCTION_READINESS_RELEASE_GATE.md              @ManishPandey21
