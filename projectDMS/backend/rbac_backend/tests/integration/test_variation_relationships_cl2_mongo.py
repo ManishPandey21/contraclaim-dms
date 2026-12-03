@@ -636,3 +636,74 @@ def test_selector_correspondence_filter_returns_incoming_and_outgoing_only() -> 
             assert by_date.json()["documents"] == []
 
     _run(scenario())
+
+
+# --------------------------------------------------------------------------- #
+# A tenant role applies in the holder's own organisation only
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("reach", ["listed", "membership"])
+@pytest.mark.parametrize("role", ["orgadmin", "orguser"])
+def test_a_role_held_in_one_organisation_does_not_apply_in_another(role: str, reach: str) -> None:
+    async def scenario() -> None:
+        async with _env() as env:
+            await env.db.users.insert_one(
+                {
+                    "_id": "user-two_orgs", "email": "two_orgs@example.com", "username": "two_orgs",
+                    "disabled": False, "account_type": "client_user", "roles": [role],
+                    "organization_id": ORG_A, "projects": [],
+                    "organizations": [ORG_A, ORG_B] if reach == "listed" else [ORG_A],
+                }
+            )
+            if reach == "membership":
+                await env.db.organization_memberships.insert_one(
+                    {"user_id": "user-two_orgs", "organization_id": ORG_B, "status": "active"}
+                )
+            path = f"/api/variations/{VAR_B1}"
+            calls = {
+                "read": await env.request("GET", "two_orgs", path, project=PROJ_B1),
+                "write": await env.request("PUT", "two_orgs", path, project=PROJ_B1, json={"description": "changed"}),
+                "document": await env.request("GET", "two_orgs", f"/api/documents/{DOC_B_ID}", project=PROJ_B1),
+                "delete": await env.request("DELETE", "two_orgs", path, project=PROJ_B1),
+            }
+            assert {name: r.status_code for name, r in calls.items()} == dict.fromkeys(calls, 403)
+            assert (await env.db.variations.find_one({"_id": VAR_B1})).get("description") != "changed"
+
+    _run(scenario())
+
+
+def test_the_holders_own_organisation_is_unaffected_by_a_second_one() -> None:
+    async def scenario() -> None:
+        async with _env() as env:
+            await env.db.users.update_one({"_id": "user-org_admin"}, {"$set": {"organizations": [ORG_A, ORG_B]}})
+            path = f"/api/variations/{VAR_A1}"
+            assert (await env.request("GET", "org_admin", path)).status_code == 200
+            changed = await env.request("PUT", "org_admin", path, json={"description": "changed"})
+            assert changed.status_code == 200, changed.text
+
+    _run(scenario())
+
+
+def test_a_second_organisation_gives_no_project_access_and_no_notifications() -> None:
+    from rbac_backend.models.notification import NotificationContext, NotificationType
+    from rbac_backend.services.permission_service import PermissionService
+    from rbac_backend.services.rbac_service import RBACService
+
+    async def scenario() -> None:
+        async with _env() as env:
+            await env.db.users.update_one({"_id": "user-org_admin"}, {"$set": {"organizations": [ORG_A, ORG_B]}})
+            access = PermissionService()
+            assert await access.check_resource_access("user-org_admin", "dms.dashboard.view", "project", PROJ_A1)
+            assert not await access.check_resource_access("user-org_admin", "dms.dashboard.view", "project", PROJ_B1)
+
+            async def notified(document_id: Any) -> bool:
+                users = await RBACService(env.db).get_notifiable_users(
+                    NotificationType.REPLY_ESCALATION, str(document_id), "document", NotificationContext.ORGANIZATION
+                )
+                return "user-org_admin" in users
+
+            assert await notified(DOC_IN_ID)
+            assert not await notified(DOC_B_ID)
+
+    _run(scenario())

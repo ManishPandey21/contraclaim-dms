@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, List
+from typing import Any, Dict, List
 
 CLIENT_DMS_PERMISSIONS: List[str] = [
     "dms.document.view",
@@ -481,3 +481,21 @@ def equivalent_permissions(permission: str) -> set[str]:
 def permission_domain(permission: str) -> str:
     canonical = ALIAS_TO_CANONICAL.get(permission, permission)
     return PERMISSION_DOMAINS.get(canonical, "system")
+
+
+def tenant_organization_ids(roles: Any, organization_id: Any, organizations: Any) -> List[str]:
+    """The organisations a principal's roles apply in.
+
+    Roles are stored without an organisation, so a tenant account acts only in
+    its own: a second organisation confers nothing until a role can be granted
+    for it. An account with no organisation of its own keeps a single listed
+    one; several are ambiguous and give none. ``superuser`` is the platform role
+    defined over a list of organisations and keeps it.
+    """
+    own = str(organization_id) if organization_id else None
+    listed = list(dict.fromkeys(str(org) for org in (organizations or []) if org))
+    if "superuser" in {str(role).lower() for role in (roles or [])}:
+        return listed if own is None or own in listed else [own, *listed]
+    if own:
+        return [own]
+    return listed if len(listed) == 1 else []

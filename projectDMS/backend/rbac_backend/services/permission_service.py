@@ -11,7 +11,7 @@ from pymongo.errors import DuplicateKeyError
 
 from ..core.config import settings
 from ..core.database import get_database
-from ..core.permissions import equivalent_permissions
+from ..core.permissions import equivalent_permissions, tenant_organization_ids
 from ..core.role_reference import (
     RoleResolution,
     normalize_role_key,
@@ -1152,8 +1152,9 @@ class PermissionService:
                 )
                 return True
 
-            user_orgs = {str(user_doc.get("organization_id"))} if user_doc.get("organization_id") else set()
-            user_orgs.update({str(o) for o in user_doc.get("organizations", []) if o})
+            user_orgs = set(
+                tenant_organization_ids(role_ids, user_doc.get("organization_id"), user_doc.get("organizations"))
+            )
             user_projects = {str(p) for p in user_doc.get("projects", []) if p}
 
             def _convert_identifier(value: Any):
