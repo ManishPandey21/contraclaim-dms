@@ -494,35 +494,59 @@ def test_super_admin_is_no_exemption_from_separation_of_duties(monkeypatch) -> N
     _run(scenario)
 
 
-def test_an_author_of_an_earlier_revision_cannot_approve_the_revised_draft(monkeypatch) -> None:
-    """B revises A's draft: the text is still A's, so A may not review or finally approve it."""
+# --------------------------------------------------------------------------- #
+# Authorship follows the letter, not the run
+# --------------------------------------------------------------------------- #
+async def _write_run(env: Env, run_id: str, author: str, **kwargs: Any) -> Dict[str, Any]:
+    """Store a new draft of the letter the way every drafting route does."""
+    from rbac_backend.models.letter_drafting import DraftRun
+    from rbac_backend.services.letter_drafting.repository import DraftRunRepository
 
-    async def scenario() -> None:
-        async with _env(monkeypatch) as env:
-            await env.db.letter_draft_runs.update_one(
-                {"run_id": "bench-1"},
-                {"$set": {"created_by": "user-drafter", "contributors": ["user-reviewer_a"]}},
-            )
-            assert (await env.approve("drafter", "drafter")).status_code == 200
-            review = await env.approve("reviewer_a", "reviewer")
-            assert review.status_code == 403, review.text
-            assert await env.stages() == ["drafter"]
-
-    _run(scenario)
+    kwargs.setdefault("board_version", None)
+    await DraftRunRepository(env.db).create(DraftRun(**_run_doc(run_id, created_by=f"user-{author}", **kwargs)))
+    return await env.run(run_id)
 
 
-def test_the_author_of_a_revised_draft_cannot_review_the_revision(monkeypatch) -> None:
-    """The real revise path, then a real approval. Only the language-model call is stubbed."""
+async def _outside_the_bench(env: Env) -> None:
+    await env.db.letter_position_boards.delete_many({})
+    await env.db.letter_draft_runs.delete_many({})
+
+
+async def _board_with_content(env: Env) -> None:
+    from rbac_backend.models.letter_bench import Assertion, ReplyParagraph
+
+    await env.db.letter_position_boards.update_one({"letter_id": LETTER}, {"$set": {
+        "assertions": [Assertion(assertion_id="a1", quoted_text="The Employer caused the delay.", verdict="none",
+                                 state="decided").model_dump()],
+        "reply_paragraphs": [ReplyParagraph(paragraph_id="p1", assertion_id="a1", text="We disagree.").model_dump()],
+    }})
+
+
+async def _recompose(env: Env, run_id: str, author: str) -> None:
+    """The drafter locks the positions and composes the board, as it stands now, into a new run."""
+    board = await env.db.letter_position_boards.find_one({"letter_id": LETTER})
+    await env.db.letter_position_boards.update_one({"letter_id": LETTER}, {"$set": {
+        "stage": "composed", "draft_run_id": run_id, "assertions.$[].state": "locked",
+        "reply_paragraphs.$[].stale": False}})
+    await _write_run(env, run_id, author, board_version=board["board_version"])
+
+
+@pytest.mark.parametrize("action", ["make_firmer", "regenerate"])
+def test_the_author_of_a_revised_draft_cannot_review_or_approve_the_revision(monkeypatch, action) -> None:
+    """The real revise path, then real approvals. Only the language-model call is stubbed."""
     from types import SimpleNamespace
 
     from rbac_backend.models.letter_drafting import DraftRun, ReviseDraftRequest
+    from rbac_backend.services.letter_drafting.repository import DraftRunRepository
     from rbac_backend.services.letter_drafting.service import DraftRunService
 
     async def scenario() -> None:
         async with _env(monkeypatch) as env:
+            await _outside_the_bench(env)
+            await env.db.letter_draft_runs.insert_one(
+                _run_doc("wizard-1", created_by="user-reviewer_a", board_version=None))
+            source = DraftRun(**await env.run("wizard-1"))
             service = DraftRunService(env.db)
-            source = DraftRun(**_run_doc("wizard-1", created_by="user-reviewer_a", board_version=None))
-            await env.db.letter_position_boards.delete_many({})  # a letter drafted outside the Bench
 
             async def get_run(*_a: Any) -> DraftRun:
                 return source
@@ -530,33 +554,202 @@ def test_the_author_of_a_revised_draft_cannot_review_the_revision(monkeypatch) -
             async def create_run(_letter: str, _request: Any, user: Any, **kwargs: Any) -> DraftRun:
                 doc = _run_doc("wizard-2", created_by=user.id, board_version=None)
                 doc.update(kwargs.get("engine_metadata") or {})
-                await env.db.letter_draft_runs.insert_one(dict(doc))
-                return DraftRun(**doc)
+                return await DraftRunRepository(env.db).create(DraftRun(**doc))
 
             monkeypatch.setattr(service, "get_run", get_run)
             monkeypatch.setattr(service, "create_run", create_run)
-            user = SimpleNamespace(id="user-drafter")
-            await service.revise_run(LETTER, "wizard-1", ReviseDraftRequest(revision_action="make_firmer"), user)
+            await service.revise_run(
+                LETTER, "wizard-1", ReviseDraftRequest(revision_action=action), SimpleNamespace(id="user-drafter"))
             assert (await env.approve("drafter", "drafter", "wizard-2")).status_code == 200
             review = await env.approve("reviewer_a", "reviewer", "wizard-2")
             assert review.status_code == 403, review.text
-            assert await env.stages("wizard-2") == ["drafter"]
+            assert (await env.approve("reviewer_b", "reviewer", "wizard-2")).status_code == 200
+            final = await env.approve("reviewer_a", "final", "wizard-2")
+            assert final.status_code == 403, final.text
+            assert (await env.approve("approver", "final", "wizard-2")).status_code == 200
 
     _run(scenario)
 
 
-def test_everyone_who_edited_the_bench_board_is_recorded(monkeypatch) -> None:
-    from rbac_backend.models.letter_bench import PositionBoard
-    from rbac_backend.services.letter_drafting.bench import LetterBenchService
+def test_authorship_survives_several_revisions_by_several_people(monkeypatch) -> None:
+    """Including a plain new draft, which names no run it revises."""
 
     async def scenario() -> None:
         async with _env(monkeypatch) as env:
-            service = LetterBenchService(env.db)
-            for editor in ("user-reviewer_a", "user-drafter"):
-                board = PositionBoard(**await env.db.letter_position_boards.find_one({"letter_id": LETTER}))
-                await service._save(board, board.board_version, editor)
-            stored = await env.db.letter_position_boards.find_one({"letter_id": LETTER})
-            assert {"user-reviewer_a", "user-drafter"} <= set(stored.get("contributors") or [])
+            await _outside_the_bench(env)
+            for number, author in enumerate(("reviewer_a", "reviewer_b", "drafter"), 1):
+                await _write_run(env, f"rev-{number}", author)
+            assert (await env.approve("drafter", "drafter", "rev-3")).status_code == 200
+            for earlier in ("reviewer_a", "reviewer_b"):
+                refused = await env.approve(earlier, "reviewer", "rev-3")
+                assert refused.status_code == 403, refused.text
+            assert (await env.approve("approver", "reviewer", "rev-3")).status_code == 200
+
+    _run(scenario)
+
+
+def test_drafts_made_before_authorship_was_recorded_still_name_their_authors(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await _outside_the_bench(env)
+            for run_id, author in (("old-1", "user-reviewer_a"), ("old-2", "user-drafter")):
+                doc = _run_doc(run_id, created_by=author, board_version=None)
+                doc.pop("contributors", None)
+                await env.db.letter_draft_runs.insert_one(doc)
+            assert (await env.approve("drafter", "drafter", "old-2")).status_code == 200
+            assert (await env.approve("reviewer_a", "reviewer", "old-2")).status_code == 403
+            # A later draft by someone else is not a reason to refuse them this one.
+            await _write_run(env, "new-3", "reviewer_b")
+            assert (await env.approve("reviewer_b", "reviewer", "old-2")).status_code == 200
+
+    _run(scenario)
+
+
+@pytest.mark.parametrize(("path", "body"), [
+    ("paragraphs/p1", {"text": "The site was handed over on 4 March 2025."}),
+    ("paragraphs/p1", {"text": "Handed over on 4 March 2025.", "confirmation_basis": "Site diary"}),
+    ("assertions/a1", {"verdict": "partial", "user_direction": "Argue concurrent delay under Clause 8.4."}),
+])
+def test_a_reviewer_who_changes_facts_or_argument_becomes_an_author(monkeypatch, path, body) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await _board_with_content(env)
+            edit = await env.call("reviewer_a", "PATCH", f"/api/letters/{LETTER}/bench/{path}",
+                                  json={"board_version": 1, **body})
+            assert edit.status_code == 200, edit.text
+            await _recompose(env, "bench-2", "drafter")
+            drafter = await env.approve("drafter", "drafter", "bench-2")
+            assert drafter.status_code == 200, drafter.text
+            review = await env.approve("reviewer_a", "reviewer", "bench-2")
+            assert review.status_code == 403, review.text
+
+    _run(scenario)
+
+
+def test_confirming_evidence_for_unchanged_text_is_review(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await _board_with_content(env)
+            confirm = await env.call("reviewer_a", "PATCH", f"/api/letters/{LETTER}/bench/paragraphs/p1", json={
+                "board_version": 1, "text": "We disagree.", "confirmation_basis": "Site diary, 4 March"})
+            assert confirm.status_code == 200, confirm.text
+            await _recompose(env, "bench-2", "drafter")
+            assert (await env.approve("drafter", "drafter", "bench-2")).status_code == 200
+            review = await env.approve("reviewer_a", "reviewer", "bench-2")
+            assert review.status_code == 200, review.text
+
+    _run(scenario)
+
+
+def test_a_review_comment_is_not_authorship(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            comment = await env.call("reviewer_a", "POST", f"/api/letters/{LETTER}/drafting/runs/bench-1/comments",
+                                     json={"body": "Please check the date in the second paragraph."})
+            assert comment.status_code == 200, comment.text
+            assert (await env.approve("drafter", "drafter")).status_code == 200
+            review = await env.approve("reviewer_a", "reviewer")
+            assert review.status_code == 200, review.text
+
+    _run(scenario)
+
+
+def test_changing_the_strategy_text_of_a_letter_is_authorship(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await _outside_the_bench(env)
+            saved = await env.call("reviewer_a", "PUT", f"/api/letters/{LETTER}",
+                                   json={"strategy_plan": "Deny liability under Clause 20.1."})
+            assert saved.status_code == 200, saved.text
+            # An edit that leaves the text alone is not authorship.
+            other = await env.call("reviewer_b", "PUT", f"/api/letters/{LETTER}", json={"recipient": "The Engineer"})
+            assert other.status_code == 200, other.text
+            await _write_run(env, "wizard-1", "drafter")
+            assert (await env.approve("drafter", "drafter", "wizard-1")).status_code == 200
+            assert (await env.approve("reviewer_a", "reviewer", "wizard-1")).status_code == 403
+            assert (await env.approve("reviewer_b", "reviewer", "wizard-1")).status_code == 200
+
+    _run(scenario)
+
+
+def test_changing_the_plan_or_locking_new_wording_is_authorship_but_confirming_is_not(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await _outside_the_bench(env)
+            await _write_run(env, "wizard-1", "drafter", text="We do not accept the claim.")
+            runs = f"/api/letters/{LETTER}/drafting/runs/wizard-1"
+            for persona, path, body in (
+                ("reviewer_b", "confirm-plan", {}),
+                ("reviewer_b", "lock-paragraphs", {"locked_paragraphs": ["We do not accept the claim."]}),
+                ("reviewer_a", "lock-paragraphs", {"locked_paragraphs": ["The Employer admits the delay in full."]}),
+                ("approver", "confirm-plan", {"planning_sheet": {"factual_basis": ["The Employer caused the delay."]}}),
+            ):
+                response = await env.call(persona, "POST", f"{runs}/{path}", json=body)
+                assert response.status_code == 200, (path, response.text)
+            assert (await env.approve("drafter", "drafter", "wizard-1")).status_code == 200
+            for author in ("reviewer_a", "approver"):
+                assert (await env.approve(author, "reviewer", "wizard-1")).status_code == 403
+            assert (await env.approve("reviewer_b", "reviewer", "wizard-1")).status_code == 200
+
+    _run(scenario)
+
+
+@pytest.mark.parametrize("persona", ["superadmin", "wildcard", "admin_drafter"])
+def test_no_privilege_lets_an_earlier_author_approve(monkeypatch, persona) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await _outside_the_bench(env)
+            await _write_run(env, "rev-1", persona)
+            await _write_run(env, "rev-2", "drafter")
+            assert (await env.approve("drafter", "drafter", "rev-2")).status_code == 200
+            assert (await env.approve(persona, "reviewer", "rev-2")).status_code == 403
+            assert (await env.approve("reviewer_a", "reviewer", "rev-2")).status_code == 200
+            assert (await env.approve(persona, "final", "rev-2")).status_code == 403
+            # The legacy routes walk the same gate.
+            legacy = f"/api/letters/{LETTER}/drafting/runs/rev-2/approve"
+            assert (await env.call(persona, "POST", legacy)).status_code == 403
+            assert await env.stages("rev-2") == ["drafter", "reviewer"]
+            await env.db.letters.update_one({"_id": ObjectId(LETTER)}, {"$set": {
+                "graph_run_id": "rev-2", "content": "We do not accept the claim.", "status": "Approval"}})
+            complete = await env.call(persona, "POST", f"/api/letters/{LETTER}/complete")
+            assert complete.status_code >= 400, complete.text
+            assert await _letter_status(env) == "Approval"
+
+    _run(scenario)
+
+
+def test_revisions_landing_together_with_an_approval_keep_every_author(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await _outside_the_bench(env)
+            await _write_run(env, "rev-1", "reviewer_a")
+            assert (await env.approve("reviewer_a", "drafter", "rev-1")).status_code == 200
+            *_, approval = await asyncio.gather(
+                _write_run(env, "rev-2", "drafter"), _write_run(env, "rev-3", "reviewer_b"),
+                env.approve("approver", "reviewer", "rev-1"),
+            )
+            assert approval.status_code == 200, approval.text
+            for persona, run_id in (("drafter", "rev-2"), ("reviewer_b", "rev-3")):
+                assert (await env.approve(persona, "drafter", run_id)).status_code == 200
+                assert (await env.approve("reviewer_a", "reviewer", run_id)).status_code == 403
+
+    _run(scenario)
+
+
+def test_the_authorship_history_cannot_be_reset_through_the_api(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await _outside_the_bench(env)
+            await _write_run(env, "rev-1", "reviewer_a")
+            await env.call("reviewer_a", "PUT", f"/api/letters/{LETTER}", json={"strategy_plan": "Deny liability."})
+            reset = {"contributors": [], "draft_authors": [], "created_by": "user-drafter"}
+            await env.call("reviewer_a", "PUT", f"/api/letters/{LETTER}", json={**reset, "recipient": "The Engineer"})
+            await env.call("reviewer_a", "POST", f"/api/letters/{LETTER}/drafting/runs/rev-1/lock-paragraphs",
+                           json={**reset, "locked_paragraphs": []})
+            await env.db.letter_draft_runs.delete_one({"run_id": "rev-1"})  # leaves only the letter's own record
+            await _write_run(env, "rev-2", "drafter")
+            assert (await env.approve("drafter", "drafter", "rev-2")).status_code == 200
+            assert (await env.approve("reviewer_a", "reviewer", "rev-2")).status_code == 403
 
     _run(scenario)
 

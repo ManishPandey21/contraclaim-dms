@@ -44,7 +44,10 @@ class FakeRepo:
     async def latest(self, letter_id, mode=None):
         return self.run
 
-    async def update_fields(self, letter_id, run_id, fields):
+    async def lineage_authors(self, letter_id, up_to=None):
+        return []
+
+    async def update_fields(self, letter_id, run_id, fields, *, author=None):
         self.run = self.run.model_copy(update=fields)
         return self.run
 

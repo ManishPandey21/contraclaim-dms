@@ -32,6 +32,22 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+#: Letter fields that carry the substance a draft is written from.
+_DRAFT_TEXT_FIELDS = (
+    "subject",
+    "content",
+    "strategy_plan",
+    "strategic_outline",
+    "summary_points",
+    "draft_plan",
+    "draft_output",
+    "contractor_context",
+    "engineer_context",
+    "employer_context",
+    "background_annotations",
+    "background_summary",
+)
+
 class LetterServiceError(Exception):
     """Custom exception for letter service errors"""
     pass
@@ -527,6 +543,14 @@ class LetterService:
                 update_dict['statusStartDate'] = now
 
             operations: Dict[str, Any] = {"$set": update_dict}
+            # Text a draft is written from: whoever changes it is an author, and
+            # may not review or approve a later draft (read by DraftRunRepository).
+            author = self._resolve_user_id(current_user)
+            before = existing.model_dump(by_alias=True)
+            if author and any(
+                key in update_dict and update_dict[key] != before.get(key) for key in _DRAFT_TEXT_FIELDS
+            ):
+                operations["$addToSet"] = {"draft_authors": str(author)}
             if status_changed:
                 operations.setdefault("$push", {})
                 operations["$push"]["status_history"] = {
@@ -1382,6 +1406,8 @@ class LetterService:
         if version_entry:
             operations.setdefault("$push", {})
             operations["$push"]["draft_versions"] = version_entry
+        if author_id:
+            operations["$addToSet"] = {"draft_authors": str(author_id)}
 
         result = await self.db.letters.update_one(predicate, operations)
         if getattr(result, "matched_count", None) == 0:

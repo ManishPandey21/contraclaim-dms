@@ -81,7 +81,7 @@ class _FakeCollection:
             matches.sort(key=lambda item: item.get(key), reverse=direction < 0)
         return dict(matches[0]) if matches else None
 
-    def find(self, query: Dict[str, Any]):
+    def find(self, query: Dict[str, Any], projection: Any = None):
         return _FakeCursor([doc for doc in self.docs if self._matches(doc, query)])
 
     async def update_one(self, query: Dict[str, Any], update: Dict[str, Any], **kwargs: Any):
@@ -157,6 +157,7 @@ class _FakeDB:
         self.letter_draft_shadow_comparisons = _FakeCollection()
         self.issued_letters = _FakeCollection()
         self.letters = _FakeCollection()
+        self.letter_position_boards = _FakeCollection()
         self.users = _FakeCollection()
         self.prompt_templates = _FakeCollection()
         self.app_settings = _FakeCollection()

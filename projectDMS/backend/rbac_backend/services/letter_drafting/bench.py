@@ -168,9 +168,7 @@ class BenchRunContext:
         sender_texts: Optional[List[str]] = None,
         user_inputs: Optional[List[str]] = None,
         confirmations: Optional[List[Any]] = None,
-        contributors: Optional[List[str]] = None,
     ) -> None:
-        self.contributors = list(contributors or [])
         # Grounding inputs: what the sender wrote (backs only attributed
         # statements), what the user stated, and reviewer confirmations.
         self.sender_texts = list(sender_texts or [])
@@ -297,12 +295,18 @@ class LetterBenchService:
             raise HTTPException(status_code=404, detail="This letter has no Bench yet")
         return PositionBoard(**doc)
 
-    async def _save(self, board: PositionBoard, expected_version: int, user_id: Optional[str]) -> PositionBoard:
-        """Compare-and-set on ``board_version``. A lost race is a 409, never a silent overwrite."""
+    async def _save(
+        self, board: PositionBoard, expected_version: int, user_id: Optional[str], *, authored: bool = True
+    ) -> PositionBoard:
+        """Compare-and-set on ``board_version``. A lost race is a 409, never a silent overwrite.
+
+        Whoever saves the board is an author of the letter, unless the caller
+        knows that the change left its substance alone (``authored=False``).
+        """
         board.board_version = expected_version + 1
         board.updated_at = _now()
         board.updated_by = user_id or board.updated_by
-        board.contributors = with_contributors(board.contributors, user_id)
+        board.contributors = with_contributors(board.contributors, user_id if authored else None)
         payload = board.model_dump(by_alias=True, exclude={"id"})
         result = await self.boards.update_one(
             {"letter_id": board.letter_id, "board_version": expected_version},
@@ -1517,6 +1521,8 @@ class LetterBenchService:
         if paragraph is None:
             raise HTTPException(status_code=404, detail="Paragraph not found")
         basis = (request.confirmation_basis or "").strip() or None
+        # Confirming the evidence for text someone else wrote is review, not authorship.
+        rewritten = paragraph.text != request.text
         if paragraph.text != request.text or basis != paragraph.confirmation_basis:
             paragraph.text = request.text
             paragraph.edited_by_user = True
@@ -1528,7 +1534,7 @@ class LetterBenchService:
             paragraph.confirmed_at = _now() if basis else None
             if board.stage == "composed":
                 board.stage = "locked"  # the saved draft no longer matches; compose saves a new version
-        await self._save(board, request.board_version, _user_id(current_user))
+        await self._save(board, request.board_version, _user_id(current_user), authored=rewritten)
         return await self.get(letter_id, current_user)
 
     # ------------------------------------------------------------------- lock
@@ -1871,7 +1877,6 @@ class LetterBenchService:
                 reply_matrix=rows,
                 skill_chain=skill_chain,
                 board_version=board.board_version + 1,
-                contributors=with_contributors(board.created_by, board.contributors, board.updated_by),
                 skill_manifest_hash=canonical_hash(skill_chain),
                 degraded_reasons=[
                     f"Template wording was used for {', '.join(degraded)} because the language model was unavailable."

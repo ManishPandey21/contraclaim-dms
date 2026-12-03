@@ -24,6 +24,7 @@ from ...models.letter_drafting import (
     DraftMode,
     DraftRun,
 )
+from .approval_binding import with_contributors
 
 
 class RevisionConflict(Exception):
@@ -81,7 +82,38 @@ class DraftRunRepository:
         self.outbox = db["letter_draft_outbox"]
         self.shadow_comparisons = db["letter_draft_shadow_comparisons"]
 
+    async def lineage_authors(self, letter_id: str, up_to: Optional[datetime] = None) -> List[str]:
+        """Everyone who wrote any run of this letter started by ``up_to`` (default: so far)."""
+        query: Dict[str, Any] = {"letter_id": str(letter_id)}
+        if up_to is not None:
+            query["started_at"] = {"$lte": up_to}
+        people: List[Any] = []
+        cursor = self.collection.find(query, {"created_by": 1, "contributors": 1})
+        for doc in await cursor.to_list(length=None):
+            people += [doc.get("created_by"), doc.get("contributors") or []]
+        return with_contributors(*people)
+
     async def create(self, run: DraftRun) -> DraftRun:
+        # A new run never starts with a clean authorship history, whichever way
+        # it is made (revise, regenerate, compose, a plain new draft): it is
+        # inserted already naming everyone who wrote for this letter before it.
+        letter = None
+        if ObjectId.is_valid(run.letter_id):
+            letter = await self.db.letters.find_one(
+                {"_id": ObjectId(run.letter_id)}, {"created_by": 1, "draft_authors": 1}
+            )
+        letter = letter or {}
+        board = await self.db["letter_position_boards"].find_one(
+            {"letter_id": run.letter_id}, {"created_by": 1, "contributors": 1}
+        ) or {}
+        run.contributors = with_contributors(
+            run.contributors,
+            letter.get("created_by"),
+            letter.get("draft_authors") or [],
+            board.get("created_by"),
+            board.get("contributors") or [],
+            await self.lineage_authors(run.letter_id),
+        )
         payload = run.model_dump(by_alias=True, exclude_none=True)
         payload.pop("_id", None)
         try:
@@ -296,7 +328,10 @@ class DraftRunRepository:
         letter_id: str,
         run_id: str,
         fields: Dict[str, Any],
+        *,
+        author: Optional[str] = None,
     ) -> Optional[DraftRun]:
+        """Set ``fields``; ``author`` names the person whose wording or facts they are."""
         payload: Dict[str, Any] = {}
         for key, value in fields.items():
             if hasattr(value, "model_dump"):
@@ -317,9 +352,12 @@ class DraftRunRepository:
             and "completed_at" not in payload
         ):
             payload["completed_at"] = now
+        update: Dict[str, Any] = {"$set": payload}
+        if author:
+            update["$addToSet"] = {"contributors": str(author)}
         await self.collection.update_one(
             {"letter_id": str(letter_id), "run_id": str(run_id)},
-            {"$set": payload},
+            update,
         )
         return await self.get(letter_id, run_id)
 
