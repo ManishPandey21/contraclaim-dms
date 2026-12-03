@@ -154,7 +154,9 @@ def decorate(bg: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, An
 
 def bg_summary(bgs: List[Dict[str, Any]], now: Optional[datetime] = None) -> Dict[str, Any]:
     now = now or datetime.utcnow()
-    out = {k: 0 for k in ("total", "valid", "extension_required", "expiring_45", "expiring_30", "expired", "released")}
+    out: Dict[str, Any] = {
+        k: 0 for k in ("total", "valid", "extension_required", "expiring_45", "expiring_30", "expired", "released")
+    }
     total_amount = 0.0
     for b in bgs:
         out["total"] += 1
