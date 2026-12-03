@@ -98,6 +98,29 @@ required_tests:
     ci_must_run:
       - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py
 
+  - id: letter-authorship-and-finalization
+    control: >-
+      Everyone who wrote for a letter is barred from reviewing or approving any
+      later draft of it, and no status update, notification action or complete
+      call finalizes a letter outside the approval chain.
+    source: "PR #140 (not yet in production)"
+    tests:
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_the_author_of_a_revised_draft_cannot_review_or_approve_the_revision
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_authorship_survives_several_revisions_by_several_people
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_drafts_made_before_authorship_was_recorded_still_name_their_authors
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_a_reviewer_who_changes_facts_or_argument_becomes_an_author
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_no_privilege_lets_an_earlier_author_approve
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_revisions_landing_together_with_an_approval_keep_every_author
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_the_authorship_history_cannot_be_reset_through_the_api
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_the_generic_update_cannot_approve_or_complete_a_letter
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_a_notification_action_cannot_finalize_a_letter
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_complete_rechecks_a_final_approval_already_given
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_complete_rechecks_the_board_of_a_final_approval
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_complete_holds_a_letter_whose_source_was_withdrawn
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_a_wildcard_permission_cannot_finalize_outside_the_chain
+    ci_must_run:
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py
+
   - id: letter-bench-grounding
     control: Facts in a draft are checked against the evidence; invented, contradicted and placeholder facts are flagged.
     source: "d090a281 / #117, prod 2026-11-29"
