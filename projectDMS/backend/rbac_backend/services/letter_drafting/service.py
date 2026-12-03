@@ -96,7 +96,7 @@ from .frozen_sections import (
     section_map,
     verify_frozen_sections,
 )
-from .approval_binding import bound_step, chain_problems, separation_problem, stale_approvals
+from .approval_binding import bound_step, chain_problems, separation_problem, stale_approvals, with_contributors
 from .approval_binding import draft_hash as approval_draft_hash
 from .bench import BOARDS as BENCH_BOARDS
 from .bench import bench_approval_blockers
@@ -1426,6 +1426,14 @@ class DraftRunService:
             "write",
             drafting_permission="drafting.draft.edit",
         )
+        existing = await self.repository.get(letter_id, run_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Draft run not found")
+        # Confirming the analysis as it stands is review; changing it is authorship.
+        stamps = {"confirmed_by_user", "confirmed_at"}
+        rewritten = existing.incoming_analysis is None or existing.incoming_analysis.model_dump(
+            exclude=stamps
+        ) != request.analysis.model_dump(exclude=stamps)
         confirmed = request.analysis.model_copy(
             update={
                 "confirmed_by_user": True,
@@ -1436,6 +1444,7 @@ class DraftRunService:
             letter_id,
             run_id,
             {"incoming_analysis": confirmed},
+            author=self._user_id(current_user) if rewritten else None,
         )
         if not run:
             raise HTTPException(status_code=404, detail="Draft run not found")
@@ -1586,7 +1595,11 @@ class DraftRunService:
         draft_text = existing.draft_artifact.draft_letter if existing.draft_artifact else ""
         unmatched = verify_locked_paragraphs(draft_text, locked) if draft_text else []
         run = await self.repository.update_fields(
-            letter_id, run_id, {"locked_paragraphs": locked}
+            letter_id,
+            run_id,
+            {"locked_paragraphs": locked},
+            # Locked text that is not in the draft is new wording for the next one.
+            author=self._user_id(current_user) if unmatched or (locked and not draft_text) else None,
         )
         if not run:
             raise HTTPException(status_code=404, detail="Draft run not found")
@@ -1719,7 +1732,18 @@ class DraftRunService:
                 request.reply_matrix or existing.reply_matrix,
             )
         fields["approval_status"] = "plan_confirmed"
-        run = await self.repository.update_fields(letter_id, run_id, fields)
+        # Confirming the plan as it stands is review; changing it is authorship.
+        rewritten = (
+            request.planning_sheet is not None
+            and (
+                existing.planning_sheet is None
+                or request.planning_sheet.model_dump(exclude={"user_confirmed"})
+                != existing.planning_sheet.model_dump(exclude={"user_confirmed"})
+            )
+        ) or (bool(request.reply_matrix) and request.reply_matrix != existing.reply_matrix)
+        run = await self.repository.update_fields(
+            letter_id, run_id, fields, author=self._user_id(current_user) if rewritten else None
+        )
         if not run:
             raise HTTPException(status_code=404, detail="Draft run not found")
         if run.plan:
@@ -2313,7 +2337,7 @@ class DraftRunService:
         # Separation of duties, with no exemption: no permission (drafting.admin,
         # a wildcard, Super Admin) stands in for an independent approver.
         actor = self._user_id(current_user)
-        conflict = separation_problem(existing, stage, actor)
+        conflict = separation_problem(await self._with_authors(existing), stage, actor)
         if conflict:
             raise HTTPException(status_code=403, detail=conflict)
         if (
@@ -2328,6 +2352,7 @@ class DraftRunService:
 
         now = datetime.now(timezone.utc)
         step = bound_step(existing, stage, actor, now, request.comment)
+        step.approved_board_version = board_version
         fields: Dict[str, Any] = {"approval_status": self._APPROVAL_STAGE_STATUS[stage]}
         if stage == "final":
             fields.update(
@@ -2521,6 +2546,12 @@ class DraftRunService:
                     status_code=409,
                     detail="The letter's draft versions changed at the same time. Reload and try again.",
                 ) from exc
+        if stage == "final":
+            # approve_stage returns early for a stage already given, so the
+            # letter's Completed transition re-checks the chain itself, as
+            # export and issue do.
+            await self._require_independent_approval(approved, "completion")
+            await self._revalidate_bench_draft(approved, "completion")
         return approved
 
     async def _bench_board_version(self, run: DraftRun) -> Optional[int]:
@@ -2537,9 +2568,17 @@ class DraftRunService:
             return None
         return int(doc.get("board_version") or 0)
 
-    def _require_independent_approval(self, run: DraftRun, action: str) -> None:
+    async def _with_authors(self, run: DraftRun) -> DraftRun:
+        """``run`` naming everyone who wrote for its letter up to it.
+
+        New runs already do; a run made before authorship was recorded does not.
+        """
+        earlier = await self.repository.lineage_authors(run.letter_id, run.started_at)
+        return run.model_copy(update={"contributors": with_contributors(run.contributors, earlier)})
+
+    async def _require_independent_approval(self, run: DraftRun, action: str) -> None:
         """Export and issue only a revision the whole, independent chain approved."""
-        problems = chain_problems(run)
+        problems = chain_problems(await self._with_authors(run))
         if problems:
             raise HTTPException(
                 status_code=409,
@@ -2556,6 +2595,11 @@ class DraftRunService:
         until it is composed and approved again. Non-Bench letters are unaffected.
         """
         blockers = await bench_approval_blockers(getattr(self, "db", None), run)
+        final = next((step for step in run.approvals or [] if step.stage == "final"), None)
+        if final is not None and run.board_version is not None:
+            live = await self._bench_board_version(run)
+            if final.approved_board_version is None or live != final.approved_board_version:
+                blockers.append("The Letter Bench board changed after the final approval.")
         if blockers:
             raise HTTPException(
                 status_code=409,
@@ -2576,7 +2620,7 @@ class DraftRunService:
             raise HTTPException(status_code=400, detail="Draft must be approved before export")
         board_version = await self._bench_board_version(existing)
         await self._revalidate_bench_draft(existing, "export")
-        self._require_independent_approval(existing, "export")
+        await self._require_independent_approval(existing, "export")
         if existing.status in _EXPORTED_ISSUED_STATUSES and existing.exported_docx_file_id and existing.exported_pdf_file_id:
             return existing
         effect_key = f"{run_id}:export"
@@ -2617,7 +2661,7 @@ class DraftRunService:
                 and current.status in _EXPORTED_ISSUED_STATUSES
                 and current.exported_docx_file_id
                 and current.exported_pdf_file_id
-                and not chain_problems(current)
+                and not chain_problems(await self._with_authors(current))
             ):
                 return current  # a concurrent export of this same revision won
             raise HTTPException(
@@ -2663,7 +2707,7 @@ class DraftRunService:
             return existing
         board_version = await self._bench_board_version(existing)
         await self._revalidate_bench_draft(existing, "issue")
-        self._require_independent_approval(existing, "issue")
+        await self._require_independent_approval(existing, "issue")
         if not existing.exported_docx_file_id or not existing.exported_pdf_file_id:
             raise HTTPException(
                 status_code=400,
@@ -2724,7 +2768,7 @@ class DraftRunService:
         )
         if run is None:
             current = await self.repository.get(letter_id, run_id)
-            if current and current.status == "issued" and not chain_problems(current):
+            if current and current.status == "issued" and not chain_problems(await self._with_authors(current)):
                 return current  # a concurrent issue of this same revision won
             raise HTTPException(
                 status_code=409,
@@ -3218,7 +3262,11 @@ class DraftRunService:
             "created",
             actor_user_id=self._user_id(current_user),
             status=stored.status,
-            payload={"mode": stored.mode, "draft_type": stored.draft_type},
+            payload={
+                "mode": stored.mode,
+                "draft_type": stored.draft_type,
+                "contributors": stored.contributors,
+            },
         )
         return stored
 
