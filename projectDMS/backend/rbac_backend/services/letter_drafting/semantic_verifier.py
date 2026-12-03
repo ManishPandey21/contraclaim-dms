@@ -74,6 +74,9 @@ def combine(
         return statement
     flags: List[str] = []
     review = False
+    verdict: Optional[str]
+    proposed: str
+    rationale: Optional[str]
     if judgement is None:
         verdict, proposed, rationale = None, "partially_supported", "Not judged: the verifier gave no answer."
         flags.append("not_verified")

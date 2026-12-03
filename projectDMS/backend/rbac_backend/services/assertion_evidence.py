@@ -593,7 +593,8 @@ def apply_clause_precedence(
         except Exception as exc:  # an unreadable precedence is unresolved, never a pick
             warnings.append(f"Precedence for clause {key} unavailable: {type(exc).__name__}")
             outcome = None
-        governing = outcome.governing.contract_document_id if outcome and outcome.is_resolved else None
+        governor = outcome.governing if outcome is not None and not outcome.unresolved else None
+        governing = governor.contract_document_id if governor is not None else None
         governing_label = next(
             (m.label for m in members if governing and m.metadata.get("contract_document_id") == governing), None
         )
