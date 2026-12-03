@@ -1,0 +1,33 @@
+# Authoritative record of the release that is running in production NOW.
+# Read by scripts/production_parity_gate.py from the protected base branch only.
+#
+# Update it in its own pull request, reviewed by a code owner, immediately
+# after every promotion AND every rollback (a rollback points `current` back at
+# an earlier release; the newest tag is then not the running release). The gate
+# checks that `release_tag` is an annotated prod-* tag on `release_sha` whose
+# message records `release_sha` and `manifest_sha256`; anything else fails
+# closed. Hashes come from the server's release manifests; no credential or
+# server access is needed to verify them in CI.
+current:
+  release_tag: prod-smtp-batch-reliability-2026-12-02
+  release_sha: 5ee4b73e7e180a5254d128308d7db41df13f878f
+  manifest_sha256: 3d9bdc43dea73a40f53afce920fc746bb86237b9bb38144f4c63d7e25b86d0dc
+  receipt_sha256: 3a8b32e745c11627dd473f48db089d8c68a52e9266def33371ae72793b01b5a0
+  promoted_at: "2026-12-02T23:51:00+05:30"
+history:
+  - event: promote
+    release_tag: prod-letterbench-2026-11-29
+    release_sha: d090a2819c774178decbfad7b681989e11265382
+    at: "2026-11-29"
+  - event: promote
+    release_tag: prod-letterbench-maint1-2026-11-29
+    release_sha: 82df03a3e5be2416c02c57c8c43afeb65d9b2637
+    at: "2026-11-29"
+  - event: promote
+    release_tag: prod-smtp-hotfix-2026-12-02
+    release_sha: c4ea15eaaf56952cfee731684b9c2ae649188ce7
+    at: "2026-12-02T02:20:00+05:30"
+  - event: promote
+    release_tag: prod-smtp-batch-reliability-2026-12-02
+    release_sha: 5ee4b73e7e180a5254d128308d7db41df13f878f
+    at: "2026-12-02T23:51:00+05:30"

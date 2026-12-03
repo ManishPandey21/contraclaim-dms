@@ -16,6 +16,9 @@ required_tests:
       enforced together with RBAC (never instead of it). Off and unknown modes
       fail closed. The skills registry is dark outside the pilot.
     source: "PR #119 (4853e31d), prod 2026-11-29"
+    protected_paths:
+      - projectDMS/backend/rbac_backend/services/letter_drafting/bench.py
+      - projectDMS/backend/rbac_backend/routers/skills.py
     tests:
       - backend/rbac_backend/tests/integration/test_letter_bench_pilot_mongo.py::test_only_the_fully_admitted_persona_reaches_the_pilot_letter
       - backend/rbac_backend/tests/integration/test_letter_bench_pilot_mongo.py::test_a_letter_outside_the_pilot_project_is_closed_even_to_the_pilot_user
@@ -34,6 +37,8 @@ required_tests:
   - id: skill-administration-authority
     control: drafting.admin alone cannot import, publish or bind system skills; explicit permissions or Super Admin are required.
     source: "d090a281 / #117, prod 2026-11-29"
+    protected_paths:
+      - projectDMS/backend/rbac_backend/routers/skills.py
     tests:
       - backend/rbac_backend/tests/test_skills_router_authority.py::test_drafting_admin_alone_cannot_administer_skills
       - backend/rbac_backend/tests/test_skills_router_authority.py::test_explicit_publish_permission_does_not_grant_binding
@@ -45,6 +50,9 @@ required_tests:
       Bench, every source is still available, and grounding has no unsupported
       or contradicted fact or placeholder. Export and issue re-check this.
     source: "PR #119 (4853e31d), 525ba983, prod 2026-11-29"
+    protected_paths:
+      - projectDMS/backend/rbac_backend/services/letter_drafting/service.py
+      - projectDMS/backend/rbac_backend/services/letter_drafting/bench.py
     tests:
       - backend/rbac_backend/tests/integration/test_letter_bench_pilot_mongo.py::test_a_draft_made_outside_the_bench_is_not_approvable_on_a_bench_letter
       - backend/rbac_backend/tests/integration/test_letter_bench_pilot_mongo.py::test_a_withdrawn_source_holds_approval_and_a_sound_draft_passes_the_gate
@@ -90,9 +98,34 @@ required_tests:
     ci_must_run:
       - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py
 
+  - id: letter-authorship-and-finalization
+    control: >-
+      Everyone who wrote for a letter is barred from reviewing or approving any
+      later draft of it, and no status update, notification action or complete
+      call finalizes a letter outside the approval chain.
+    source: "PR #140 (not yet in production)"
+    tests:
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_the_author_of_a_revised_draft_cannot_review_or_approve_the_revision
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_authorship_survives_several_revisions_by_several_people
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_drafts_made_before_authorship_was_recorded_still_name_their_authors
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_a_reviewer_who_changes_facts_or_argument_becomes_an_author
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_no_privilege_lets_an_earlier_author_approve
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_revisions_landing_together_with_an_approval_keep_every_author
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_the_authorship_history_cannot_be_reset_through_the_api
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_the_generic_update_cannot_approve_or_complete_a_letter
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_a_notification_action_cannot_finalize_a_letter
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_complete_rechecks_a_final_approval_already_given
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_complete_rechecks_the_board_of_a_final_approval
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_complete_holds_a_letter_whose_source_was_withdrawn
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_a_wildcard_permission_cannot_finalize_outside_the_chain
+    ci_must_run:
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py
+
   - id: letter-bench-grounding
     control: Facts in a draft are checked against the evidence; invented, contradicted and placeholder facts are flagged.
     source: "d090a281 / #117, prod 2026-11-29"
+    protected_paths:
+      - projectDMS/backend/rbac_backend/services/letter_drafting/grounding.py
     tests:
       - backend/rbac_backend/tests/test_letter_bench_grounding.py::test_invented_justifications_from_the_real_model_are_unsupported
       - backend/rbac_backend/tests/test_letter_bench_grounding.py::test_a_number_that_disagrees_with_the_document_is_contradicted
@@ -105,6 +138,11 @@ required_tests:
       leased assignment alerts with backoff and cap, deferral that does not
       spend attempts, audited requeue, no credentials in logs or metrics.
     source: "PR #124 / #125 (c4ea15ea), prod 2026-12-02"
+    protected_paths:
+      - projectDMS/backend/rbac_backend/services/smtp_settings_service.py
+      - projectDMS/backend/rbac_backend/services/smtp_circuit.py
+      - projectDMS/backend/rbac_backend/services/assignment_alerts.py
+      - projectDMS/backend/rbac_backend/services/email_service.py
     tests:
       - backend/rbac_backend/tests/integration/test_assignment_alerts_mongo.py::test_drafter_reviewer_and_overdue_alerts_are_sent_once
       - backend/rbac_backend/tests/integration/test_assignment_alerts_mongo.py::test_a_deferral_does_not_spend_attempts
@@ -146,13 +184,26 @@ required_tests:
   - id: release-image-integrity
     control: Certified images never carry host bytecode; release scripts do not write it.
     source: "PR #118 (c01a9d4d), prod 2026-11-29"
+    protected_paths:
+      - projectDMS/backend/.dockerignore
     tests:
       - backend/rbac_backend/tests/test_release_tree_hygiene.py::test_the_backend_build_context_excludes_bytecode_at_any_depth
       - backend/rbac_backend/tests/test_release_tree_hygiene.py::test_release_scripts_never_write_bytecode
 
-# Paths where a candidate may differ from production on purpose. Each entry
-# needs a reason and the owner's approval; review them at every release.
-intentional_differences: []
+# Who may grant approvals. Approvals are honoured only when they are in the
+# registry of the protected base branch (the gate never reads them from the
+# candidate), so adding an approval is itself a reviewed governance change.
+governance:
+  approvers:
+    - ManishPandey21
+
+# Approvals: replacement | test_change | registry_change |
+# intentional_difference | governance_change. Every field is required:
+#   id, kind, scope {paths|tests|controls}, reason, baseline_sha (the
+#   production release it was granted against), reviewed_change (PR),
+#   approved_by, approved_on, expires_on (at most 180 days), evidence.
+# A malformed, expired, foreign or out-of-scope approval counts as none.
+approvals: []
 
 # One entry per production release tag: who brings the release back to main,
 # through which PR, and whether that is done. Status:
@@ -163,23 +214,31 @@ intentional_differences: []
 # A release candidate is blocked whatever the ledger says. Set complete only
 # after the merge, in a change of its own.
 backport_ledger:
+  # Completed by PR #132: main fast-forwarded 9f3890af..cfdefdb3 on
+  # 2026-12-02T06:56:20Z. cfdefdb3 contains every release below by ancestry
+  # (git merge-base --is-ancestor <release> cfdefdb3). CI on cfdefdb3:
+  # workflow run 46806312437, 6/6 checks green.
   - release_tag: prod-letterbench-2026-11-29
     production_sha: d090a2819c774178decbfad7b681989e11265382
-    # #117 restored the content by cherry-pick (merged 2026-11-29), but the
-    # release commit is not in main's history; #132's merge completes it.
-    backport_pr: "#117 (content, merged) + #132 (production ancestry)"
+    backport_pr: "#117 (content, merged 2026-11-29) + #132 (production ancestry)"
     owner: ManishPandey21
-    status: proposed
+    status: complete
+    completed_by: cfdefdb350a0ecf74a7c2d54e4d304fb37e7de31
+    evidence: "PR #132 merged; CI run 46806312437"
   - release_tag: prod-letterbench-maint1-2026-11-29
     production_sha: 82df03a3e5be2416c02c57c8c43afeb65d9b2637
     backport_pr: "#132"
     owner: ManishPandey21
-    status: proposed
+    status: complete
+    completed_by: cfdefdb350a0ecf74a7c2d54e4d304fb37e7de31
+    evidence: "PR #132 merged; CI run 46806312437"
   - release_tag: prod-smtp-hotfix-2026-12-02
     production_sha: c4ea15eaaf56952cfee731684b9c2ae649188ce7
-    backport_pr: "#124 (code, merged) + #132 (production ancestry)"
+    backport_pr: "#124 (code, merged 2026-12-01) + #132 (production ancestry)"
     owner: ManishPandey21
-    status: proposed
+    status: complete
+    completed_by: cfdefdb350a0ecf74a7c2d54e4d304fb37e7de31
+    evidence: "PR #132 merged; CI run 46806312437"
   - release_tag: prod-smtp-batch-reliability-2026-12-02
     production_sha: 5ee4b73e7e180a5254d128308d7db41df13f878f
     backport_pr: "#137"

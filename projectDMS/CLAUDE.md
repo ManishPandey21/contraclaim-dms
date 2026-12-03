@@ -22,7 +22,8 @@ Those are canonical; this file holds the things that are easy to get wrong.
 
 - **The git repository root is `C:\SaaS`, not `C:\SaaS\projectDMS`.** `projectDMS/.git`
   is a stale directory git ignores. Remotes: `origin` = `ManishPandey21/projectDMS`,
-  `contraclaim` = `ManishPandey21/contraclaim-dms`. **Push feature branches to both.**
+  `contraclaim` = `ManishPandey21/contraclaim-dms`. **Push to
+  `contraclaim` only;** publication to `origin` has stopped.
 - Large uncommitted trees accumulate here. Never `git add -A` blind — see *Lessons*.
 
 ## Commands
@@ -139,7 +140,7 @@ Production is `contraclaim.com` (SSH alias `contraclaim`), checkout
   this commit shipped?" with a confident **no** even when an equivalent commit is live.
   Compare subjects/content, or read the deployed artefact, before claiming something was
   never deployed.
-- Deploy = get the commit onto the branch the server tracks (push to both remotes; the
+- Deploy = get the commit onto the branch the server tracks (push to `contraclaim`; the
   feature branch alone does not reach production) → on the server
   `git pull --ff-only origin <that branch>` → for an ad-hoc fix, rebuild only affected
   services (`build client` for a frontend-only change); for a certified release, retag
