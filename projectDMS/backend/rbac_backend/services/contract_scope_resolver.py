@@ -468,6 +468,10 @@ class ProjectEvidenceUniverse:
     contract_ids: Tuple[str, ...]
     eligible_document_ids: frozenset
     instruments: Tuple[ApplicableInstrument, ...] = ()
+    #: The canonical legal-effect rows of every resolved contract (OVERRIDE,
+    #: SUPERSEDE, ...), so a consumer can call ``resolve_precedence`` without
+    #: a second, unscoped read.
+    legal_effects: Tuple[Dict[str, Any], ...] = ()
 
     @property
     def is_empty(self) -> bool:
@@ -553,6 +557,7 @@ async def resolve_authorized_project_universe(
     resolver = ContractScopeResolver(db)
     eligible: set = set()
     instruments: List[ApplicableInstrument] = []
+    effects: List[Dict[str, Any]] = []
     for contract_id in contract_ids:
         scope = AuthorizedContractScope(
             organization_id=organization_id,
@@ -564,6 +569,7 @@ async def resolve_authorized_project_universe(
         resolved = await resolver.resolve(scope, mode)
         eligible.update(str(item) for item in resolved.eligible_document_ids)
         instruments.extend(resolved.instruments)
+        effects.extend(resolved.legal_effects)
 
     return ProjectEvidenceUniverse(
         organization_id=organization_id,
@@ -571,4 +577,5 @@ async def resolve_authorized_project_universe(
         contract_ids=tuple(contract_ids),
         eligible_document_ids=frozenset(eligible),
         instruments=tuple(instruments),
+        legal_effects=tuple(effects),
     )

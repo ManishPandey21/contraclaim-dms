@@ -173,7 +173,7 @@ def test_q_letter_drafting_context_receives_source_text() -> None:
     doc = _document_model(ocrText=OCR, full_text=LLM)
 
     class _Docs:
-        async def get_documents_by_ids(self, ids: List[str]):
+        async def get_documents_by_ids_in_scope(self, ids: List[str], current_user=None, **scope):
             return [doc]
 
         async def get_comments(self, doc_id: str):

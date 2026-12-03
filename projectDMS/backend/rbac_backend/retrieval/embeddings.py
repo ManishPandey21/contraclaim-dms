@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import time
 from typing import Any, List, Optional
 
 from ..config.document_processing_config import DocumentProcessingConfig
+from ..services import llm_usage
+from .generator import _create_with_retry_count
 
 logger = logging.getLogger(__name__)
 
@@ -55,9 +58,19 @@ class EmbeddingClient:
                 "fallback for a strict caller"
             )
         if self._client:
+            started = time.perf_counter()
+            retries = 0
             try:
-                response = await self._client.embeddings.create(
-                    model=chosen_model, input=texts
+                response, retries = await _create_with_retry_count(
+                    self._client.embeddings, {"model": chosen_model, "input": texts}
+                )
+                llm_usage.record(
+                    "openai",
+                    chosen_model,
+                    getattr(response, "usage", None),
+                    kind="embedding",
+                    latency_ms=int((time.perf_counter() - started) * 1000),
+                    retries=retries,
                 )
                 vectors = [item.embedding for item in response.data]
                 if strict and (
@@ -71,6 +84,14 @@ class EmbeddingClient:
             except EmbeddingUnavailable:
                 raise
             except Exception as exc:  # pragma: no cover - external service
+                llm_usage.record_failure(
+                    "openai",
+                    chosen_model,
+                    type(exc).__name__,
+                    kind="embedding",
+                    latency_ms=int((time.perf_counter() - started) * 1000),
+                    retries=retries,
+                )
                 if strict:
                     raise EmbeddingUnavailable(f"embedding call failed: {exc}") from exc
                 logger.warning(

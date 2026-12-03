@@ -13,6 +13,7 @@ STRATEGY_PROMPT_KEY = "letter_drafting.v2.strategy"
 # prose never passes through str.format().
 SKILL_STEP_PROMPT_KEY = "letter_drafting.v3.skill_step"
 COMPOSE_PROMPT_KEY = "letter_drafting.v3.compose"
+GROUNDING_JUDGE_PROMPT_KEY = "letter_drafting.v3.grounding_judge"
 
 # H1 (production-readiness audit): incoming letters are written by the opposing
 # contract party and are the most adversarial input in the product. Every
@@ -202,6 +203,50 @@ delay analysis. [CONFIRM: whether the site records for the period support the al
 """ + UNTRUSTED_CONTENT_GUARD + "\n"
 
 
+DEFAULT_GROUNDING_JUDGE_TEMPLATE = """TASK: check each numbered statement of a draft reply paragraph against the
+listed sources only, as a strict reviewer for the {role}.
+
+The incoming letter was sent by: {sender}
+The assertion this paragraph answers (the sender's words, not a fact):
+<assertion>
+{assertion}
+</assertion>
+
+Sources (the only evidence you may use; you have nothing else):
+{sources}
+
+Statements to check:
+{statements}
+
+OUTPUT: return one JSON object and nothing else, with exactly these keys:
+{output_keys}
+
+"judgements" is a list with one entry per numbered statement, each with:
+statement (its number), verdict, attributed_party, party_correct,
+dates_amounts_match, causation_supported, chronology_consistent,
+entitlement_supported, rationale.
+
+Rules:
+- verdict "supports" only when a listed source says what the statement says.
+  "partially" when a source supports part of it. "contradicts" when a source
+  says otherwise. "insufficient" when the sources do not settle it.
+- A valid citation is not proof. Judge the words of the source, not the label.
+- attributed_party: who the statement says said or did the thing. party_correct
+  is false when the statement attributes words, conduct or a decision to the
+  wrong party (for example calling the Engineer's instruction the Employer's
+  determination, or presenting the sender's claim as the {role}'s).
+- dates_amounts_match is false when any date, period, quantity or amount differs
+  from the sources. Use null when the statement has none.
+- causation_supported, chronology_consistent and entitlement_supported are false
+  when the statement asserts a cause, an order of events or an entitlement the
+  sources do not establish. Use null when the statement makes no such claim.
+- omitted_contrary_evidence is true when a listed source contradicts the
+  paragraph's position and the paragraph does not engage with it.
+- When unsure, answer "insufficient". Never guess in the draft's favour.
+- rationale: one short sentence quoting or naming the deciding source.
+""" + UNTRUSTED_CONTENT_GUARD + "\n"
+
+
 REQUIRED_STRATEGY_ROADMAP_SECTIONS = [
     "Incoming letter summary",
     "Sender and subject verification",
@@ -253,6 +298,7 @@ _DEFAULT_TEMPLATES = {
     DRAFT_PROMPT_KEY: DEFAULT_DRAFT_TEMPLATE,
     SKILL_STEP_PROMPT_KEY: DEFAULT_SKILL_STEP_TEMPLATE,
     COMPOSE_PROMPT_KEY: DEFAULT_COMPOSE_TEMPLATE,
+    GROUNDING_JUDGE_PROMPT_KEY: DEFAULT_GROUNDING_JUDGE_TEMPLATE,
 }
 
 

@@ -542,6 +542,15 @@ class GroundingStatement(BaseModel):
     confirmation_basis: Optional[str] = None
     confirmed_by: Optional[str] = None
     confirmed_at: Optional[str] = None
+    # Semantic verification (Letter Bench Phase 2, M4). It can only lower
+    # ``status``; what it said, and why, is kept beside the result.
+    deterministic_status: Optional[GroundingStatus] = None
+    verifier_verdict: Optional[str] = None
+    verifier_flags: List[str] = Field(default_factory=list)
+    verifier_rationale: Optional[str] = None
+    verifier_model: Optional[str] = None
+    verifier_prompt_version: Optional[int] = None
+    review_required: bool = False
 
 
 class DraftContextBundle(BaseModel):
@@ -936,6 +945,10 @@ class DraftRun(BaseModel):
     # publishing a new skill version never alters what a past run records.
     skill_chain: List[Dict[str, Any]] = Field(default_factory=list)
     board_version: Optional[int] = None
+    # Model usage of the pipeline's own calls on this run (M0): per-stage
+    # counts, tokens, latency, retries, error types and estimated cost. Never
+    # prompt or output text (services/llm_usage.py).
+    model_usage: Optional[Dict[str, Any]] = None
     skill_manifest_hash: Optional[str] = None
     # Letter Bench: per-sentence factual grounding of the composed letter.
     grounding: List["GroundingStatement"] = Field(default_factory=list)

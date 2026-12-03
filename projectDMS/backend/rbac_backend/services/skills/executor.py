@@ -17,13 +17,15 @@ import hashlib
 import json
 import logging
 import re
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, Optional
 
 from pydantic import BaseModel, ValidationError
 
 from ...models.letter_bench import OUTPUT_SCHEMAS
 from ...models.skill import SkillVersion
+from .. import llm_usage
 from ..letter_drafting.prompts import PromptRegistry, render_prompt
 from .compiler import CompiledSkill, attach_skill_block, compile_skill
 
@@ -46,6 +48,8 @@ class ExecutionResult:
     model: Optional[str]
     compiled: CompiledSkill
     prompt_version: int
+    # Counts, timings, model and error type only (services/llm_usage.py).
+    usage: Dict[str, Any] = field(default_factory=dict)
 
 
 def canonical_hash(payload: Any) -> str:
@@ -142,19 +146,35 @@ class SkillExecutor:
         record = await self.prompt_registry.get_enabled(prompt_key)
         payload = {**payload, "role": role, "output_keys": output_keys_text(schema)}
         error: Optional[str] = None
+        error_type: Optional[str] = None
         output: Optional[BaseModel] = None
-        try:
-            if skip_llm:
-                raise SkillStepError(skip_llm)
-            prompt = attach_skill_block(render_prompt(record, payload), compiled)
-            raw = await self.llm(prompt, max_tokens)
-            output = schema.model_validate(parse_json_object(raw))
-        except (SkillStepError, ValidationError, KeyError, IndexError) as exc:
-            error = f"{type(exc).__name__}: {str(exc)[:300]}"
-        except Exception as exc:  # provider/network failure
-            logger.warning("skill step %s failed: %s", version.skill_key, exc)
-            error = f"{type(exc).__name__}: {str(exc)[:300]}"
+        started = time.perf_counter()
+        with llm_usage.capture() as box:
+            try:
+                if skip_llm:
+                    raise SkillStepError(skip_llm)
+                prompt = attach_skill_block(render_prompt(record, payload), compiled)
+                raw = await self.llm(prompt, max_tokens)
+                output = schema.model_validate(parse_json_object(raw))
+            except (SkillStepError, ValidationError, KeyError, IndexError) as exc:
+                error = f"{type(exc).__name__}: {str(exc)[:300]}"
+                error_type = type(exc).__name__
+            except Exception as exc:  # provider/network failure
+                logger.warning("skill step %s failed: %s", version.skill_key, type(exc).__name__)
+                error = f"{type(exc).__name__}: {str(exc)[:300]}"
+                error_type = type(exc).__name__
         degraded = output is None
+        if degraded and box["error_types"]:
+            # The generator turns a provider failure into fallback text, which then
+            # fails validation here; the provider's error type is the real cause.
+            error_type = box["error_types"][0]
+        usage = llm_usage.summarise(
+            box,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            outcome="skipped" if skip_llm else ("degraded" if degraded else "ok"),
+            error_type=error_type,
+            fallback_model=None if skip_llm else self.model_name,
+        )
         if output is None:
             output = fallback()
         return ExecutionResult(
@@ -164,6 +184,7 @@ class SkillExecutor:
             model=None if degraded else self.model_name,
             compiled=compiled,
             prompt_version=record.version,
+            usage=usage,
         )
 
 

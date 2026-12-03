@@ -139,6 +139,49 @@ class DeadlineInfo(BaseModel):
     risk: Optional[Literal["low", "medium", "high"]] = None
 
 
+class AssessmentItem(BaseModel):
+    """One source in an assertion's assessment: what it is and where it is."""
+
+    source_id: str
+    label: str = ""
+    source_type: Optional[str] = None
+    allowed_use: Optional[str] = None
+    document_id: Optional[str] = None
+    letter_id: Optional[str] = None
+    page_numbers: List[int] = Field(default_factory=list)
+    clause_number: Optional[str] = None
+    # governs / superseded / unresolved, when instruments share the clause.
+    precedence: Optional[str] = None
+    # The grounding status of the statements that cite it, worst first.
+    status: Optional[str] = None
+    note: Optional[str] = None
+
+
+class AssertionAssessment(BaseModel):
+    """The eleven-field contractual assessment of one assertion (Phase 2, M3).
+
+    An empty field always has a reason in ``none_found``.
+    """
+
+    assertion_id: str
+    incoming_assertion: str = ""
+    party: Optional[str] = None
+    party_basis: Optional[str] = None
+    provisions: List[AssessmentItem] = Field(default_factory=list)
+    supporting_evidence: List[AssessmentItem] = Field(default_factory=list)
+    contradicting_evidence: List[AssessmentItem] = Field(default_factory=list)
+    previous_position: List[AssessmentItem] = Field(default_factory=list)
+    missing_information: List[str] = Field(default_factory=list)
+    proposed_response: Optional[str] = None
+    proposed_paragraph_id: Optional[str] = None
+    citations: List[AssessmentItem] = Field(default_factory=list)
+    facts_requiring_confirmation: List[str] = Field(default_factory=list)
+    risks: List[str] = Field(default_factory=list)
+    none_found: Dict[str, str] = Field(default_factory=dict)
+    # "not_run" until the semantic verifier (M4) has rated the statements.
+    verifier: Optional[str] = None
+
+
 class PositionBoard(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
@@ -169,6 +212,8 @@ class PositionBoard(BaseModel):
     draft_run_id: Optional[str] = None
     # Per-sentence factual grounding of the composed draft (copied from the run).
     grounding: List[GroundingStatement] = Field(default_factory=list)
+    # Per-assertion contractual assessment of the composed draft (M3).
+    assessments: List[AssertionAssessment] = Field(default_factory=list)
     composing: bool = False
     last_error: Optional[str] = None
     # Set when the incoming text tripped the injection scan: no step on this
@@ -240,8 +285,34 @@ class ReplyParagraphOutput(BaseModel):
     residual_risks: List[str] = Field(default_factory=list)
 
 
+JudgeVerdict = Literal["supports", "partially", "contradicts", "insufficient"]
+
+
+class GroundingJudgement(BaseModel):
+    """The verifier's reading of one numbered statement against its passages."""
+
+    statement: int
+    verdict: JudgeVerdict = "insufficient"
+    attributed_party: Optional[str] = None
+    party_correct: Optional[bool] = None
+    dates_amounts_match: Optional[bool] = None
+    causation_supported: Optional[bool] = None
+    chronology_consistent: Optional[bool] = None
+    entitlement_supported: Optional[bool] = None
+    rationale: str = ""
+
+
+class GroundingJudgeOutput(BaseModel):
+    """`grounding_judge.v1`: one judgement per numbered statement of a paragraph."""
+
+    judgements: List[GroundingJudgement]
+    omitted_contrary_evidence: Optional[bool] = None
+    rationale: str = ""
+
+
 OUTPUT_SCHEMAS: Dict[str, type[BaseModel]] = {
     "letter_analysis.v1": LetterAnalysisOutput,
+    "grounding_judge.v1": GroundingJudgeOutput,
     "variation_evaluation.v1": VariationEvaluationOutput,
     "reply_paragraph.v1": ReplyParagraphOutput,
 }
@@ -270,6 +341,9 @@ class SkillStep(BaseModel):
     error: Optional[str] = None
     parent_step_ids: List[str] = Field(default_factory=list)
     model: Optional[str] = None
+    # Model usage of this step: counts, timings, outcome, error type, estimated
+    # cost. Never prompt or output text (services/llm_usage.py).
+    usage: Optional[Dict[str, Any]] = None
     created_by: Optional[str] = None
     created_at: datetime = Field(default_factory=now_utc)
     completed_at: Optional[datetime] = None

@@ -453,6 +453,60 @@ async def blocked_document_ids(db: Any, document_ids: Any) -> set:
     return blocked
 
 
+async def consumable_document_ids_in_workspace(
+    db: Any,
+    document_ids: Any,
+    *,
+    organization_id: Optional[str],
+    project_id: Optional[str],
+) -> set:
+    """The subset that EXISTS, belongs to this organisation and project, and is consumable.
+
+    The drafting-side companion of :func:`blocked_document_ids`. A drafting
+    consumer pushes this set into the store filter BEFORE retrieval, so a
+    candidate outside it is never scored, never ranked and never read. Here an
+    id that resolves to no canonical document is treated as blocked, not as an
+    orphan to let through: for evidence that will be quoted to a model, absence
+    of provenance is absence of authority.
+
+    Fails CLOSED: no organisation, no database, or a lookup error answers the
+    empty set, which callers must read as "retrieve nothing".
+    """
+    ids = [str(doc_id) for doc_id in (document_ids or []) if doc_id]
+    org = str(organization_id or "")
+    if not ids or not org or _collection(db, "documents") is None:
+        return set()
+
+    query_ids: list = []
+    for doc_id in ids:
+        query_ids.extend(document_id_candidates(doc_id))
+
+    eligible: set = set()
+    try:
+        cursor = db.documents.find(
+            {"_id": {"$in": query_ids}},
+            {
+                "_id": 1,
+                "organization_id": 1,
+                "project_id": 1,
+                "processing_status": 1,
+                "duplicate_status": 1,
+                "lifecycle_state": 1,
+            },
+        )
+        async for doc in cursor:
+            resolved = str(doc.get("_id") or "")
+            if not resolved or str(doc.get("organization_id") or "") != org:
+                continue
+            if project_id and str(doc.get("project_id") or "") != str(project_id):
+                continue
+            if is_consumable(doc):
+                eligible.add(resolved)
+    except Exception:
+        return set()  # cannot resolve -> nothing is provably eligible
+    return eligible
+
+
 async def resolvable_document_ids(db: Any, document_ids: Any) -> set:
     """The subset whose canonical Mongo document actually EXISTS.
 

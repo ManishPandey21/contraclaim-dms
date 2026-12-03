@@ -81,7 +81,7 @@ class DraftContextBuilder:
             )
 
         selected_document_ids, document_sources, comment_lines = await self._document_sources(
-            letter, request, org_id, project_id, warnings
+            letter, request, org_id, project_id, warnings, current_user
         )
         sources.extend(document_sources)
 
@@ -164,11 +164,37 @@ class DraftContextBuilder:
         org_id: str,
         project_id: str,
         warnings: List[str],
+        current_user: Any = None,
     ) -> Tuple[List[str], List[SourceEvidence], List[str]]:
         doc_ids = list(dict.fromkeys([str(x) for x in request.document_ids if x]))
         if not doc_ids:
             doc_ids = [str(x) for x in (getattr(letter, "context_document_ids", []) or []) if x]
-        docs = await self.document_service.get_documents_by_ids(doc_ids) if doc_ids else []
+        if doc_ids and not org_id:
+            # No organisation on the record being drafted: nothing to bound the
+            # documents by, so none are read.
+            warnings.append("Context documents skipped: the letter has no organisation.")
+            doc_ids = []
+        # Bounded by the actor's entitlement and the letter's own organisation
+        # and project INSIDE the query, and by publication authority before any
+        # row is parsed. A curated id list (the request's, or one stored on the
+        # letter by someone else) is not authority. Ids outside that bound
+        # vanish without a placeholder; the count is reported, never the ids.
+        docs = (
+            await self.document_service.get_documents_by_ids_in_scope(
+                doc_ids,
+                current_user,
+                organization_id=org_id,
+                project_id=project_id or None,
+            )
+            if doc_ids
+            else []
+        )
+        withheld = len(doc_ids) - len(docs)
+        if withheld:
+            warnings.append(
+                f"{withheld} selected context document(s) were not used: outside this letter's "
+                "organisation or project, not visible to you, deleted, or held from drafting."
+            )
         selected_ids: List[str] = []
         sources: List[SourceEvidence] = []
         comments: List[str] = []
