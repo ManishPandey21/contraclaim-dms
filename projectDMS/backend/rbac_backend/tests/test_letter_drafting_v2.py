@@ -122,6 +122,22 @@ class _FakeCollection:
     @staticmethod
     def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
         for key, value in query.items():
+            if key == "$or":
+                if not any(_FakeCollection._matches(doc, branch) for branch in value):
+                    return False
+                continue
+            if isinstance(value, dict) and value and all(op.startswith("$") for op in value):
+                present, actual = key in doc, doc.get(key)
+                for op, operand in value.items():
+                    if op == "$exists" and present != bool(operand):
+                        return False
+                    if op == "$ne" and actual == operand:
+                        return False
+                    if op == "$size" and not (isinstance(actual, list) and len(actual) == operand):
+                        return False
+                    if op not in {"$exists", "$ne", "$size"}:
+                        raise NotImplementedError(op)
+                continue
             if doc.get(key) != value:
                 return False
         return True

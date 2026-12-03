@@ -232,6 +232,9 @@ jobs:
           # Letter Bench pilot controls: rollout x RBAC x approval gate over real
           # JWT, PolicyService and Mongo (no dependency overrides).
           LETTER_BENCH_PILOT_MONGODB_URI: mongodb://localhost:27018/?replicaSet=rs0&directConnection=true
+          # Letter Bench approval: atomic, revision-bound approval, export and
+          # issue, and separation of duties with no admin exemption.
+          LETTER_BENCH_APPROVAL_MONGODB_URI: mongodb://localhost:27018/?replicaSet=rs0&directConnection=true
           ASSIGNMENT_ALERTS_MONGODB_URI: mongodb://localhost:27018/?replicaSet=rs0&directConnection=true
           # F1: notification email retry and SMTP connection reuse (real Mongo + in-process SMTP).
           NOTIFICATION_EMAIL_MONGODB_URI: mongodb://localhost:27018/?replicaSet=rs0&directConnection=true
@@ -256,6 +259,7 @@ jobs:
             backend/rbac_backend/tests/integration/test_enclosure_child_processing_mongo.py
             backend/rbac_backend/tests/integration/test_contract_master_policy_mongo.py
             backend/rbac_backend/tests/integration/test_letter_bench_pilot_mongo.py
+            backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py
             backend/rbac_backend/tests/integration/test_contract_master_routes_mongo.py
             backend/rbac_backend/tests/integration/test_contract_migration_claim_mongo.py
             backend/rbac_backend/tests/integration/test_contract_promotion_mongo.py

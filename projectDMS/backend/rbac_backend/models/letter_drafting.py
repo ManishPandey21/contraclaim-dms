@@ -238,11 +238,20 @@ class ApprovalStep(BaseModel):
     approved_by: Optional[str] = None
     approved_at: datetime = Field(default_factory=now_utc)
     comment: Optional[str] = Field(default=None, max_length=2000)
+    # The exact revision this step approved. A step without a fingerprint was
+    # recorded before approvals were bound to a revision and approves nothing.
+    run_id: Optional[str] = None
+    board_version: Optional[int] = None
+    draft_hash: Optional[str] = None
+    revision_fingerprint: Optional[str] = None
 
 
 class ApproveStageRequest(BaseModel):
     stage: ApprovalStage
     comment: Optional[str] = Field(default=None, max_length=2000)
+    # Optional: the revision the approver was looking at. A mismatch is a 409.
+    expected_draft_hash: Optional[str] = Field(default=None, min_length=64, max_length=64)
+    expected_board_version: Optional[int] = Field(default=None, ge=0)
 
 
 class ProbingQuestion(BaseModel):

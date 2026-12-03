@@ -5,10 +5,11 @@ import hashlib
 import json
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from bson import Binary, ObjectId
-from pymongo.errors import DuplicateKeyError
+from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError, OperationFailure, PyMongoError
 
 from ...models.letter_drafting import (
     DraftEvidenceSnapshot,
@@ -23,6 +24,41 @@ from ...models.letter_drafting import (
     DraftMode,
     DraftRun,
 )
+
+
+class RevisionConflict(Exception):
+    """The run or its Bench board changed between the checks and the commit."""
+
+
+#: Mongo's "transactions need a replica set" refusal (IllegalOperation).
+_NO_TRANSACTIONS = 20
+#: WriteConflict: a concurrent writer touched a document this transaction wrote.
+_WRITE_CONFLICT = 112
+
+
+def revision_guard(run: DraftRun, statuses: List[str]) -> Dict[str, Any]:
+    """A filter that matches ``run`` only while it is exactly as it was read.
+
+    Every governed transition (approve, export, issue) commits with this
+    filter, so a concurrent approval, edit, recompose or status change between
+    the checks and the write makes the write match nothing.
+    """
+    text = run.draft_artifact.draft_letter if run.draft_artifact else None
+    guard: Dict[str, Any] = {
+        "letter_id": str(run.letter_id),
+        "run_id": str(run.run_id),
+        "status": {"$in": list(statuses)},
+        "draft_artifact.draft_letter": text,
+        "plan": run.plan,
+        "board_version": run.board_version,
+        "assigned_reviewer_id": run.assigned_reviewer_id,
+        "updated_at": run.updated_at,
+        # A run read without a state_version (pre-v3 record) reads as 0.
+        "state_version": run.state_version if run.state_version else {"$in": [0, None]},
+    }
+    count = len(run.approvals or [])
+    guard["approvals"] = {"$size": count} if count else {"$in": [[], None]}
+    return guard
 
 
 class DraftRunRepository:
@@ -105,6 +141,148 @@ class DraftRunRepository:
         if not getattr(result, "modified_count", 0):
             return None
         return await self.get(letter_id, run_id)
+
+    async def _atomically(self, apply: Callable[[Any], Awaitable[Any]]) -> Any:
+        """Run ``apply`` in one transaction; ``None`` when it lost a race.
+
+        On a deployment without transactions (a standalone mongod in local
+        development) each write is still a single-document compare-and-set,
+        but the Bench fence and the letter lock are not joined to it.
+        """
+        client = getattr(self.db, "client", None)
+        try:
+            if client is None or not hasattr(client, "start_session"):
+                return await apply(None)
+            try:
+                async with await client.start_session() as session:
+                    async with session.start_transaction():
+                        return await apply(session)
+            except OperationFailure as exc:
+                if exc.code != _NO_TRANSACTIONS:
+                    raise
+                return await apply(None)
+        except RevisionConflict:
+            return None
+        except PyMongoError as exc:
+            if getattr(exc, "code", None) == _WRITE_CONFLICT or (
+                hasattr(exc, "has_error_label") and exc.has_error_label("TransientTransactionError")
+            ):
+                return None
+            raise
+
+    async def _fence_board(
+        self, letter_id: str, run_id: str, board_version: Optional[int], session: Any
+    ) -> None:
+        """Hold the Bench board at the version the checks read, or conflict.
+
+        The write joins the board to the transaction: a Bench edit that landed
+        after the checks makes this match nothing, and one that comes later is
+        ordered after the commit (and so voids the approval it follows).
+        """
+        if board_version is None:
+            return
+        kwargs = {"session": session} if session is not None else {}
+        result = await self.db["letter_position_boards"].update_one(
+            {
+                "letter_id": str(letter_id),
+                "board_version": int(board_version),
+                "stage": "composed",
+                "draft_run_id": str(run_id),
+            },
+            {"$set": {"approval_fence": {"run_id": str(run_id), "at": datetime.now(timezone.utc)}}},
+            **kwargs,
+        )
+        if not getattr(result, "matched_count", 0):
+            raise RevisionConflict()
+
+    async def commit_approval(
+        self,
+        letter_id: str,
+        expected: DraftRun,
+        step: Any,
+        fields: Dict[str, Any],
+        statuses: List[str],
+        *,
+        finalize: bool = False,
+        board_version: Optional[int] = None,
+    ) -> Optional[tuple[DraftRun, Optional[int]]]:
+        """Append one approval step to exactly the revision that was checked.
+
+        ``None`` when the run (or its Bench board) changed since ``expected``
+        was read, including a concurrent approval of the same stage. The final
+        stage also locks the letter's approved version in the same transaction.
+        """
+        now = datetime.now(timezone.utc)
+        payload = {
+            key: value.model_dump(exclude_none=True) if hasattr(value, "model_dump") else value
+            for key, value in fields.items()
+        }
+        payload["updated_at"] = now
+        update = {
+            "$push": {"approvals": step.model_dump(exclude_none=True)},
+            "$set": payload,
+            "$inc": {"state_version": 1},
+        }
+
+        async def apply(session: Any) -> tuple[DraftRun, Optional[int]]:
+            kwargs = {"session": session} if session is not None else {}
+            await self._fence_board(letter_id, expected.run_id, board_version, session)
+            doc = await self.collection.find_one_and_update(
+                revision_guard(expected, statuses),
+                update,
+                return_document=ReturnDocument.AFTER,
+                **kwargs,
+            )
+            if not doc:
+                raise RevisionConflict()
+            run = DraftRun(**doc)
+            version: Optional[int] = None
+            if finalize:
+                version = await self._accept_draft_document(
+                    letter_id, run, step.approved_by, lock=True, session=session
+                )
+            return run, version
+
+        return await self._atomically(apply)
+
+    async def commit_transition(
+        self,
+        letter_id: str,
+        expected: DraftRun,
+        statuses: List[str],
+        fields: Dict[str, Any],
+        *,
+        board_version: Optional[int] = None,
+        also: Optional[Callable[[DraftRun, Any], Awaitable[None]]] = None,
+    ) -> Optional[DraftRun]:
+        """Move exactly the revision that was checked to a new status (export, issue).
+
+        ``also`` runs inside the same transaction with the updated run, for a
+        write that must land with the transition or not at all.
+        """
+        now = datetime.now(timezone.utc)
+        payload = dict(fields)
+        payload["updated_at"] = now
+        if "status" in payload and "completed_at" not in payload:
+            payload["completed_at"] = now
+
+        async def apply(session: Any) -> DraftRun:
+            kwargs = {"session": session} if session is not None else {}
+            await self._fence_board(letter_id, expected.run_id, board_version, session)
+            doc = await self.collection.find_one_and_update(
+                revision_guard(expected, statuses),
+                {"$set": payload, "$inc": {"state_version": 1}},
+                return_document=ReturnDocument.AFTER,
+                **kwargs,
+            )
+            if not doc:
+                raise RevisionConflict()
+            run = DraftRun(**doc)
+            if also is not None:
+                await also(run, session)
+            return run
+
+        return await self._atomically(apply)
 
     async def latest(self, letter_id: str, mode: Optional[DraftMode] = None) -> Optional[DraftRun]:
         query: Dict[str, Any] = {"letter_id": str(letter_id)}
@@ -460,15 +638,26 @@ class DraftRunRepository:
         *,
         lock: bool = False,
         session: Any = None,
+        refuse_locked: bool = False,
     ) -> int:
+        """Bind ``run`` to a letter version, compare-and-set on the version list.
+
+        The version list is read, extended and written back; the write only
+        lands if the list still has the length that was read, so two accepts
+        landing together cannot overwrite each other's version. With
+        ``refuse_locked`` the write also refuses a letter whose approved
+        version is locked. Either refusal raises :class:`RevisionConflict`.
+        """
         find_kwargs = {"session": session} if session is not None else {}
         existing = await self.db.letters.find_one(
             {"_id": ObjectId(letter_id)},
-            {"draft_versions": 1},
+            {"draft_versions": 1, "approved_version_locked": 1},
             **find_kwargs,
         )
         if not existing:
             raise RuntimeError("Letter disappeared while accepting draft")
+        if refuse_locked and existing.get("approved_version_locked"):
+            raise RevisionConflict()
         original_versions = list(existing.get("draft_versions", []) or [])
         versions = [dict(version) for version in original_versions]
         last_version = 0
@@ -539,11 +728,16 @@ class DraftRunRepository:
                 }
             )
         update_kwargs = {"session": session} if session is not None else {}
-        await self.db.letters.update_one(
-            {"_id": ObjectId(letter_id)},
-            {"$set": update},
-            **update_kwargs,
-        )
+        guard: Dict[str, Any] = {"_id": ObjectId(letter_id)}
+        if original_versions:
+            guard["draft_versions"] = {"$size": len(original_versions)}
+        else:
+            guard["$or"] = [{"draft_versions": {"$exists": False}}, {"draft_versions": {"$size": 0}}]
+        if refuse_locked:
+            guard["approved_version_locked"] = {"$ne": True}
+        result = await self.db.letters.update_one(guard, {"$set": update}, **update_kwargs)
+        if result.matched_count == 0:
+            raise RevisionConflict()
         return version_number
 
     async def accept_draft(
@@ -553,6 +747,7 @@ class DraftRunRepository:
         accepted_by: Optional[str],
         *,
         lock: bool = False,
+        refuse_locked: bool = False,
     ) -> int:
         """Idempotently bind one run to one letter version in a single write."""
         return await self._accept_draft_document(
@@ -560,60 +755,8 @@ class DraftRunRepository:
             run,
             accepted_by,
             lock=lock,
+            refuse_locked=refuse_locked,
         )
-
-    async def finalize_draft_approval(
-        self,
-        letter_id: str,
-        run: DraftRun,
-        approvals: List[Any],
-        approved_by: Optional[str],
-        approved_at: datetime,
-    ) -> tuple[DraftRun, int]:
-        """Atomically lock the letter artifact and approve its governed run."""
-
-        fields = {
-            "approvals": [
-                item.model_dump(exclude_none=True) if hasattr(item, "model_dump") else item
-                for item in approvals
-            ],
-            "approval_status": "approved",
-            "status": "approved",
-            "approved_by": approved_by,
-            "approved_at": approved_at,
-            "updated_at": approved_at,
-            "completed_at": approved_at,
-        }
-        client = getattr(self.db, "client", None)
-        if client is None or not hasattr(client, "start_session"):
-            version = await self._accept_draft_document(
-                letter_id, run, approved_by, lock=True
-            )
-            await self.collection.update_one(
-                {"letter_id": str(letter_id), "run_id": str(run.run_id)},
-                {"$set": fields},
-            )
-        else:
-            async with await client.start_session() as session:
-                async with session.start_transaction():
-                    version = await self._accept_draft_document(
-                        letter_id,
-                        run,
-                        approved_by,
-                        lock=True,
-                        session=session,
-                    )
-                    result = await self.collection.update_one(
-                        {"letter_id": str(letter_id), "run_id": str(run.run_id)},
-                        {"$set": fields},
-                        session=session,
-                    )
-                    if not getattr(result, "matched_count", 0):
-                        raise RuntimeError("Draft run disappeared during final approval")
-        updated = await self.get(letter_id, run.run_id)
-        if not updated:
-            raise RuntimeError("Approved draft run could not be reloaded")
-        return updated, version
 
     async def lock_approved_draft_version(
         self,
