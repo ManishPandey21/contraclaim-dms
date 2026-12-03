@@ -36,6 +36,7 @@ from ...models.letter_drafting import (
     DraftExecutionEffect,
     ForceV2FallbackRequest,
 )
+from .approval_binding import with_contributors
 from .drafting_queue import get_drafting_queue
 from .context import DraftContextBuilder
 from .generator import DraftGenerator
@@ -650,6 +651,7 @@ class LangGraphDraftingEngine:
             "context_bundle": generated.context_bundle,
             "plan": generated.plan,
             "draft_artifact": generated.draft_artifact,
+            "contributors": with_contributors(run.contributors, generated.created_by, generated.contributors),
             "source_integrity_summary": generated.source_integrity_summary,
             "guardrail_report": generated.guardrail_report,
             "evidence_ledger": generated.evidence_ledger,

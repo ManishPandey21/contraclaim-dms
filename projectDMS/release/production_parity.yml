@@ -64,6 +64,40 @@ required_tests:
     ci_must_run:
       - backend/rbac_backend/tests/integration/test_letter_bench_pilot_mongo.py
 
+  - id: letter-bench-atomic-approval
+    control: >-
+      Each approval names the run, board version and draft content it approves
+      and is committed atomically against exactly that revision; a later
+      material change voids it. Export and issue commit only against the
+      approved revision. Drafter, reviewer and final approver are three
+      different people, with no drafting.admin or Super Admin exemption, on
+      every approval path.
+    source: "Letter Bench atomic approval and separation of duties (not yet in production)"
+    tests:
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_two_reviewers_racing_for_one_stage_exactly_one_wins
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_two_final_approvers_racing_exactly_one_locks_the_letter
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_a_bench_edit_landing_during_approval_is_not_approved
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_a_plan_edit_landing_during_approval_is_not_approved
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_an_approval_names_the_revision_it_approved
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_a_material_change_after_approval_invalidates_it
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_a_newer_compose_makes_the_older_run_stale
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_a_withdrawn_source_holds_every_later_stage
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_the_drafter_cannot_approve_as_reviewer_or_final_approver
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_drafting_admin_is_no_exemption_from_separation_of_duties
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_drafting_admin_cannot_approve_twice_in_one_chain
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_super_admin_is_no_exemption_from_separation_of_duties
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_the_legacy_approve_endpoint_walks_the_same_gate
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_export_refuses_a_draft_changed_after_approval
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_an_edit_landing_during_export_is_not_exported
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_an_approved_draft_exports_and_issues_once
+      - backend/rbac_backend/tests/test_letter_drafting_approval_sod.py::test_a_run_changed_between_check_and_commit_is_not_approved
+      - backend/rbac_backend/tests/test_letter_drafting_approval_sod.py::test_drafting_admin_cannot_approve_its_own_draft
+      - backend/rbac_backend/tests/test_letter_drafting_approval_sod.py::test_the_wizard_workflow_applies_the_same_separation
+      - backend/rbac_backend/tests/test_letter_drafting_approval_sod.py::test_accept_draft_has_no_drafting_admin_self_approval
+      - backend/rbac_backend/tests/test_letter_drafting_approval_sod.py::test_a_legacy_unbound_chain_cannot_be_exported
+    ci_must_run:
+      - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py
+
   - id: letter-bench-grounding
     control: Facts in a draft are checked against the evidence; invented, contradicted and placeholder facts are flagged.
     source: "d090a281 / #117, prod 2026-11-29"

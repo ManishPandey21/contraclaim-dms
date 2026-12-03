@@ -81,7 +81,7 @@ class _FakeCollection:
             matches.sort(key=lambda item: item.get(key), reverse=direction < 0)
         return dict(matches[0]) if matches else None
 
-    def find(self, query: Dict[str, Any]):
+    def find(self, query: Dict[str, Any], projection: Any = None):
         return _FakeCursor([doc for doc in self.docs if self._matches(doc, query)])
 
     async def update_one(self, query: Dict[str, Any], update: Dict[str, Any], **kwargs: Any):
@@ -122,6 +122,22 @@ class _FakeCollection:
     @staticmethod
     def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
         for key, value in query.items():
+            if key == "$or":
+                if not any(_FakeCollection._matches(doc, branch) for branch in value):
+                    return False
+                continue
+            if isinstance(value, dict) and value and all(op.startswith("$") for op in value):
+                present, actual = key in doc, doc.get(key)
+                for op, operand in value.items():
+                    if op == "$exists" and present != bool(operand):
+                        return False
+                    if op == "$ne" and actual == operand:
+                        return False
+                    if op == "$size" and not (isinstance(actual, list) and len(actual) == operand):
+                        return False
+                    if op not in {"$exists", "$ne", "$size"}:
+                        raise NotImplementedError(op)
+                continue
             if doc.get(key) != value:
                 return False
         return True
@@ -141,6 +157,7 @@ class _FakeDB:
         self.letter_draft_shadow_comparisons = _FakeCollection()
         self.issued_letters = _FakeCollection()
         self.letters = _FakeCollection()
+        self.letter_position_boards = _FakeCollection()
         self.users = _FakeCollection()
         self.prompt_templates = _FakeCollection()
         self.app_settings = _FakeCollection()
