@@ -93,7 +93,7 @@ def decorate(ins: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, A
 
 def insurance_summary(items: List[Dict[str, Any]], now: Optional[datetime] = None) -> Dict[str, Any]:
     now = now or datetime.utcnow()
-    out = {k: 0 for k in ("total", "active", "expiring_soon", "expired", "missing")}
+    out: Dict[str, Any] = {k: 0 for k in ("total", "active", "expiring_soon", "expired", "missing")}
     total_sum = 0.0
     for ins in items:
         out["total"] += 1

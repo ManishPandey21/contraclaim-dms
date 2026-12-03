@@ -20,6 +20,72 @@ Alert state is stored on the record as `{drafter,reviewer,overdue}_alert_*`
 `lease_token`, `lease_until`, `requeued_at`, `requeued_by`). A success removes
 it.
 
+## Notification emails: connection reuse and retry (F1)
+
+On 2026-12-02 the 08:15 UTC key-date scan emailed 31 notifications to four
+recipients each. Every email opened its own connection and logged in, about
+two logins a second. After 112 sends, four consecutive logins were closed by
+the provider during AUTH (`SMTPServerDisconnected`, no reply code). The shared
+circuit opened and deferred eight more, and all 12 were marked `failed` with no
+retry. The provider gave no reply code, so a login-rate limit is the most
+likely cause, but not proven; a credential rejection would have answered 535,
+and a sending quota would refuse the message, not the login.
+
+Since the fix:
+
+* One authenticated connection per server and credential is reused, so the
+  same burst needs three logins (`smtp_session_pool.py`). Tenants and replaced
+  credentials never share a connection. Limits are `SMTP_REUSE_MAX_MESSAGES`,
+  `SMTP_REUSE_MAX_LIFETIME_SECONDS`, `SMTP_REUSE_IDLE_SECONDS` and
+  `SMTP_SEND_INTERVAL_SECONDS` (see `.env.example`).
+* A notification email that fails for a reason that may clear is `deferred`
+  in `notification_delivery_logs`, not `failed`. The 30-second background loop
+  retries it (`notification_email_retry.py`) under a lease, with backoff and
+  jitter, until `NOTIFICATION_EMAIL_MAX_ATTEMPTS` charged attempts or
+  `NOTIFICATION_EMAIL_RETRY_WINDOW_HOURS`, whichever comes first. Circuit-open
+  deferrals make no attempt and are not counted.
+* Rows written before the fix are never replayed: the recovery pass only
+  takes rows carrying `retry_schema: 1`, which only the fixed code writes.
+  The 12 reminders lost on 2026-12-02 (and any older `failed` or `pending`
+  row) are not resent unless an operator decides to.
+* Leases: the inline send holds the row's lease from creation; the recovery
+  pass takes a row only once its lease has expired. Immediately before
+  transmitting, the holder renews the lease by compare-and-set on its token;
+  if another worker took the row over, it does not send. Outcomes are written
+  only under the holder's token.
+* Uncertain delivery: aiosmtplib sends DATA, the body and the final dot as one
+  call, so a connection lost (or timed out) after DATA began may follow an
+  acceptance the client never heard. Such a send is `delivery_uncertain`: the
+  pool never resends it on its own. The retry pass resends it at most
+  `NOTIFICATION_EMAIL_MAX_UNCERTAIN_RESENDS` times (default 1, so at most one
+  duplicate), then marks it `failed` with `delivery_uncertain`. A row claimed
+  with `in_flight_at` still set (its sender died mid-transmission) is counted
+  the same way (`attempts[].path = recovery-crash`). A connection lost before
+  DATA (e.g. a reused connection the server had closed) submitted nothing and
+  is resent once on a new connection. Delivery is at least once within these
+  limits, never exactly once. Assignment alerts (`assignment_alerts.py`) treat
+  `delivery_uncertain` like a transient failure, so their duplicates are
+  bounded by `ALERT_MAX_ATTEMPTS`; the outcome is kept in `last_result`.
+* Before every retry the recipient and the reminder are checked again
+  (`retry_block_reason`); a failed check marks the row `skipped` with one of
+  `recipient_removed`, `notification_expired`, `recipient_inactive`,
+  `recipient_out_of_scope`, `resource_missing`, `reminder_obsolete` (the
+  key date was achieved or moved, the guarantee released, the policy renewed,
+  the claim closed: the scanner's own rule no longer fires that reminder) or
+  `preference_disabled`. The in-app notification is not changed.
+
+To see what is waiting:
+
+```
+db.notification_delivery_logs.aggregate([
+  {$match: {channel: "email", status: {$in: ["pending", "deferred"]}}},
+  {$group: {_id: {status: "$status", last: "$last_result"}, n: {$sum: 1},
+            oldest: {$min: "$created_at"}}}])
+```
+
+Each row's `attempts` array holds its last 20 outcomes with the path
+(`inline` or `recovery`).
+
 ## Checks
 
 ```bash
