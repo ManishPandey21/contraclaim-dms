@@ -730,8 +730,11 @@ ACCESS_EXPECTED: dict[str, tuple[dict[str, Any], str, str]] = {
     "staff_billing": (
         {"roles": ["contraclaim_billing_admin"], "account_type": "contraclaim_staff"}, "billing.plan.view", "Y--Y-"
     ),
+    "billing_admin_of_one_organisation": (
+        {"roles": ["contraclaim_billing_admin"], "organization_id": ORG_A}, "billing.plan.view", "Y----"
+    ),
     "staff_with_a_tenant_role": (
-        {"roles": ["contraclaim_billing_admin", "orgadmin"], "organization_id": ORG_A}, "dms.variation.edit", "YYY--"
+        {"roles": ["contraclaim_billing_admin", "orgadmin"]}, "dms.variation.edit", "-----"
     ),
     "staff_allocated_to_b1": (
         {"roles": ["contraclaim_expert_drafter"], "account_type": "contraclaim_staff", "organizations": []},
