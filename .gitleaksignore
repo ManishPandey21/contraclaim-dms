@@ -16,3 +16,5 @@
 4bcb78a291dab1863c47fb700505fe1dbee28f41:projectDMS/backend/rbac_backend/tests/test_ci_static_gates.py:generic-api-key:292
 1d03104cfc1dac058fbbc9df115bc10f691ad7f6:projectDMS/backend/rbac_backend/tests/test_evidence_secret_scan.py:generic-api-key:102
 1d03104cfc1dac058fbbc9df115bc10f691ad7f6:projectDMS/backend/rbac_backend/tests/test_evidence_secret_scan.py:generic-api-key:159
+# Phase 4B test fixture string (not a credential) in a historical commit of the readings suite
+d5014c61540a7ce91ffdc967f743f01a2f7e6055:projectDMS/backend/rbac_backend/tests/integration/test_claim_arbitration_readings_mongo.py:generic-api-key:57

@@ -79,8 +79,10 @@ PUBLISH_ROUTES = [
     ("get", "/api/skills/admin", None),
     ("post", "/api/skills/import", "multipart"),
     ("post", "/api/skills/indian-infra-variations/versions/9.9.9/publish",
-     {"eval_report": {"suite": "golden", "score": 1, "threshold": 0.8, "case_count": 5}}),
+     {"eval_run_id": "run-1"}),  # Phase 4B: publication names a server-side run
     ("post", "/api/skills/indian-infra-variations/versions/9.9.9/deprecate", None),
+    # Phase 4B server-side evaluation: spends model budget on a system skill.
+    ("post", "/api/skills/indian-infra-variations/versions/9.9.9/eval-runs", {"note": "authority check"}),
 ]
 BIND = ("put", "/api/skills/bindings", {"organization_id": "org1", "skill_key": "indian-infra-variations"})
 
