@@ -10,7 +10,7 @@ counts. Authorization/scope is enforced by the router via PolicyService.
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar, cast
 
 from ..core.database import get_database
 from ..models.key_date import (
@@ -471,10 +471,12 @@ class KeyDateService:
         week = payload.get("contractual_week_number") or milestone.get("contractual_week_number")
         if payload.get("contractual_week_number") or payload.get("project_start_date"):
             start, basis = await self._start_and_basis(
-                milestone.get("project_id"), payload.get("project_start_date"), milestone.get("organization_id"),
+                cast(str, milestone.get("project_id")),
+                payload.get("project_start_date"),
+                milestone.get("organization_id"),
                 milestone.get("contract_id"),
             )
-            calc = calculate_key_date(start, week, basis)
+            calc = calculate_key_date(start, cast(int, week), basis)
             update["calculated_key_date"] = calc
             if int(milestone.get("current_revision") or 0) == 0:
                 update["current_approved_key_date"] = calc
