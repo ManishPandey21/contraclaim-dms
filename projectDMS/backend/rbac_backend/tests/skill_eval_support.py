@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 from rbac_backend.models.skill import SkillVersion
 from rbac_backend.services.skills.approvals import manifest_policy_hash
@@ -88,6 +88,21 @@ def use_suite_store(monkeypatch: Any, skill_key: str, suite: Optional[Dict[str, 
     (directory / f"{skill_key}.json").write_text(json.dumps(suite or synthetic_suite(skill_key)), encoding="utf-8")
     monkeypatch.setattr(settings, "SKILL_EVAL_SUITE_DIR", str(directory))
     return directory
+
+
+def admit_to_skill_registry(monkeypatch: Any, *organizations: str, users: Iterable[str] = ()) -> None:
+    """Open the rollout that guards every /skills route, for these organisations only.
+
+    Canary, never primary: whoever is not named stays refused by the real gate
+    (``routers.skills.require_bench_rollout``), and the permission checks behind it
+    are untouched. With ``users``, only those users of the organisations are admitted.
+    """
+    from rbac_backend.core.config import settings
+
+    monkeypatch.setattr(settings, "LETTER_BENCH_ROLLOUT_MODE", "canary")
+    monkeypatch.setattr(settings, "LETTER_BENCH_CANARY_TENANT_IDS", ",".join(organizations))
+    monkeypatch.setattr(settings, "LETTER_BENCH_CANARY_USER_IDS", ",".join(users))
+    monkeypatch.setattr(settings, "LETTER_BENCH_CANARY_PROJECT_IDS", "")
 
 
 async def stored_run(db: Any, record: SkillVersion, recorded_by: str = "evaluator", passed: bool = True) -> SkillEvalRun:

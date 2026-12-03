@@ -35,9 +35,11 @@ from rbac_backend.services.skills.executor import ExecutionResult
 from rbac_backend.services.skills.system_skills import CLAIMS_SKILL_KEY
 from rbac_backend.tests.integration.test_claim_routes_real_deps_mongo import _env
 from rbac_backend.tests.integration.test_skill_publication_transactions_mongo import _draft
+from rbac_backend.tests.integration.test_variation_relationships_cl2_mongo import ORG_A, ORG_B, PROJ_A1, PROJ_B1
 from rbac_backend.tests.reviewer_assignment_helpers import hold_platform
 from rbac_backend.tests.skill_eval_support import (
     ELEMENTS,
+    admit_to_skill_registry,
     ready_matters,
     synthetic_matter,
     synthetic_suite,
@@ -84,6 +86,8 @@ def _scripted(outputs: Dict[str, Dict[str, Any]], calls: List[str]):
 async def _ready(env: Any, monkeypatch: Any, outputs: Dict[str, Dict[str, Any]] | None = None) -> List[str]:
     RateLimiter._shared_user_requests.clear()
     RateLimiter._shared_buckets.clear()
+    # Super Admin passes the canary gate from outside any organisation; the reviewer is named in it.
+    admit_to_skill_registry(monkeypatch, ORG_A, users=("user-project_user",))
     await seed_identities(env.db, False)
     await apply_indexes(env.db, False)
     calls: List[str] = []
@@ -369,5 +373,114 @@ def test_the_index_migration_changes_no_run_or_approval_and_serves_the_listing(m
             assert "skill_eval_run_version_time" in json.dumps(plan["queryPlanner"]["winningPlan"], default=str)
             listed = await env.call("GET", EVALUATOR, f"{PATH}/eval-runs")
             assert [item["_id"] for item in listed.json()] == [made.json()["_id"]]
+
+    _run(scenario())
+
+
+# ------------------------- the rollout gate in front of skill administration
+
+NOT_ENABLED = "The Letter Bench is not enabled"
+SKILL_ADMIN = ["drafting.skill.read", "drafting.skill.publish", "drafting.skill.bind"]
+
+
+async def _actor(env: Any, name: str, permissions: List[str], org: str = ORG_A, project: str = PROJ_A1) -> None:
+    await env.db.roles.insert_one(
+        {"_id": f"role-{name}", "name": f"role-{name}", "permissions": permissions, "scope": "organization",
+         "organization_id": org, "is_active": True, "is_system": False}
+    )
+    await env.db.users.insert_one(
+        {"_id": f"user-{name}", "email": f"{name}@example.com", "username": name, "disabled": False,
+         "account_type": "client_user", "organizations": [], "roles": [f"role-{name}"],
+         "organization_id": org, "projects": [project]}
+    )
+
+
+async def _administer(env: Any, persona: str) -> Dict[str, Any]:
+    """Every way of administering a system skill, as ``persona``."""
+    binding = {"organization_id": ORG_A, "skill_key": CLAIMS_SKILL_KEY, "enabled": False}
+    return {
+        "admin list": await env.call("GET", persona, "/api/skills/admin"),
+        "evaluate": await env.call("POST", persona, f"{PATH}/eval-runs", json={}),
+        "publish": await env.call("POST", persona, f"{PATH}/publish", json={"eval_run_id": "any-run"}),
+        "deprecate": await env.call("POST", persona, f"{PATH}/deprecate"),
+        "bind": await env.call("PUT", persona, "/api/skills/bindings", json=binding),
+    }
+
+
+async def _nothing_changed(env: Any, calls: List[str]) -> None:
+    assert calls == [] and await env.db[SKILL_EVAL_RUNS].count_documents({}) == 0
+    assert await env.db.skill_bindings.count_documents({}) == 0
+    assert (await env.db.skill_versions.find_one({"skill_key": CLAIMS_SKILL_KEY, "version": VERSION}))["status"] == "draft"
+
+
+def test_with_the_rollout_off_nobody_administers_skills_whatever_they_hold(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            from rbac_backend.core.config import settings
+
+            calls = await _ready(env, monkeypatch)
+            await _actor(env, "skill_admin", [*SKILL_ADMIN, "drafting.admin"])
+            await _actor(env, "wildcard", ["*"])
+            await _actor(env, "drafting_admin", ["drafting.admin"])
+            monkeypatch.setattr(settings, "LETTER_BENCH_ROLLOUT_MODE", "off")
+            for persona in ("skill_admin", "wildcard", "drafting_admin", "superadmin"):
+                for action, response in (await _administer(env, persona)).items():
+                    assert response.status_code == 404 and NOT_ENABLED in response.text, (persona, action, response.text[:200])
+            # A reviewer named for the pack is refused too.
+            await hold_platform(env.db, SimpleNamespace(id="user-project_user", roles=[LEGAL]))
+            queue = await env.call("GET", "project_user", "/api/skills/review-queue")
+            assert queue.status_code == 404 and NOT_ENABLED in queue.text
+            await _nothing_changed(env, calls)
+
+    _run(scenario())
+
+
+def test_in_a_pilot_outsiders_are_refused_and_drafting_admin_is_not_skill_admin(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            calls = await _ready(env, monkeypatch)
+            # Same organisation, same permissions: only being named in the pilot differs.
+            await _actor(env, "outsider", [*SKILL_ADMIN, "drafting.admin"])
+            await _actor(env, "wildcard_outsider", ["*"])
+            await _actor(env, "drafting_admin", ["drafting.admin"])
+            admit_to_skill_registry(monkeypatch, ORG_A, users=("user-drafting_admin",))
+            for persona in ("outsider", "wildcard_outsider"):
+                for action, response in (await _administer(env, persona)).items():
+                    assert response.status_code == 404 and NOT_ENABLED in response.text, (persona, action, response.text[:200])
+            # Admitted by the rollout, refused by the explicit skill-administration permission.
+            for action, response in (await _administer(env, "drafting_admin")).items():
+                assert response.status_code == 403 and "Administering skills requires" in response.text, (
+                    action, response.status_code, response.text[:200])
+            await _nothing_changed(env, calls)
+            # Control: the same outsider, once named, administers skills through the explicit permission.
+            admit_to_skill_registry(monkeypatch, ORG_A, users=("user-outsider",))
+            listed = await env.call("GET", "outsider", "/api/skills/admin", params={"organization_id": ORG_A})
+            made = await env.call("POST", "outsider", f"{PATH}/eval-runs", json={})
+            assert (listed.status_code, made.status_code) == (200, 201), (listed.text[:200], made.text[:200])
+
+    _run(scenario())
+
+
+def test_another_tenants_skill_administrator_is_refused_here(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            calls = await _ready(env, monkeypatch)
+            await _actor(env, "foreign", [*SKILL_ADMIN, "drafting.admin"], org=ORG_B, project=PROJ_B1)
+            binding = {"organization_id": ORG_A, "skill_key": CLAIMS_SKILL_KEY, "enabled": False}
+            # Outside the pilot, naming the pilot organisation in a header admits nobody.
+            admit_to_skill_registry(monkeypatch, ORG_A)
+            headers = {**env.headers("foreign", PROJ_B1), "X-Org-Id": ORG_A}
+            claimed = await env.client.put("/api/skills/bindings", headers=headers, json=binding)
+            assert claimed.status_code in (403, 404), claimed.text[:200]
+            plain = await env.call("PUT", "foreign", "/api/skills/bindings", project=PROJ_B1, json=binding)
+            assert plain.status_code == 404 and NOT_ENABLED in plain.text, plain.text[:200]
+            # With both organisations in the pilot the tenant boundary itself refuses.
+            admit_to_skill_registry(monkeypatch, ORG_A, ORG_B)
+            own = await env.call("GET", "foreign", "/api/skills", project=PROJ_B1, params={"organization_id": ORG_B})
+            assert own.status_code == 200, own.text[:200]
+            read = await env.call("GET", "foreign", "/api/skills", project=PROJ_B1, params={"organization_id": ORG_A})
+            bind = await env.call("PUT", "foreign", "/api/skills/bindings", project=PROJ_B1, json=binding)
+            assert (read.status_code, bind.status_code) == (403, 403), (read.text[:200], bind.text[:200])
+            await _nothing_changed(env, calls)
 
     _run(scenario())

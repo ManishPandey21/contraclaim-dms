@@ -39,7 +39,7 @@ from rbac_backend.services.reviewer_assignments import (
 from rbac_backend.services.skills.approvals import SkillApprovalService
 from rbac_backend.tests.integration.test_claim_routes_real_deps_mongo import _env
 from rbac_backend.tests.integration.test_skill_publication_transactions_mongo import REPORT, _draft
-from rbac_backend.tests.skill_eval_support import stored_run, use_suite_store
+from rbac_backend.tests.skill_eval_support import admit_to_skill_registry, stored_run, use_suite_store
 from rbac_backend.tests.integration.test_variation_relationships_cl2_mongo import ORG_A, ORG_B, PROJ_A1, PROJ_A2
 from rbac_backend.tests.reviewer_assignment_helpers import assignment_document
 from rbac_backend.utils.rate_limiter import RateLimiter
@@ -83,6 +83,11 @@ def _project(user: str, role: str = QUANTUM, project: str = PROJ_A1, **extra: An
         "user_id": user, "role_key": role, "scope_type": "project", "project_id": project,
         "reason": "Quantum reviewer on this project", **extra,
     }
+
+
+def _pilot(monkeypatch: Any) -> None:
+    """The reviewer's journey runs inside a pilot naming the reviewer and the stranger, nobody else."""
+    admit_to_skill_registry(monkeypatch, ORG_A, users=("user-project_user", "user-org_user"))
 
 
 def _user(persona: str, **fields: Any) -> SimpleNamespace:
@@ -136,6 +141,7 @@ def test_the_seed_reports_and_leaves_alone_a_role_document_that_is_already_there
 def test_a_seeded_identity_gives_a_user_who_holds_it_no_permission(monkeypatch) -> None:
     async def scenario() -> None:
         async with _env(monkeypatch) as env:
+            _pilot(monkeypatch)
             await _ready(env)
             await env.db.users.update_one({"_id": "user-project_user"}, {"$set": {"roles": ["projectuser", LEGAL]}})
             listed = await env.call("GET", "project_user", "/api/skills")
@@ -565,6 +571,7 @@ def test_a_pure_reviewer_sees_the_queue_reads_the_draft_and_records_an_approval_
 
     async def scenario() -> None:
         async with _env(monkeypatch) as env:
+            _pilot(monkeypatch)
             await _ready(env)
             run_id = await _draft_with_run(env, monkeypatch, "4.9.0")
             version = "/api/skills/indian-infra-claims/versions/4.9.0"
@@ -613,6 +620,7 @@ def test_a_pure_reviewer_sees_the_queue_reads_the_draft_and_records_an_approval_
 def test_a_reviewer_is_offered_nothing_a_publisher_does(monkeypatch) -> None:
     async def scenario() -> None:
         async with _env(monkeypatch) as env:
+            _pilot(monkeypatch)
             await _ready(env)
             await _draft(env.db, "4.9.1")
             await env.call("POST", "superadmin", BASE, json=_platform("user-project_user"))
@@ -642,6 +650,7 @@ def test_a_reviewer_is_offered_nothing_a_publisher_does(monkeypatch) -> None:
 def test_an_organisation_reviewer_gets_no_queue_and_no_draft(monkeypatch) -> None:
     async def scenario() -> None:
         async with _env(monkeypatch) as env:
+            _pilot(monkeypatch)
             await _ready(env)
             run_id = await _draft_with_run(env, monkeypatch, "4.9.2")
             assert (await env.call("POST", "org_admin", BASE, json=_organisation("user-project_user"))).status_code == 201
@@ -658,6 +667,7 @@ def test_an_organisation_reviewer_gets_no_queue_and_no_draft(monkeypatch) -> Non
 def test_a_reviewer_withdraws_their_own_approval_and_a_stranger_cannot(monkeypatch) -> None:
     async def scenario() -> None:
         async with _env(monkeypatch) as env:
+            _pilot(monkeypatch)
             await _ready(env)
             run_id = await _draft_with_run(env, monkeypatch, "4.9.3")
             await env.call("POST", "superadmin", BASE, json=_platform("user-project_user"))

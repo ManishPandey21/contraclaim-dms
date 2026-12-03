@@ -29,7 +29,8 @@ import pytest
 
 from rbac_backend.tests.integration.test_claim_privileged_rbac_mongo import _add_actor
 from rbac_backend.tests.integration.test_claim_routes_real_deps_mongo import CLAIM, _env
-from rbac_backend.tests.integration.test_variation_relationships_cl2_mongo import ORG_A, PROJ_A1, PROJ_B1
+from rbac_backend.tests.integration.test_variation_relationships_cl2_mongo import ORG_A, ORG_B, PROJ_A1, PROJ_B1
+from rbac_backend.tests.skill_eval_support import admit_to_skill_registry
 
 pytestmark = pytest.mark.integration
 
@@ -243,6 +244,9 @@ def test_every_route_phase_4b_added_refuses_outsiders_and_ungranted_members(monk
         async with _env(monkeypatch) as env:
             from rbac_backend.main import app
 
+            # Both callers' organisations are in the pilot: a dark registry answers 404 to
+            # everyone, which would say nothing about the authorisation of the /skills routes.
+            admit_to_skill_registry(monkeypatch, ORG_A, ORG_B)
             mounted = {(m.upper(), path) for path, ops in app.openapi()["paths"].items() for m in ops}
             assert {(m, p) for m, p, _ in PHASE_4B_ROUTES} <= mounted, "every swept route is mounted"
             assert (await env.call("POST", "org_admin", f"/api/claims/{CLAIM}/bench/open")).status_code == 200
