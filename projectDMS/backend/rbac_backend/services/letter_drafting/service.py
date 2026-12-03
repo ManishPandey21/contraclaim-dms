@@ -96,7 +96,7 @@ from .frozen_sections import (
     section_map,
     verify_frozen_sections,
 )
-from .approval_binding import bound_step, chain_problems, separation_problem, stale_approvals
+from .approval_binding import bound_step, chain_problems, separation_problem, stale_approvals, with_contributors
 from .approval_binding import draft_hash as approval_draft_hash
 from .bench import BOARDS as BENCH_BOARDS
 from .bench import bench_approval_blockers
@@ -234,6 +234,7 @@ class DraftRunService:
                 skill_chain=list(bench.skill_chain),
                 board_version=bench.board_version,
                 skill_manifest_hash=bench.skill_manifest_hash,
+                contributors=list(bench.contributors),
             )
 
         document_service = DocumentService(self.db)
@@ -1549,6 +1550,7 @@ class DraftRunService:
                 "engine": existing.engine,
                 "engine_version": f"{existing.engine_version}-direction-resume",
                 "parent_run_id": existing.run_id,
+                "contributors": with_contributors(existing.contributors, existing.created_by),
             },
         )
         await self.repository.update_fields(
@@ -1797,7 +1799,10 @@ class DraftRunService:
             exclude_letter_codes=original_inputs.get("exclude_letter_codes") or [],
             plan_override=source.plan,
         )
-        revised = await self.create_run(letter_id, payload, current_user)
+        # Recorded when the run is created, never after: an approval must not be
+        # able to land on a revision that does not yet name its earlier authors.
+        authors = {"contributors": with_contributors(source.contributors, source.created_by)}
+        revised = await self.create_run(letter_id, payload, current_user, engine_metadata=authors)
 
         # Verify human-locked paragraphs survived verbatim; retry once with a
         # stronger instruction, then surface (never silently repair).
@@ -1815,7 +1820,7 @@ class DraftRunService:
                         )
                     }
                 )
-                retry = await self.create_run(letter_id, retry_payload, current_user)
+                retry = await self.create_run(letter_id, retry_payload, current_user, engine_metadata=authors)
                 retry_text = retry.draft_artifact.draft_letter if retry.draft_artifact else ""
                 retry_violations = verify_locked_paragraphs(retry_text, locked_paragraphs)
                 if len(retry_violations) < len(locked_violations):
@@ -1994,6 +1999,7 @@ class DraftRunService:
                 "legal_risk_report": legal_risk_report,
                 "warnings": warnings,
                 "revision_of_run_id": source.run_id,
+                "contributors": with_contributors(source.contributors, source.created_by),
                 "revision_action": None,
                 "section_revision": section_revision,
                 "approvals": [],

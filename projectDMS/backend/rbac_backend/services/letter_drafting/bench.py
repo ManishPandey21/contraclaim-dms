@@ -77,6 +77,7 @@ from ..skills.router import apply_routing, propose_chain
 from ..skills.skill_validators import run_skill_validators
 from ..skills.system_skills import ANALYSIS_SKILL_KEY, LETTERS_SKILL_KEY
 from . import bench_logic as logic
+from .approval_binding import with_contributors
 from .clause_checker import normalize_cited_clause
 from .context import condense_text
 from .incoming_analyzer import (
@@ -167,7 +168,9 @@ class BenchRunContext:
         sender_texts: Optional[List[str]] = None,
         user_inputs: Optional[List[str]] = None,
         confirmations: Optional[List[Any]] = None,
+        contributors: Optional[List[str]] = None,
     ) -> None:
+        self.contributors = list(contributors or [])
         # Grounding inputs: what the sender wrote (backs only attributed
         # statements), what the user stated, and reviewer confirmations.
         self.sender_texts = list(sender_texts or [])
@@ -299,6 +302,7 @@ class LetterBenchService:
         board.board_version = expected_version + 1
         board.updated_at = _now()
         board.updated_by = user_id or board.updated_by
+        board.contributors = with_contributors(board.contributors, user_id)
         payload = board.model_dump(by_alias=True, exclude={"id"})
         result = await self.boards.update_one(
             {"letter_id": board.letter_id, "board_version": expected_version},
@@ -1867,6 +1871,7 @@ class LetterBenchService:
                 reply_matrix=rows,
                 skill_chain=skill_chain,
                 board_version=board.board_version + 1,
+                contributors=with_contributors(board.created_by, board.contributors, board.updated_by),
                 skill_manifest_hash=canonical_hash(skill_chain),
                 degraded_reasons=[
                     f"Template wording was used for {', '.join(degraded)} because the language model was unavailable."

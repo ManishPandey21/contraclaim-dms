@@ -897,6 +897,10 @@ class DraftRun(BaseModel):
     iteration_count: int = 0
     revision_of_run_id: Optional[str] = None
     revision_action: Optional[RevisionAction] = None
+    # Everyone else whose work this draft carries: creators of the runs it
+    # revises and editors of its Bench board. None of them may review or
+    # finally approve it.
+    contributors: List[str] = Field(default_factory=list)
     approval_status: Optional[str] = None
     approvals: List[ApprovalStep] = Field(default_factory=list)
     assigned_reviewer_id: Optional[str] = None

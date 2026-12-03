@@ -494,6 +494,73 @@ def test_super_admin_is_no_exemption_from_separation_of_duties(monkeypatch) -> N
     _run(scenario)
 
 
+def test_an_author_of_an_earlier_revision_cannot_approve_the_revised_draft(monkeypatch) -> None:
+    """B revises A's draft: the text is still A's, so A may not review or finally approve it."""
+
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await env.db.letter_draft_runs.update_one(
+                {"run_id": "bench-1"},
+                {"$set": {"created_by": "user-drafter", "contributors": ["user-reviewer_a"]}},
+            )
+            assert (await env.approve("drafter", "drafter")).status_code == 200
+            review = await env.approve("reviewer_a", "reviewer")
+            assert review.status_code == 403, review.text
+            assert await env.stages() == ["drafter"]
+
+    _run(scenario)
+
+
+def test_the_author_of_a_revised_draft_cannot_review_the_revision(monkeypatch) -> None:
+    """The real revise path, then a real approval. Only the language-model call is stubbed."""
+    from types import SimpleNamespace
+
+    from rbac_backend.models.letter_drafting import DraftRun, ReviseDraftRequest
+    from rbac_backend.services.letter_drafting.service import DraftRunService
+
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            service = DraftRunService(env.db)
+            source = DraftRun(**_run_doc("wizard-1", created_by="user-reviewer_a", board_version=None))
+            await env.db.letter_position_boards.delete_many({})  # a letter drafted outside the Bench
+
+            async def get_run(*_a: Any) -> DraftRun:
+                return source
+
+            async def create_run(_letter: str, _request: Any, user: Any, **kwargs: Any) -> DraftRun:
+                doc = _run_doc("wizard-2", created_by=user.id, board_version=None)
+                doc.update(kwargs.get("engine_metadata") or {})
+                await env.db.letter_draft_runs.insert_one(dict(doc))
+                return DraftRun(**doc)
+
+            monkeypatch.setattr(service, "get_run", get_run)
+            monkeypatch.setattr(service, "create_run", create_run)
+            user = SimpleNamespace(id="user-drafter")
+            await service.revise_run(LETTER, "wizard-1", ReviseDraftRequest(revision_action="make_firmer"), user)
+            assert (await env.approve("drafter", "drafter", "wizard-2")).status_code == 200
+            review = await env.approve("reviewer_a", "reviewer", "wizard-2")
+            assert review.status_code == 403, review.text
+            assert await env.stages("wizard-2") == ["drafter"]
+
+    _run(scenario)
+
+
+def test_everyone_who_edited_the_bench_board_is_recorded(monkeypatch) -> None:
+    from rbac_backend.models.letter_bench import PositionBoard
+    from rbac_backend.services.letter_drafting.bench import LetterBenchService
+
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            service = LetterBenchService(env.db)
+            for editor in ("user-reviewer_a", "user-drafter"):
+                board = PositionBoard(**await env.db.letter_position_boards.find_one({"letter_id": LETTER}))
+                await service._save(board, board.board_version, editor)
+            stored = await env.db.letter_position_boards.find_one({"letter_id": LETTER})
+            assert {"user-reviewer_a", "user-drafter"} <= set(stored.get("contributors") or [])
+
+    _run(scenario)
+
+
 # --------------------------------------------------------------------------- #
 # Alternate paths go through the same gate
 # --------------------------------------------------------------------------- #

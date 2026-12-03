@@ -87,6 +87,12 @@ def stale_approvals(run: DraftRun) -> List[str]:
     return problems
 
 
+def with_contributors(*people: Any) -> List[str]:
+    """The distinct, non-empty ids among ``people`` (ids or lists of ids), in order."""
+    flat = [p for item in people for p in (item if isinstance(item, (list, tuple, set)) else [item])]
+    return list(dict.fromkeys(str(p) for p in flat if p))
+
+
 def separation_problem(run: DraftRun, stage: ApprovalStage, actor: Optional[str]) -> Optional[str]:
     """Why ``actor`` may not give the ``stage`` approval of ``run``, if anything."""
     who = str(actor or "")
@@ -105,6 +111,8 @@ def separation_problem(run: DraftRun, stage: ApprovalStage, actor: Optional[str]
         roles = "drafter or reviewer"
     if who in {value for value in excluded if value}:
         return f"{stage.capitalize()} approval must come from someone other than the {roles} of this draft"
+    if who in set(run.contributors or []):
+        return f"{stage.capitalize()} approval must come from someone who did not help write this draft"
     return None
 
 
@@ -125,6 +133,8 @@ def chain_problems(run: DraftRun) -> List[str]:
         problems.append("The drafter approval did not come from the draft's creator.")
     elif run.created_by and str(run.created_by) in actors[1:]:
         problems.append("The draft's creator approved it as reviewer or final approver.")
+    elif set(actors[1:]) & set(run.contributors or []):
+        problems.append("Someone who helped write the draft approved it as reviewer or final approver.")
     return problems
 
 
@@ -136,4 +146,5 @@ __all__ = [
     "revision_fingerprint",
     "separation_problem",
     "stale_approvals",
+    "with_contributors",
 ]
