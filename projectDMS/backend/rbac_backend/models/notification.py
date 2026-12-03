@@ -310,6 +310,8 @@ class NotificationDeliveryStatus(str, Enum):
     SENT = "sent"
     FAILED = "failed"
     SKIPPED = "skipped"
+    DEFERRED = "deferred"
+    EXPIRED = "expired"
 
 
 class NotificationDeliveryLog(BaseModel):
