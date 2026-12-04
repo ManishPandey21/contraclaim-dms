@@ -14,6 +14,7 @@ from ..core.database import get_database
 from ..services.policy_service import PolicyService
 from ..services.permission_service import PermissionService
 from ..utils.audit_logger import get_audit_logger
+from ..utils.search_patterns import literal_pattern
 
 logger = logging.getLogger(__name__)
 
@@ -408,7 +409,7 @@ class AuthorizationService:
         search = filters.get("search")
         if search:
             try:
-                pattern = str(search)
+                pattern = literal_pattern(search)
                 query["$or"] = [
                     {"username": {"$regex": pattern, "$options": "i"}},
                     {"email": {"$regex": pattern, "$options": "i"}},
@@ -914,7 +915,7 @@ class AuthorizationService:
         # search filter (name/email/phone)
         search = filters.get("search")
         if search:
-            pattern = str(search)
+            pattern = literal_pattern(search)
             and_clauses.append(
                 {
                     "$or": [
@@ -1008,7 +1009,7 @@ class AuthorizationService:
         # Free-text search
         search = filters.get("search")
         if search:
-            pattern = str(search)
+            pattern = literal_pattern(search)
             and_clauses.append(
                 {
                     "$or": [

@@ -25,6 +25,7 @@ from ..models.insurance import (
     InsuranceTypeCreate,
 )
 from .audit_event_service import AuditEventService
+from ..utils.search_patterns import literal_pattern
 
 logger = logging.getLogger(__name__)
 
@@ -200,7 +201,7 @@ class InsuranceService:
             if v:
                 query[k] = v
         if q:
-            rx = {"$regex": str(q), "$options": "i"}
+            rx = {"$regex": literal_pattern(q), "$options": "i"}
             query["$or"] = [
                 {"contract_id": rx}, {"contractor_name": rx}, {"policy_number": rx},
                 {"insurance_type": rx}, {"insurance_company": rx},

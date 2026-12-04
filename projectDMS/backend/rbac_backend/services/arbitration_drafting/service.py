@@ -149,6 +149,7 @@ from ..publication_policy import (
     is_consumable,
     resolve_document_authority,
 )
+from ...utils.search_patterns import literal_pattern
 
 #: How many correspondence candidates the suggestion search reads before the
 #: publication gate runs. The gate is a per-document decision that no Mongo
@@ -216,7 +217,7 @@ class ArbitrationDraftingService:
             if filters.get(key):
                 query[key] = filters[key]
         if filters.get("q"):
-            query["title"] = {"$regex": str(filters["q"]), "$options": "i"}
+            query["title"] = {"$regex": literal_pattern(filters["q"]), "$options": "i"}
         return await self.repo.list_drafts(query, skip=skip, limit=limit)
 
     async def update_draft(self, draft_id: str, payload: ArbitrationDraftUpdate, current_user: Any) -> Dict[str, Any]:
@@ -946,9 +947,9 @@ class ArbitrationDraftingService:
             "organization_id": draft.get("organization_id"),
             "project_id": draft.get("project_id"),
             "$or": [
-                {"subject": {"$regex": query_text, "$options": "i"}},
-                {"letterNo": {"$regex": query_text, "$options": "i"}},
-                {"filename": {"$regex": query_text, "$options": "i"}},
+                {"subject": {"$regex": literal_pattern(query_text), "$options": "i"}},
+                {"letterNo": {"$regex": literal_pattern(query_text), "$options": "i"}},
+                {"filename": {"$regex": literal_pattern(query_text), "$options": "i"}},
             ],
         }
         out: List[ArbitrationSelectedReferenceCreate] = []
@@ -1081,9 +1082,9 @@ class ArbitrationDraftingService:
             "project_id": project_id,
             "document_id": {"$in": eligible},
             "$or": [
-                {"clause_number": {"$regex": query_text, "$options": "i"}},
-                {"clause_title": {"$regex": query_text, "$options": "i"}},
-                {"text": {"$regex": query_text, "$options": "i"}},
+                {"clause_number": {"$regex": literal_pattern(query_text), "$options": "i"}},
+                {"clause_title": {"$regex": literal_pattern(query_text), "$options": "i"}},
+                {"text": {"$regex": literal_pattern(query_text), "$options": "i"}},
             ],
         }
         out: List[ArbitrationSelectedReferenceCreate] = []
