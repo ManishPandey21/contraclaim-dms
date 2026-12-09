@@ -259,6 +259,8 @@ backport_ledger:
     evidence: "#137 merged 2026-12-03 (pre-merge CI run 46941058116 green; post-merge main CI run 47008545386); 5ee4b73e is an ancestor of 4148887e"
   - release_tag: prod-role-scope-2026-12-04
     production_sha: f2be5bc90c8b2e70669f5b0985c1138ba81755c7
-    backport_pr: "fix/role-scope-main-backport (merges f2be5bc9 into main)"
+    backport_pr: "#142"
     owner: ManishPandey21
-    status: proposed
+    status: complete
+    completed_by: ab9d210e1e5dc5c8b88f9afee70d674c50858c82
+    evidence: "#142 merged 2026-12-04 (pre-merge CI run 47312640282 green); f2be5bc9 is an ancestor of ab9d210e"
