@@ -108,6 +108,16 @@ point is that they are real):
    letter for every run**: opening the Bench is idempotent per document and
    skill steps are cached on their input, so a reused letter does not call the
    model. The suite refuses a document that already has a board.
+   **The letter must be fully published.** Since #113 the Bench reads a
+   letter only through `services/publication_policy.py`. A document that is
+   held for human review, whose extraction failed, or that is marked as a
+   duplicate or deleted is not analysed at all: no text is copied to the
+   board, no model call is made, and the board says the document is held.
+   Before the run, open the document on staging and confirm extraction has
+   finished without a review hold and that it is not flagged as a duplicate
+   (uploading the same file twice will flag the second copy). The summary is
+   never used as the letter's text, so a document with a summary but no
+   extracted body also yields nothing.
 3. Three accounts:
    - a drafter with drafting allocation in the project;
    - a user in the same organisation who can view documents but has no drafting
@@ -199,6 +209,10 @@ rollback to switch the feature off.
 
 ## 5. If a check fails
 
+- **C fails on "no letter text on the board"**: the document is held, a
+  duplicate, or has no extracted body. Read the message the board carries
+  (`board.last_error`), fix the document's state on staging, and use a new
+  letter. This is the publication policy working, not a Bench defect.
 - **B fails on a unique index**: a Bench collection already holds rows. Do not
   drop them; record what they are.
 - **C fails on `degraded`**: read `board.last_error` and the backend log for the
