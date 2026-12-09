@@ -21,6 +21,7 @@ from ..services.email_service import EmailService
 from ..services.policy_service import PolicyService
 from ..utils.rate_limiter import RateLimiter
 from ..utils.validation import sanitize_filename, sanitize_html
+from ..utils.search_patterns import literal_pattern
 
 router = APIRouter()
 group_service = EmailGroupService()
@@ -661,7 +662,7 @@ async def _collect_suggestions(
 ) -> List[RecipientSuggestion]:
     db = email_service.db
     query_regex = (
-        {"$regex": payload.query, "$options": "i"} if payload.query else None
+        {"$regex": literal_pattern(payload.query), "$options": "i"} if payload.query else None
     )
     suggestions: List[RecipientSuggestion] = []
     seen = set()

@@ -31,6 +31,7 @@ from ..audit_event_service import AuditEventService
 from .generator import AppraisalGenerator
 from .prompts import APPRAISAL_PROMPT_VERSION
 from .repository import AppraisalRepository
+from ...utils.search_patterns import literal_pattern
 
 logger = logging.getLogger(__name__)
 
@@ -545,9 +546,9 @@ class AppraisalService:
         query["clause_number"] = {"$nin": [None, ""]}
         if q:
             query["$or"] = [
-                {"clause_number": {"$regex": q, "$options": "i"}},
-                {"clause_title": {"$regex": q, "$options": "i"}},
-                {"text": {"$regex": q, "$options": "i"}},
+                {"clause_number": {"$regex": literal_pattern(q), "$options": "i"}},
+                {"clause_title": {"$regex": literal_pattern(q), "$options": "i"}},
+                {"text": {"$regex": literal_pattern(q), "$options": "i"}},
             ]
         out: List[Dict[str, Any]] = []
         seen: set = set()

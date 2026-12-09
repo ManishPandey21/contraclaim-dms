@@ -67,6 +67,7 @@ from .permission_receipts import (
 )
 from .workflow_repository import ArbitrationWorkflowRepository
 from .filing_export_queue import get_filing_export_queue
+from ...utils.search_patterns import literal_pattern
 
 
 BLOCKING_READINESS_STATUSES = {
@@ -343,7 +344,7 @@ class ArbitrationCaseWorkspaceService:
             if filters.get(key):
                 query[key] = filters[key]
         if filters.get("q"):
-            text = str(filters["q"])
+            text = literal_pattern(filters["q"])
             query["$or"] = [
                 {"title": {"$regex": text, "$options": "i"}},
                 {"case_reference": {"$regex": text, "$options": "i"}},
