@@ -81,7 +81,7 @@ class _FakeCollection:
             matches.sort(key=lambda item: item.get(key), reverse=direction < 0)
         return dict(matches[0]) if matches else None
 
-    def find(self, query: Dict[str, Any]):
+    def find(self, query: Dict[str, Any], projection: Any = None):
         return _FakeCursor([doc for doc in self.docs if self._matches(doc, query)])
 
     async def update_one(self, query: Dict[str, Any], update: Dict[str, Any], **kwargs: Any):
@@ -122,6 +122,22 @@ class _FakeCollection:
     @staticmethod
     def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
         for key, value in query.items():
+            if key == "$or":
+                if not any(_FakeCollection._matches(doc, branch) for branch in value):
+                    return False
+                continue
+            if isinstance(value, dict) and value and all(op.startswith("$") for op in value):
+                present, actual = key in doc, doc.get(key)
+                for op, operand in value.items():
+                    if op == "$exists" and present != bool(operand):
+                        return False
+                    if op == "$ne" and actual == operand:
+                        return False
+                    if op == "$size" and not (isinstance(actual, list) and len(actual) == operand):
+                        return False
+                    if op not in {"$exists", "$ne", "$size"}:
+                        raise NotImplementedError(op)
+                continue
             if doc.get(key) != value:
                 return False
         return True
@@ -141,6 +157,7 @@ class _FakeDB:
         self.letter_draft_shadow_comparisons = _FakeCollection()
         self.issued_letters = _FakeCollection()
         self.letters = _FakeCollection()
+        self.letter_position_boards = _FakeCollection()
         self.users = _FakeCollection()
         self.prompt_templates = _FakeCollection()
         self.app_settings = _FakeCollection()
@@ -316,6 +333,60 @@ def test_validator_blocks_unsupported_clause_citation() -> None:
 
     assert report.blocking is True
     assert any(finding.code == "unsupported_clause_citation" for finding in report.findings)
+
+
+def _clause_report(text: str, clause_number: str = "20.2"):
+    return DraftValidator().validate(
+        DraftArtifact(draft_letter=text, source_integrity_notes="Clause source supplied."),
+        role="contractor",
+        sources=[
+            SourceEvidence(
+                source_id=f"clause:{clause_number}",
+                source_type="contract_clause",
+                allowed_use="clause",
+                label="Claims",
+                clause_number=clause_number,
+            )
+        ],
+    )
+
+
+def test_a_word_after_clause_is_prose_not_a_citation() -> None:
+    # Written by gpt-4o in the release evaluation: "the clause that", "the
+    # clause has", "a clause for" were read as clauses "that", "has", "for".
+    for text in (
+        "We refer to Sub-Clause 20.2 and the clause that governs notices.",
+        "The clause has no application to this delay; see Sub-Clause 20.2.",
+        "No clause exists for this cost, and the section for payments is silent.",
+    ):
+        report = _clause_report(text)
+        assert not any(f.code == "unsupported_clause_citation" for f in report.findings), text
+
+
+def test_numbered_and_roman_clause_citations_are_still_checked() -> None:
+    for text, evidence in (
+        ("Under Clause 14.9 retention is due.", "14.9"),
+        ("See Clause 8.4(a) of the Contract.", "8.4(a)"),
+        ("Article XIII applies.", "xiii"),
+        ("See Section 4A.", "4a"),
+    ):
+        report = _clause_report(text)
+        finding = next(f for f in report.findings if f.code == "unsupported_clause_citation")
+        assert report.blocking and finding.evidence == evidence, text
+
+
+def test_a_sentence_final_full_stop_is_not_part_of_the_cited_clause() -> None:
+    # "Sub-Clause 20.2." used to be read as clause "20.2." and blocked as
+    # unsupported although 20.2 is in the ledger.
+    for text in ("We refer to Sub-Clause 20.2.", "Under Clause 20.2, notice is due.", "See Clause 20.2; it applies."):
+        report = _clause_report(text)
+        assert not any(f.code == "unsupported_clause_citation" for f in report.findings), text
+
+
+def test_a_sentence_final_unsupported_clause_is_still_blocked_and_named_without_punctuation() -> None:
+    report = _clause_report("We refer to Sub-Clause 20.2 and Clause 99.9.")
+    finding = next(f for f in report.findings if f.code == "unsupported_clause_citation")
+    assert report.blocking is True and finding.evidence == "99.9"
 
 
 def test_critique_flags_contractual_red_flags_without_blocking() -> None:
@@ -663,57 +734,21 @@ async def test_context_pack_gzip_compression() -> None:
     assert fetched.facts == ["Fact 1", "Fact 2"]
 
 
-async def test_scan_and_alert_assignments_logic() -> None:
-    db = _FakeDB()
-
-    # Setup mock users
-    await db.users.insert_one({"_id": "user-drafter", "email": "drafter@example.com", "first_name": "Drafter"})
-    await db.users.insert_one({"_id": "user-reviewer", "email": "reviewer@example.com", "first_name": "Reviewer"})
-
-    # Setup mock letter with a drafter who has not been notified yet
-    await db.letters.insert_one({
-        "_id": ObjectId(),
-        "assigned_to": "user-drafter",
-        "last_notified_drafter": None,
-        "subject": "Delay Notice",
-    })
-
-    # Setup mock reviewer assignment that has not been notified yet
-    from datetime import datetime, timedelta, timezone
-    due_at = datetime.now(timezone.utc) - timedelta(hours=1)
-    await db.letter_draft_assignments.insert_one({
-        "_id": ObjectId(),
-        "letter_id": "letter-1",
-        "run_id": "run-1",
-        "reviewer_user_id": "user-reviewer",
-        "status": "assigned",
-        "due_at": due_at,
-        "notified": False,
-        "overdue_notified": False,
-    })
-
-    # Mock EmailService._send and SMTP configuration
+async def test_scan_and_alert_assignments_delegates_to_the_alert_processor(monkeypatch) -> None:
+    """The scanner's behaviour (drafter, reviewer and overdue alerts sent once,
+    flags set, retries, leases) needs real MongoDB queries and is pinned in
+    integration/test_assignment_alerts_mongo.py
+    (test_drafter_reviewer_and_overdue_alerts_are_sent_once and the rest). This
+    keeps the background_jobs entry point wired to it."""
+    from rbac_backend.services import assignment_alerts
     from rbac_backend.services.background_jobs import scan_and_alert_assignments
-    from rbac_backend.services.email_service import EmailService
 
-    dispatched_emails = []
+    seen = []
 
-    async def mock_send(self, msg, config=None):
-        dispatched_emails.append(msg)
-        return True
+    async def fake_scan(db, email_service=None):
+        seen.append(db)
 
-    EmailService._send = mock_send
-    EmailService._smtp_enabled = property(lambda self: True)
-
+    monkeypatch.setattr(assignment_alerts, "scan_and_alert_assignments", fake_scan)
+    db = _FakeDB()
     await scan_and_alert_assignments(db)
-
-    # Check that drafter and reviewer alert emails were sent
-    assert len(dispatched_emails) >= 2
-
-    # Check that flags are updated
-    updated_letter = db.letters.docs[0]
-    assert updated_letter["last_notified_drafter"] == "user-drafter"
-
-    updated_assignment = db.letter_draft_assignments.docs[0]
-    assert updated_assignment["notified"] is True
-    assert updated_assignment["overdue_notified"] is True
+    assert seen == [db]

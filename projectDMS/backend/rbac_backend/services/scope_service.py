@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional, Set
 from bson import ObjectId
 
 from ..core.database import get_database
+from ..core.permissions import tenant_organization_ids
 from ..models.rbac_monetization import AccountType
 
 #: The role keys whose holders reach every project of their organisation without a
@@ -52,7 +53,7 @@ class ScopeService:
         for membership in await cursor.to_list(length=None):
             if membership.get("organization_id"):
                 org_ids.add(str(membership["organization_id"]))
-        return org_ids
+        return set(tenant_organization_ids(self.role_names(user), getattr(user, "organization_id", None), sorted(org_ids)))
 
     async def client_project_ids(self, user: Any) -> Set[str]:
         project_ids = {str(project) for project in (getattr(user, "projects", []) or []) if project}

@@ -1,0 +1,12 @@
+# Not installed by any deploy; see docs/runbooks/SMTP_ASSIGNMENT_ALERTS.md.
+[Unit]
+Description=Run the ContraClaim email health check every 15 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+RandomizedDelaySec=60
+Persistent=true
+
+[Install]
+WantedBy=timers.target

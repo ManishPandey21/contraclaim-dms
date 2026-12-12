@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Verification must not write bytecode into the release tree it certifies.
+export PYTHONDONTWRITEBYTECODE=1
 
 ROOT_DIR=${ROOT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
 ENV_FILE=${ENV_FILE:-"$ROOT_DIR/.env"}

@@ -42,6 +42,9 @@ from typing import Any, BinaryIO, Dict, Optional, Tuple
 
 import bson
 
+# Host scripts import the app from the release checkout. Bytecode written
+# there would enter the next image build and fail release certification.
+sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from rbac_backend.services.extraction.text_quality import (  # noqa: E402
     assess_native_text_quality,

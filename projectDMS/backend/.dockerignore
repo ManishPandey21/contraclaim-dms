@@ -1,7 +1,11 @@
-__pycache__/
-*.pyc
-*.pyo
-*.pyd
+# Recursive on purpose: "__pycache__/" and "*.pyc" match only at the context
+# root, so bytecode a host interpreter wrote under rbac_backend/ (the nightly
+# backup job imports these modules) was copied into every image and made
+# release certification refuse it as an input the commit does not hold.
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+**/*.pyd
 *.sqlite3
 uploads/
 .env

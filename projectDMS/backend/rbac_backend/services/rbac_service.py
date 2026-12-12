@@ -7,6 +7,7 @@ from typing import Iterable, List, Optional, Sequence, Set
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorDatabase
 
+from ..core.permissions import tenant_organization_ids
 from ..models.notification import NotificationContext, NotificationType
 
 # Map various role spellings to unified slugs
@@ -150,6 +151,14 @@ class RBACService:
             if required_roles and not (roles & required_roles):
                 continue
 
+            # A role reaches only the holder's own organisation.
+            in_organization = organization_id in tenant_organization_ids(
+                roles, candidate.get("organization_id"), candidate.get("organizations")
+            )
+            in_project = project_id in [str(item) for item in candidate.get("projects") or []]
+            if (organization_id or project_id) and not (in_organization or in_project):
+                continue
+
             recipients.add(user_id)
 
         # Always include explicit users such as resource owner/assignee
@@ -204,7 +213,7 @@ class RBACService:
         elif scope_filters:
             query["$or"] = scope_filters
 
-        projection = {"_id": 1, "roles": 1}
+        projection = {"_id": 1, "roles": 1, "organization_id": 1, "organizations": 1, "projects": 1}
         cursor = self.db.users.find(query, projection)
         return await cursor.to_list(length=None)
 

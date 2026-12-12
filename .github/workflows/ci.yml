@@ -78,6 +78,10 @@ jobs:
           --health-retries 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The production parity gate compares with production tags and the
+          # trusted base branch.
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
@@ -100,7 +104,7 @@ jobs:
       # from `projectDMS` reproduces the invocation the repository documents.
       - name: Run backend test suite
         working-directory: projectDMS
-        run: python -m pytest backend/rbac_backend/tests -q
+        run: python -m pytest backend/rbac_backend/tests -q --junitxml=backend-tests.xml
       # The exhibit path-confinement suite includes a symlink-escape test that can
       # only run where symlinks can be created. It skips on Windows by design; on
       # this runner it must execute, and a skip would read as green in the step
@@ -184,6 +188,15 @@ jobs:
           ENCLOSURE_CHILD_MONGODB_URI: mongodb://localhost:27018/?replicaSet=rs0&directConnection=true
           # FU-1: rejoinder permission receipt commit vs stale-receipt cleanup.
           ARBITRATION_PERMISSION_RECEIPTS_MONGODB_URI: mongodb://localhost:27018/?replicaSet=rs0&directConnection=true
+          # Letter Bench pilot controls: rollout x RBAC x approval gate over real
+          # JWT, PolicyService and Mongo (no dependency overrides).
+          LETTER_BENCH_PILOT_MONGODB_URI: mongodb://localhost:27018/?replicaSet=rs0&directConnection=true
+          # Letter Bench approval: atomic, revision-bound approval, export and
+          # issue, and separation of duties with no admin exemption.
+          LETTER_BENCH_APPROVAL_MONGODB_URI: mongodb://localhost:27018/?replicaSet=rs0&directConnection=true
+          ASSIGNMENT_ALERTS_MONGODB_URI: mongodb://localhost:27018/?replicaSet=rs0&directConnection=true
+          # F1: notification email retry and SMTP connection reuse (real Mongo + in-process SMTP).
+          NOTIFICATION_EMAIL_MONGODB_URI: mongodb://localhost:27018/?replicaSet=rs0&directConnection=true
         # Every real-Mongo module is in this list or excused by name, with a
         # reason, in test_ci_real_mongo_coverage.py: a module in neither is red.
         # That is how the reprojection review, source-mutation and
@@ -191,6 +204,8 @@ jobs:
         run: |
           suites=(
             backend/rbac_backend/tests/integration/test_document_relationships_cl1_mongo.py
+            backend/rbac_backend/tests/integration/test_assignment_alerts_mongo.py
+            backend/rbac_backend/tests/integration/test_notification_email_retry_mongo.py
             backend/rbac_backend/tests/integration/test_variation_relationships_cl2_mongo.py
             backend/rbac_backend/tests/integration/test_cl3a_variation_hindrance_mongo.py
             backend/rbac_backend/tests/integration/test_cl3b_programme_chronology_mongo.py
@@ -202,6 +217,8 @@ jobs:
             backend/rbac_backend/tests/integration/test_child_documents_mongo.py
             backend/rbac_backend/tests/integration/test_enclosure_child_processing_mongo.py
             backend/rbac_backend/tests/integration/test_contract_master_policy_mongo.py
+            backend/rbac_backend/tests/integration/test_letter_bench_pilot_mongo.py
+            backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py
             backend/rbac_backend/tests/integration/test_contract_master_routes_mongo.py
             backend/rbac_backend/tests/integration/test_contract_migration_claim_mongo.py
             backend/rbac_backend/tests/integration/test_contract_promotion_mongo.py
@@ -231,6 +248,41 @@ jobs:
           fi
           # Per module: at least one test executed and none skipped.
           python scripts/assert_suites_ran.py real-mongo-relationships.xml "${suites[@]}"
+      # Production parity, decided by the TRUSTED base: the gate script, its
+      # registry and the production pointer are read from the branch this change
+      # targets (or the previous commit on a push), never from this candidate,
+      # and it is fed the JUnit evidence produced above for this exact commit.
+      # Pull requests into release/* are release candidates.
+      - name: Production parity (trusted gate)
+        if: ${{ !cancelled() }}
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          git fetch --force --tags origin
+          if [ -n "$BASE_REF" ]; then base="origin/$BASE_REF"
+          elif [ -n "$BEFORE" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then base="$BEFORE"
+          else base="HEAD"; fi
+          mode=main
+          case "$BASE_REF" in release/*) mode=release ;; esac
+          git show "$base:projectDMS/scripts/production_parity_gate.py" > "$RUNNER_TEMP/trusted_gate.py" 2>/dev/null || true
+          if grep -q "^GATE_VERSION = 2" "$RUNNER_TEMP/trusted_gate.py"; then
+            python "$RUNNER_TEMP/trusted_gate.py" --repo . --baseline-ref "$base" --mode "$mode"               --junit projectDMS/backend-tests.xml --junit projectDMS/real-mongo-relationships.xml               --evidence-sha "$GITHUB_SHA" --json-out production-parity.json --md-out production-parity.md
+          else
+            # Bootstrap: the base predates the trusted gate. Report only; this
+            # change cannot vouch for itself.
+            echo "::warning::base $base has no trusted parity gate (v2); running this candidate's gate as advisory"
+            python projectDMS/scripts/production_parity_gate.py --repo . --baseline-ref HEAD --mode main               --junit projectDMS/backend-tests.xml --junit projectDMS/real-mongo-relationships.xml               --evidence-sha "$GITHUB_SHA" --json-out production-parity.json --md-out production-parity.md || true
+          fi
+      - name: Upload the production parity report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-parity-report
+          path: |
+            production-parity.json
+            production-parity.md
+          if-no-files-found: warn
 
   frontend-checks:
     name: Frontend lint, tests, and build

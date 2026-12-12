@@ -498,17 +498,17 @@ class NotificationService:
 
     def _status_for_action(self, action_key: str, current_status: Optional[str]) -> Optional[str]:
         normalized = (current_status or "").strip().lower()
-        allowed_for_approval = {"approval", "review", "draft", "strategy"}
-        if action_key == "approve":
-            if normalized and normalized not in allowed_for_approval:
-                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Letter is no longer awaiting approval")
-            return "Approved"
+        if action_key in {"approve", "mark_done", "complete"}:
+            # Approval and completion carry revision binding and separation of
+            # duties, which only the letter workflow routes enforce.
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Approve or complete the letter from the letter itself; notification actions cannot finalize it",
+            )
         if action_key == "reject":
             if normalized and normalized in {"approved", "completed"}:
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Completed letters cannot be rejected")
             return "Rejected"
-        if action_key in {"mark_done", "complete"}:
-            return "Completed"
         if action_key == "start_draft":
             return "Draft"
         return None
@@ -597,6 +597,12 @@ class NotificationService:
             )
             await self.db.notification_delivery_logs.create_index(
                 [("notification_id", 1), ("user_id", 1), ("channel", 1), ("status", 1)],
+                background=True,
+            )
+            # Recovery pass for deferred notification emails; only rows marked
+            # retry_schema are eligible, so the index leads with it.
+            await self.db.notification_delivery_logs.create_index(
+                [("retry_schema", 1), ("channel", 1), ("status", 1), ("next_retry_at", 1)],
                 background=True,
             )
             await self.db.notification_action_logs.create_index(

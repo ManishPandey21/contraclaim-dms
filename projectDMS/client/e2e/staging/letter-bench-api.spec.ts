@@ -241,7 +241,6 @@ test.describe("Letter Bench - deployed certification", () => {
     );
     const board = bench.board;
 
-    expect(board.last_error, "the analysis recorded an error").toBeFalsy();
     expect(board.model_blocked_reason, "the guardrail refused to send this letter to the model").toBeFalsy();
     expect(board.organization_id).toBe(fixtureOrganizationId());
     expect(board.incoming_document_id).toBe(suite.env.E2E_BENCH_DOCUMENT_ID);
@@ -249,9 +248,12 @@ test.describe("Letter Bench - deployed certification", () => {
     const text = squash(String(board.incoming_text ?? ""));
     expect(
       text.length,
-      "the document has no extracted text; ingest it through the normal upload path first"
+      "no letter text on the board. The Bench reads a letter only through the publication policy: " +
+        "a document held for review, failed in extraction, or marked duplicate or deleted is not " +
+        `analysed, and the summary never stands in for the body. Board message: ${board.last_error ?? "none"}`
     ).toBeGreaterThan(200);
 
+    expect(board.last_error, "the analysis recorded an error").toBeFalsy();
     expect(board.assertions.length, "the analysis found no assertions").toBeGreaterThan(0);
     const unquoted = board.assertions
       .filter((assertion: any) => !text.includes(squash(String(assertion.quoted_text))))

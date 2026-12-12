@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 from bson import ObjectId
-from fastapi import UploadFile
+from fastapi import HTTPException, UploadFile
 
 import backend.rbac_backend.services.email_service as email_service_module
 from backend.rbac_backend.models.document import Document, DocumentProcessingResult
@@ -654,7 +654,9 @@ async def test_email_delivery_log_records_smtp_disabled_skip():
 
 
 @pytest.mark.asyncio
-async def test_notification_action_approve_rechecks_letter_and_marks_action_complete():
+async def test_notification_action_approve_cannot_finalize_a_letter():
+    # Even Super Admin: approval runs through the letter's own workflow, which
+    # checks separation of duties and the revision. A notification cannot.
     letter_id = ObjectId()
     notification_id = ObjectId()
     db = FakeDatabase(
@@ -700,25 +702,23 @@ async def test_notification_action_approve_rechecks_letter_and_marks_action_comp
     )
     service = NotificationService(db, manager=StubManager())
 
-    result = await service.execute_action(
-        str(notification_id),
-        "approver",
-        "approve",
-        current_user=SimpleNamespace(
-            id="approver",
-            roles=["superadmin"],
-            organization_id=None,
-            organizations=[],
-            projects=[],
-        ),
-    )
+    with pytest.raises(HTTPException) as refused:
+        await service.execute_action(
+            str(notification_id),
+            "approver",
+            "approve",
+            current_user=SimpleNamespace(
+                id="approver",
+                roles=["superadmin"],
+                organization_id=None,
+                organizations=[],
+                projects=[],
+            ),
+        )
 
-    assert result["status"] == "completed"
-    assert result["result"]["new_status"] == "Approved"
-    assert db.letters.docs[0]["status"] == "Approved"
-    assert db.notifications.docs[0]["action_state"]["approve"]["status"] == "completed"
-    assert db.notifications.docs[0]["read_by"] == ["approver"]
-    assert db.notification_action_logs.docs[0]["action"] == "approve"
+    assert refused.value.status_code == 409
+    assert db.letters.docs[0]["status"] == "Approval"
+    assert db.notifications.docs[0]["action_state"].get("approve", {}).get("status") != "completed"
 
 
 @pytest.mark.asyncio

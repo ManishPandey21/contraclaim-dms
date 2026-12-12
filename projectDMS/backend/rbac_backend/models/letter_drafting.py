@@ -238,11 +238,23 @@ class ApprovalStep(BaseModel):
     approved_by: Optional[str] = None
     approved_at: datetime = Field(default_factory=now_utc)
     comment: Optional[str] = Field(default=None, max_length=2000)
+    # The exact revision this step approved. A step without a fingerprint was
+    # recorded before approvals were bound to a revision and approves nothing.
+    run_id: Optional[str] = None
+    board_version: Optional[int] = None
+    draft_hash: Optional[str] = None
+    revision_fingerprint: Optional[str] = None
+    # The live Letter Bench board version the approval checks read. Every Bench
+    # save bumps it, so a later version means the board changed after approval.
+    approved_board_version: Optional[int] = None
 
 
 class ApproveStageRequest(BaseModel):
     stage: ApprovalStage
     comment: Optional[str] = Field(default=None, max_length=2000)
+    # Optional: the revision the approver was looking at. A mismatch is a 409.
+    expected_draft_hash: Optional[str] = Field(default=None, min_length=64, max_length=64)
+    expected_board_version: Optional[int] = Field(default=None, ge=0)
 
 
 class ProbingQuestion(BaseModel):
@@ -505,6 +517,43 @@ class SourceEvidence(BaseModel):
     score: Optional[float] = None
     source_hash: Optional[str] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
+
+
+GroundingClassification = Literal[
+    "verified_fact",
+    "contractor_assertion",
+    "employer_assertion",
+    "engineer_finding",
+    "contractual_provision",
+    "contractual_interpretation",
+    "proposed_argument",
+    "inference",
+    "unverified_assertion",
+    "requires_confirmation",
+    "non_factual",
+]
+GroundingStatus = Literal[
+    "supported", "partially_supported", "contradicted", "unsupported", "user_confirmed", "not_applicable"
+]
+
+
+class GroundingStatement(BaseModel):
+    """One sentence of a composed letter and what, if anything, backs it."""
+
+    text: str
+    classification: GroundingClassification
+    status: GroundingStatus
+    material: bool = False
+    source_id: Optional[str] = None
+    source_label: Optional[str] = None
+    document_id: Optional[str] = None
+    passage: Optional[str] = None
+    location: Optional[str] = None
+    contradiction: Optional[str] = None
+    requires_confirmation: bool = False
+    confirmation_basis: Optional[str] = None
+    confirmed_by: Optional[str] = None
+    confirmed_at: Optional[str] = None
 
 
 class DraftContextBundle(BaseModel):
@@ -848,6 +897,10 @@ class DraftRun(BaseModel):
     iteration_count: int = 0
     revision_of_run_id: Optional[str] = None
     revision_action: Optional[RevisionAction] = None
+    # Everyone else whose work this draft carries: creators of the runs it
+    # revises and editors of its Bench board. None of them may review or
+    # finally approve it.
+    contributors: List[str] = Field(default_factory=list)
     approval_status: Optional[str] = None
     approvals: List[ApprovalStep] = Field(default_factory=list)
     assigned_reviewer_id: Optional[str] = None
@@ -900,6 +953,8 @@ class DraftRun(BaseModel):
     skill_chain: List[Dict[str, Any]] = Field(default_factory=list)
     board_version: Optional[int] = None
     skill_manifest_hash: Optional[str] = None
+    # Letter Bench: per-sentence factual grounding of the composed letter.
+    grounding: List["GroundingStatement"] = Field(default_factory=list)
     trace: List[Dict[str, Any]] = Field(default_factory=list)
     started_at: datetime = Field(default_factory=now_utc)
     completed_at: datetime = Field(default_factory=now_utc)

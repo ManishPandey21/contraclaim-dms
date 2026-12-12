@@ -32,6 +32,22 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+#: Letter fields that carry the substance a draft is written from.
+_DRAFT_TEXT_FIELDS = (
+    "subject",
+    "content",
+    "strategy_plan",
+    "strategic_outline",
+    "summary_points",
+    "draft_plan",
+    "draft_output",
+    "contractor_context",
+    "engineer_context",
+    "employer_context",
+    "background_annotations",
+    "background_summary",
+)
+
 class LetterServiceError(Exception):
     """Custom exception for letter service errors"""
     pass
@@ -508,6 +524,10 @@ class LetterService:
 
             update_dict.pop("_id", None)
             update_dict.pop("id", None)
+            # The history is append-only through the $push below. The merged
+            # model carries the stored history, and $set-ing it beside $push
+            # is a Mongo path conflict (code 40) that 500ed every status change.
+            update_dict.pop("status_history", None)
 
             if not update_dict:
                 logger.warning(f"No fields to update for letter: {letter_id}")
@@ -523,6 +543,14 @@ class LetterService:
                 update_dict['statusStartDate'] = now
 
             operations: Dict[str, Any] = {"$set": update_dict}
+            # Text a draft is written from: whoever changes it is an author, and
+            # may not review or approve a later draft (read by DraftRunRepository).
+            author = self._resolve_user_id(current_user)
+            before = existing.model_dump(by_alias=True)
+            if author and any(
+                key in update_dict and update_dict[key] != before.get(key) for key in _DRAFT_TEXT_FIELDS
+            ):
+                operations["$addToSet"] = {"draft_authors": str(author)}
             if status_changed:
                 operations.setdefault("$push", {})
                 operations["$push"]["status_history"] = {
@@ -1162,37 +1190,22 @@ class LetterService:
                 "href": link,
             }
         ]
+        # Approve, complete and mark-done are not offered: a letter is approved
+        # or completed only from the letter, where the approval chain is checked.
         if event == NotificationType.APPROVAL_ASSIGNED:
-            actions.extend(
-                [
-                    {
-                        "key": "approve",
-                        "label": "Approve",
-                        "method": "post",
-                        "href": None,
-                    },
-                    {
-                        "key": "reject",
-                        "label": "Reject",
-                        "method": "post",
-                        "href": None,
-                    },
-                ]
+            actions.append(
+                {
+                    "key": "reject",
+                    "label": "Reject",
+                    "method": "post",
+                    "href": None,
+                }
             )
         elif event == NotificationType.DRAFT_REQUESTED:
             actions.append(
                 {
                     "key": "start_draft",
                     "label": "Start Draft",
-                    "method": "post",
-                    "href": None,
-                }
-            )
-        elif event in {NotificationType.APPROVAL_COMPLETED, NotificationType.APPROVAL_REJECTED}:
-            actions.append(
-                {
-                    "key": "mark_done",
-                    "label": "Mark Done",
                     "method": "post",
                     "href": None,
                 }
@@ -1274,10 +1287,6 @@ class LetterService:
             extra={"message": "Draft created"},
         )
         return created
-
-    async def update_status(self, letter_id: str, new_status: str, user: Optional[Any] = None) -> bool:
-        """Compatibility alias mapping to change_status."""
-        return await self.change_status(letter_id, new_status, None, getattr(user, "id", None))
 
     async def record_langgraph_result(
         self,
@@ -1397,6 +1406,8 @@ class LetterService:
         if version_entry:
             operations.setdefault("$push", {})
             operations["$push"]["draft_versions"] = version_entry
+        if author_id:
+            operations["$addToSet"] = {"draft_authors": str(author_id)}
 
         result = await self.db.letters.update_one(predicate, operations)
         if getattr(result, "matched_count", None) == 0:
