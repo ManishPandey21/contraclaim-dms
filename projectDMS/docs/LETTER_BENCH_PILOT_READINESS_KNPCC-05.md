@@ -18,6 +18,37 @@ access was granted or changed. The governing procedure is
 [LETTER_BENCH_PILOT_RUNBOOK.md](LETTER_BENCH_PILOT_RUNBOOK.md); the precondition
 numbers below (P1 to P10) are that document's.
 
+## Update 2026-12-18: state after the 17 December release
+
+This section supersedes the rows below wherever they differ. The rows are kept
+as the record of what was found on 2026-12-17 before the release.
+
+**Verdict: still not ready to activate.** Letter Bench is `off` with empty
+allow-lists. Sources: the repository at `main` `c7a3be2d`, the release manifests
+and read-only readings of production on 17 and 18 December.
+
+| Item | State |
+|---|---|
+| Production release | `a7aa6c454ce887355f5dca8e5f95c814434f6265`, tag `prod-approval-controls-2026-12-17`, promoted 2026-12-17 23:04 IST from `release/contraclaim-rc1` (merge of #149). Contains #135, #140 and #147. **P10 is met** |
+| Users page | Deployed. The owner created two staff accounts through the form with a custom role, and reset passwords through it; both checks pass in production |
+| Roles | `Letter Drafter - System` (`6b23bf0c273ba417a00681ad`), `Letter Reviewer - System` (`6b23bf0c273ba417a00681ae`) and, created 2026-12-18 on the owner's instruction, `Letter Approver - System` (`6b243197799995744dbab9a6`: `drafting.request.view`, `drafting.final.view`, `drafting.final.approve` and the reviewer's viewing permissions; no drafting, review or admin permission) |
+| Accounts (all `contraclaim_staff`, no organisation, passwords reset by the owner) | Drafter `saptarshi.mandal@contraclaim.com` (`6b24266ba198e392cc04b6eb`); reviewer `manish.pandey@contraclaim.com` (`6b242690a198e392cc04b6ef`); final approver `chiefcontractexpert@contraclaim.com` (`6b23c3d529cd3ea3ba7d5d45`), named by the owner; spare drafter `contractexpert@contraclaim.com` (`6b23c3d529cd3ea3ba7d5d44`) |
+| Staff access to project letters | **Blocking until released.** On `a7aa6c45` a staff account with a custom role and no organisation is refused on the letters screen and on submit, approve and complete, even with an allocation. Fixed in #154 (merged to `main` as `c7a3be2d`, not deployed). See `docs/AUTHZ.md` |
+| Expert allocations (P8) | **Blocking.** None exist. One per person after #154 is released; `permissions_granted` listed explicitly, dates left empty |
+| Contract documents (P6) | **Blocking.** 1,025 clauses from "KNPCC-05 Vol-2 GCC & SCC.pdf" are stored but unverified and not authorised for AI; the source upload is marked deleted; no Employer's Requirements. The earlier row saying nothing was uploaded is wrong |
+| Written model-provider authorisation (P9) | **Blocking.** Not received |
+| Separation of duties | The system compares account ids. The reviewer and final approver accounts must be used by different people for the control to mean anything; who uses each is the owner's decision |
+| Known faults, not pilot-blocking | The users API on `a7aa6c45` reports every account as a client user (fixed in #154). The Add User form sets one fixed temporary password for every new account (not fixed; reset on creation until it is). Notification email has been failing since 2026-12-09 |
+
+Canary configuration to apply only on the owner's final confirmation:
+
+```
+LETTER_BENCH_ROLLOUT_MODE=canary
+LETTER_BENCH_CANARY_TENANT_IDS=c06c95b2-c6f3-4e79-998f-af4843524f7b
+LETTER_BENCH_CANARY_PROJECT_IDS=6d7c545c-e212-4985-90e5-5337623c60db
+LETTER_BENCH_CANARY_USER_IDS=6b24266ba198e392cc04b6eb,6b242690a198e392cc04b6ef,6b23c3d529cd3ea3ba7d5d45
+```
+
 ## How this was checked
 
 Two sources, and each row says which.
