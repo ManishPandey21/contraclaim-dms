@@ -48,6 +48,17 @@ import { enhancedApi as api } from "@/services/enhanced-api";
 import useRBAC from "@/hooks/useRBAC";
 import { useStepUp } from "@/hooks/useStepUp";
 import { passwordPolicyError } from "@/utils/passwordPolicy";
+import {
+  ACCOUNT_TYPE_LABELS,
+  BUILT_IN_ROLE_LABELS,
+  buildCustomRoleOptions,
+  buildRoleNameIndex,
+  findCustomRole,
+  normalizeAccountType,
+  normalizeRoleValue,
+  roleDisplayNames,
+  type CustomRoleOption,
+} from "./usersRoleOptions";
 
 interface User {
   // id may be returned as "id" or "_id" depending on endpoint/model
@@ -95,6 +106,7 @@ const UsersPage = () => {
     accessType: "superUser",
     organization: "",
     project: "",
+    accountType: "client_user",
   };
   const [formData, setFormData] = useState(initialFormState);
   const [usernameManuallyEdited, setUsernameManuallyEdited] =
@@ -103,7 +115,11 @@ const UsersPage = () => {
   const [organizations, setOrganizations] = useState<Organization[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
-  const { can, loading: rbacLoading } = useRBAC();
+  const { can, roles: actorRoles, loading: rbacLoading } = useRBAC();
+  // Only a Super Admin may say what kind of account this is; the server enforces it.
+  const canSetAccountType = (actorRoles || []).some(
+    (role) => normalizeRoleValue(String(role)) === "superadmin"
+  );
   const { requestToken, StepUpDialog } = useStepUp();
   const [accessDenied, setAccessDenied] = useState<boolean>(false);
   const [resetOpen, setResetOpen] = useState(false);
@@ -143,8 +159,8 @@ const UsersPage = () => {
     setUsernameManuallyEdited(false);
   };
 
-  const normalizeRoleValue = (role?: string) =>
-    (role || "").toLowerCase().replace(/[\s_-]+/g, "");
+  const [customRoles, setCustomRoles] = useState<CustomRoleOption[]>([]);
+  const [roleNameById, setRoleNameById] = useState<Record<string, string>>({});
 
   const deriveAccessAndRoleFromBackendRole = (role?: string) => {
     const normalized = normalizeRoleValue(role);
@@ -164,8 +180,13 @@ const UsersPage = () => {
       case "doccontroller":
       case "documentcontroller":
         return { accessType: "project" as const, role: "Document Controller" };
-      default:
+      default: {
+        const custom = findCustomRole(customRoles, role);
+        if (custom) {
+          return { accessType: custom.accessType, role: custom.label };
+        }
         return { accessType: "superUser" as const, role: role || "" };
+      }
     }
   };
 
@@ -189,6 +210,24 @@ const UsersPage = () => {
     };
     fetchOrganizationsAndProjects();
   }, [toast]);
+
+  useEffect(() => {
+    // Roles created on the Roles page. A failure leaves the six built-in roles.
+    let cancelled = false;
+    api
+      .getRoles()
+      .then((serverRoles) => {
+        if (cancelled) return;
+        setCustomRoles(buildCustomRoleOptions(serverRoles as any));
+        setRoleNameById(buildRoleNameIndex(serverRoles as any));
+      })
+      .catch(() => {
+        if (!cancelled) setCustomRoles([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     const fetchUsers = async () => {
@@ -259,7 +298,10 @@ const UsersPage = () => {
       }
       if (field === "role") {
         const normalizedRole = normalizeRoleValue(value);
-        if (["superadmin", "superuser"].includes(normalizedRole)) {
+        const custom = findCustomRole(customRoles, value);
+        if (custom) {
+          next.accessType = custom.accessType;
+        } else if (["superadmin", "superuser"].includes(normalizedRole)) {
           next.accessType = "superUser";
         } else if (["orgadmin", "orguser"].includes(normalizedRole)) {
           next.accessType = "organization";
@@ -274,6 +316,10 @@ const UsersPage = () => {
   };
 
   const mapAccessTypeAndRoleToBackendRole = () => {
+    // A role created on the Roles page is sent as itself, whatever the access type.
+    const custom = findCustomRole(customRoles, formData.role);
+    if (custom) return custom.backendRole;
+
     const normalizedRole = normalizeRoleValue(formData.role);
 
     if (normalizedRole === "superadmin") return "superadmin";
@@ -335,6 +381,10 @@ const UsersPage = () => {
     setLoading(true);
     try {
       const backendRole = mapAccessTypeAndRoleToBackendRole();
+      const accountType = normalizeAccountType(formData.accountType);
+      // ContraClaim staff belong to no client organisation: they reach one
+      // through an expert allocation, never through membership.
+      const isStaff = canSetAccountType && accountType === "contraclaim_staff";
       const newUser = await api.createUser({
         username: sanitizedUsername,
         first_name: firstName,
@@ -342,9 +392,11 @@ const UsersPage = () => {
         email,
         password: DEFAULT_TEMP_PASSWORD,
         roles: [backendRole],
-        organization_id: formData.organization || undefined,
-        projects: formData.project ? [formData.project] : [],
-        organizations: formData.organization ? [formData.organization] : [],
+        organization_id: isStaff ? undefined : formData.organization || undefined,
+        projects: !isStaff && formData.project ? [formData.project] : [],
+        organizations:
+          !isStaff && formData.organization ? [formData.organization] : [],
+        ...(canSetAccountType ? { account_type: accountType } : {}),
         permissions: [],
         preferences: {
           emailNotifications: true,
@@ -408,6 +460,11 @@ const UsersPage = () => {
         roles: [backendRole],
         organization_id: formData.organization || undefined,
         projects: formData.project ? [formData.project] : [],
+        ...(canSetAccountType &&
+        normalizeAccountType(formData.accountType) !==
+          normalizeAccountType((editUser as any).account_type)
+          ? { account_type: normalizeAccountType(formData.accountType) }
+          : {}),
       });
       setUsers((prevUsers) =>
         prevUsers.map((u) =>
@@ -511,6 +568,7 @@ const UsersPage = () => {
       accessType,
       organization: orgId,
       project: projectId,
+      accountType: normalizeAccountType((user as any).account_type),
     });
     setUsernameManuallyEdited(true);
     setOpen(true);
@@ -567,14 +625,10 @@ const UsersPage = () => {
     }
   };
 
-  // Sample data for dropdowns - these should be fetched from the backend or constants
+  // The six built-in roles, then every other active role from the Roles page.
   const roles = [
-    "Super Admin",
-    "Organization Admin",
-    "Organization User",
-    "Project Admin",
-    "Project User",
-    "Document Controller",
+    ...BUILT_IN_ROLE_LABELS,
+    ...customRoles.map((option) => option.label),
   ];
 
   return (
@@ -701,6 +755,33 @@ const UsersPage = () => {
                   </SelectContent>
                 </Select>
               </div>
+
+              {canSetAccountType && (
+                <div className="grid grid-cols-4 items-center gap-4">
+                  <Label htmlFor="accountType" className="text-left">
+                    Account Type
+                  </Label>
+                  <Select
+                    value={formData.accountType}
+                    onValueChange={(value) =>
+                      handleInputChange("accountType", value)
+                    }
+                  >
+                    <SelectTrigger className="col-span-3" id="accountType">
+                      <SelectValue placeholder="Select account type" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {Object.entries(ACCOUNT_TYPE_LABELS).map(
+                        ([value, label]) => (
+                          <SelectItem key={value} value={value}>
+                            {label}
+                          </SelectItem>
+                        )
+                      )}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
 
               <div className="grid grid-cols-4 items-center gap-4">
                 <Label className="text-left">Access Type</Label>
@@ -950,7 +1031,9 @@ const UsersPage = () => {
                           </div>
                         </TableCell>
                         <TableCell>{user.email}</TableCell>
-                        <TableCell>{user.roles?.join(", ") || "N/A"}</TableCell>
+                        <TableCell>
+                          {roleDisplayNames(user.roles, roleNameById)}
+                        </TableCell>
                         <TableCell>{orgName}</TableCell>
                         <TableCell>{projNames}</TableCell>
                         <TableCell>
