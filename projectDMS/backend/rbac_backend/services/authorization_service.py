@@ -188,7 +188,7 @@ class AuthorizationService:
         policy = PolicyService()
         if not await policy.has_permission(current_user, permission):
             return dict(self._DENY_ALL)
-        branches = []
+        branches: list[Dict[str, Any]] = []
         for scope in await policy.scope_service.expert_allocation_scopes(current_user, permission=permission):
             if organization_id is not None and scope["organization_id"] != organization_id:
                 continue
