@@ -399,6 +399,8 @@ export interface CreateUserData {
   organizations?: string[];
   permissions?: string[];
   preferences?: UserPreferences;
+  /** Super Admin only. "client_user" or "contraclaim_staff". */
+  account_type?: string;
 }
 
 export interface UpdateUserData {
@@ -414,6 +416,8 @@ export interface UpdateUserData {
   organizations?: string[];
   permissions?: string[];
   preferences?: UserPreferences;
+  /** Super Admin only. "client_user" or "contraclaim_staff". */
+  account_type?: string;
 }
 
 export interface DocumentUploadData {

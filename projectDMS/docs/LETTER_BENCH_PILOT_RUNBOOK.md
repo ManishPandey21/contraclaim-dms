@@ -2,14 +2,23 @@
 
 Status: **proposal for owner confirmation.** Nothing in this document has been
 done in production. Activating the pilot is a production configuration change
-and needs explicit owner approval. Production runs `d090a281` with
-`LETTER_BENCH_ROLLOUT_MODE=off` (verified 2026-11-29).
+and needs explicit owner approval.
+
+The owner named the pilot organisation and project on 2026-12-17. The
+preparation record for that pilot, with what is verified, what is blocked and
+what still needs a decision, is
+[LETTER_BENCH_PILOT_READINESS_KNPCC-05.md](LETTER_BENCH_PILOT_READINESS_KNPCC-05.md).
+
+Production release on record (from `release/production_pointer.yml`, the
+`prod-*` tags and merged #143, **not** a new reading of the server): tag
+`prod-role-scope-2026-12-04` at `f2be5bc9`. The production application answered
+`rollout_mode: off` on 2026-12-17. Read the server before activation.
 
 ## 1. Preconditions (all required before activation)
 
 | # | Precondition | How to check |
 |---|---|---|
-| P1 | The pilot controls (project and user allow-lists, approval-path checks) are deployed. They are not in `d090a281`. | The release manifest's SHA contains the pilot-controls commit. The backend answers 404 to a non-allow-listed user in canary (section 5) |
+| P1 | The pilot controls (project and user allow-lists, approval-path checks) are deployed. They are not in `d090a281`; they are in `82df03a3` (maint1) and every later release, including `f2be5bc9`. | The release manifest's SHA contains the pilot-controls commit. The backend answers 404 to a non-allow-listed user in canary (section 5) |
 | P2 | The deploy-hardening maintenance fixes are deployed with it. Recommended as one maintenance release. | `test_release_tree_hygiene.py` is in the deployed tree |
 | P3 | The owner has confirmed the pilot configuration (section 2) in writing | PR comment or recorded decision |
 | P4 | Named reviewers and approvers have read section 4 (safeguards) | Owner confirmation |
@@ -17,6 +26,7 @@ and needs explicit owner approval. Production runs `d090a281` with
 | P6 | The contract documents for the pilot project are ingested, their clauses extracted, and not held | `contract_clauses` for the project have `is_current` and `is_authorised_for_ai` set; no held documents among the GCC, SCC and ER |
 | P7 | The pilot organisation's subscription plan includes the drafting features | Its `subscriptions` row has a plan with `feature.drafting.enabled` (for example `claims_commercial_desk`). `dms_enterprise` does **not** include drafting: every drafting call is refused with "Drafting service is not active" (found by the integration suite) |
 | P8 | Drafters, reviewers and approvers are ContraClaim staff with an active expert allocation to the pilot organisation and project | `PolicyService` admits a client user only to `drafting.request.create` and `drafting.skill.read`; everything else (viewing the Bench, drafting, reviewing, approving) needs `account_type=contraclaim_staff` plus an `expert_allocations` row (`status=active`, organisation, project or null, `permissions_granted` or `assignment_role`). The allow-list never replaces this |
+| P10 | The atomic, revision-bound approval and separation-of-duties controls (#135) and the finalization gate with authorship kept across revisions (#140) are deployed. **They are not in `f2be5bc9`**: `services/letter_drafting/approval_binding.py` and both separation-of-duties test modules are absent from that tree, and `release/production_parity.yml` lists both controls as "not yet in production". Section 4 relies on them | The release manifest's SHA contains `d850e039` (#135) and `58e8e2af` (#140), or the deployed tree contains `approval_binding.py`. Until then a `drafting.admin` or Super Admin holder is not barred from approving their own draft, and a letter can be finalized outside the approval chain |
 | P9 | The configured model provider and its data-handling terms are authorised for this organisation's documents | Written confirmation from the organisation before any real correspondence is drafted; until then, synthetic or consented anonymised letters only |
 
 ## 2. Proposed pilot configuration (owner to fill in and confirm)
@@ -25,8 +35,8 @@ The organisation is the owner's choice. Claude does not select one.
 
 | Item | Value | Notes |
 |---|---|---|
-| Organisation | `<org id>` (`<name>`) | Exactly one |
-| Project(s) | `<project id>` | One project recommended: the one with the most complete contract ingestion |
+| Organisation | `c06c95b2-c6f3-4e79-998f-af4843524f7b` (`GULERMAK-SAM INDIA KANPUR METRO JOINT VENTURE`) | Exactly one. Name given by the owner on 2026-12-17; id and stored name read from production the same day |
+| Project(s) | `6d7c545c-e212-4985-90e5-5337623c60db` (`GUL-SAM JV KNPCC05`, code `KNPCC05`) | One project, the organisation's only one. Read from production on 2026-12-17 |
 | Drafters | `<user ids>` | ContraClaim staff with an expert allocation (P8); roles holding `drafting.request.create`, `drafting.draft.create`, `drafting.draft.edit`, `drafting.draft.submit_for_review` |
 | Reviewers | `<user ids>` | ContraClaim staff with an allocation; `drafting.request.view`, `drafting.review.perform`, `drafting.review.approve`, `drafting.review.return_for_revision` |
 | Approver(s) | `<user ids>` | ContraClaim staff with an allocation; `drafting.final.approve` held by someone **other than** the drafter and the reviewer |
@@ -38,10 +48,14 @@ Server configuration this produces (all in `.env`, read at container start):
 
 ```bash
 LETTER_BENCH_ROLLOUT_MODE=canary
-LETTER_BENCH_CANARY_TENANT_IDS=<org id>
-LETTER_BENCH_CANARY_PROJECT_IDS=<project id>
-LETTER_BENCH_CANARY_USER_IDS=<drafter ids>,<reviewer ids>,<approver ids>
+LETTER_BENCH_CANARY_TENANT_IDS=c06c95b2-c6f3-4e79-998f-af4843524f7b
+LETTER_BENCH_CANARY_PROJECT_IDS=6d7c545c-e212-4985-90e5-5337623c60db
+LETTER_BENCH_CANARY_USER_IDS=6b23c3d529cd3ea3ba7d5d44,6b23c3d529cd3ea3ba7d5d45,<approver id>
 ```
+
+All three lists must be filled. An empty project or user list does not narrow
+anything: canary then admits every project, or every user, of the listed
+organisation that RBAC already admits.
 
 Every Bench read and write checks the letter's own organisation and project and
 the caller against these lists on the server (`ensure_enabled`). The UI hiding
