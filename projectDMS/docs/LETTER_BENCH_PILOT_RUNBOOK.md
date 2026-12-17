@@ -50,7 +50,7 @@ Server configuration this produces (all in `.env`, read at container start):
 LETTER_BENCH_ROLLOUT_MODE=canary
 LETTER_BENCH_CANARY_TENANT_IDS=c06c95b2-c6f3-4e79-998f-af4843524f7b
 LETTER_BENCH_CANARY_PROJECT_IDS=6d7c545c-e212-4985-90e5-5337623c60db
-LETTER_BENCH_CANARY_USER_IDS=<drafter ids>,<reviewer ids>,<approver ids>
+LETTER_BENCH_CANARY_USER_IDS=6b23c3d529cd3ea3ba7d5d44,6b23c3d529cd3ea3ba7d5d45,<approver id>
 ```
 
 All three lists must be filled. An empty project or user list does not narrow

@@ -91,14 +91,19 @@ narrow system roles. State:
 |---|---|
 | Role `Letter Drafter - System` (id `6b23bf0c273ba417a00681ad`) | **Created in production** on the owner's instruction. System scope, 14 permissions: viewing, and `drafting.request.create`, `.request.view`, `.request.accept`, `.draft.create`, `.draft.edit`, `.draft.submit_for_review`. No `drafting.admin` |
 | Role `Letter Reviewer - System` (id `6b23bf0c273ba417a00681ae`) | **Created in production**, same way. System scope, 13 permissions: viewing, and `drafting.request.view`, `.review.perform`, `.review.approve`, `.review.return_for_revision`, `.final.view`. No `drafting.admin` |
-| Two staff accounts (drafter: S Mandal; reviewer: Manish) | **Not created.** The Add New User form on `f2be5bc9` offers six fixed roles and cannot mark an account as ContraClaim staff; the users API drops `account_type`. Fixed in the same pull request as this document, and it needs a release to reach production |
-| Two expert allocations for this organisation and project | Not created. They follow the accounts |
+| Staff account, drafter: S Mandal, `contractexpert@contraclaim.com` (id `6b23c3d529cd3ea3ba7d5d44`) | **Created in production** on the owner's instruction. `contraclaim_staff`, role Letter Drafter - System, no organisation, no project. Cannot sign in until the owner sets a password with the application's reset |
+| Staff account, reviewer: Manish, `chiefcontractexpert@contraclaim.com` (id `6b23c3d529cd3ea3ba7d5d45`) | **Created in production**, same way. Role Letter Reviewer - System |
+| The Add New User form | On `f2be5bc9` it offers six fixed roles and cannot mark an account as ContraClaim staff; the users API drops `account_type` and stores an email as typed, while sign-in looks it up in lowercase. Fixed in the same pull request as this document; needs a release |
+| Two expert allocations for this organisation and project | Not created. Until they exist the two accounts reach no client organisation |
 | A final approver (a third person) | Not named |
 
 The roles were written through the application's own `RoleService.create_role`
 inside the production backend container (dry run first, then apply; role count
 13 to 15), because the role API requires step-up verification that only the
-owner can complete. To undo: delete the two roles by id; no user holds them.
+owner can complete. The accounts were written the same way through
+`UserService.create_user` (user count 10 to 12), each with a random password
+that was generated in the container and never shown to anyone. To undo: delete
+the two users by id, then the two roles by id.
 
 ## 3. Staging checks
 
