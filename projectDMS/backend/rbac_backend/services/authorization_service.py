@@ -220,6 +220,17 @@ class AuthorizationService:
         letter_id = str(getattr(letter, "id", None) or getattr(letter, "_id", "") or "") or None
         if letter_id is None and isinstance(letter, dict):
             letter_id = str(letter.get("_id") or letter.get("id") or "") or None
+        # This is one record: a letter without a project is reached only by an
+        # allocation for the whole organisation, never by a project allocation.
+        if not await ScopeService().has_expert_allocation(
+            current_user,
+            permission=permission,
+            organization_id=str(org_id) if org_id else None,
+            project_id=str(proj_id) if proj_id else None,
+            letter_id=letter_id,
+            record_bound=True,
+        ):
+            raise AuthorizationError("Not authorized for this letter", 403)
         await PolicyService().authorize(
             current_user,
             permission,

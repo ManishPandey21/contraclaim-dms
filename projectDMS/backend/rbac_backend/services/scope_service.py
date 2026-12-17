@@ -212,15 +212,19 @@ class ScopeService:
         letter_id: Optional[str] = None,
         drafting_request_id: Optional[str] = None,
         explicit_only: bool = False,
+        record_bound: bool = False,
     ) -> bool:
         """Whether a live allocation grants ``permission`` to this staff account here.
 
         An allocation is the only tie between a staff account and a client, so it
-        is read narrowly: it needs an organisation to be judged against, and one
-        made for a project says nothing about a record that has no project.
+        needs an organisation to be judged against. With no project named, the
+        question is membership of the organisation, as for a client's project-tier
+        account, and a project allocation answers it. ``record_bound`` is for a
+        check on one record: there a missing project means the record has none,
+        and an allocation made for a project says nothing about it.
         ``explicit_only`` is for permissions outside drafting (reading the client's
         documents): only a permission the allocation names counts, never ``*`` and
-        never what an assignment role implies.
+        never what an assignment role implies; it is always record-bound.
         """
         if self.is_superadmin(user):
             return True
@@ -237,7 +241,7 @@ class ScopeService:
             drafting_request_id=drafting_request_id,
         )
         for allocation in allocations:
-            if allocation.get("project_id") and not project_id:
+            if (record_bound or explicit_only) and allocation.get("project_id") and not project_id:
                 continue
             granted = {str(item) for item in (allocation.get("permissions_granted") or [])}
             if permission in granted:
@@ -272,7 +276,11 @@ class ScopeService:
                 continue
             project_id = str(allocation.get("project_id") or "") or None
             if await self.has_expert_allocation(
-                user, permission=permission, organization_id=organization_id, project_id=project_id
+                user,
+                permission=permission,
+                organization_id=organization_id,
+                project_id=project_id,
+                record_bound=True,
             ):
                 scope = {"organization_id": organization_id, "project_id": project_id}
                 if scope not in scopes:

@@ -284,7 +284,8 @@ whole organisation), status, optional dates, and `permissions_granted`.
 `ScopeService.has_expert_allocation` is the one reading of that row:
 
 * the account must be staff, the allocation `active` and inside its dates;
-* an organisation must be named, and an allocation made for a project says
+* an organisation must be named; on a check of one record (`record_bound`, and always
+  with `explicit_only`) an allocation made for a project says
   nothing about a record that has no project;
 * the role must hold the permission as well: `PolicyService.authorize` checks
   `has_permission` first, so an allocation never makes up for a role.
