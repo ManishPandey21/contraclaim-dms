@@ -214,7 +214,24 @@ governance:
 #   production release it was granted against), reviewed_change (PR),
 #   approved_by, approved_on, expires_on (at most 180 days), evidence.
 # A malformed, expired, foreign or out-of-scope approval counts as none.
-approvals: []
+approvals:
+  # The owner's approval for bringing the production record update of #143
+  # (the pointer names prod-role-scope-2026-12-04; the role-scope backport is
+  # marked complete) into release/contraclaim-rc1 through #149. It covers
+  # only the two record files. It expires on 2026-12-31.
+  - id: gov-2026-12-17-production-record-rc1
+    kind: governance_change
+    scope:
+      paths:
+        - projectDMS/release/production_pointer.yml
+        - projectDMS/release/production_parity.yml
+    reason: "Record that production runs prod-role-scope-2026-12-04 (f2be5bc9) on the release branch, ahead of the next full release."
+    baseline_sha: 5ee4b73e7e180a5254d128308d7db41df13f878f
+    reviewed_change: "#149"
+    approved_by: ManishPandey21
+    approved_on: "2026-12-17"
+    expires_on: "2026-12-31"
+    evidence: "Owner's written approval of the pointer and ledger changes on 2026-12-17; this record was merged by the owner."
 
 # One entry per production release tag: who brings the release back to main,
 # through which PR, and whether that is done. Status:
