@@ -1,12 +1,44 @@
 # Letter Bench — staging checks before production
 
-**Status: NOT YET RUN ON STAGING.** This is the runbook for workstream W3 of
-`docs/POST_CUTOVER_OPERATIONAL_ASSESSMENT_2026-11-15.md`. Nothing here has been
-executed against a deployment. Section 6 is where results are recorded.
+**Status on 2026-12-17: OVERTAKEN AS A GATE; still unexecuted.** This runbook was
+written on 2026-11-15 as the gate before the Letter Bench reached production. It
+was never run, and the release went ahead by a different route. Read "What
+happened instead" before using anything below.
 
-The Letter Bench must not be deployed to production, and
-`release/contraclaim-rc1` must not be fast-forwarded to `main`, until checks A to
-D below have passed on staging and are recorded.
+## What happened instead (repository records, not production readings)
+
+- **The Bench was released to production on 2026-11-29**, switched off.
+  `release/production_pointer.yml` records two promotions that day:
+  `prod-letterbench-2026-11-29` (`d090a281`) and
+  `prod-letterbench-maint1-2026-11-29` (`82df03a3`). The release followed
+  `docs/LETTER_BENCH_RELEASE_RUNBOOK.md`, on its own release branch
+  (`release/contraclaim-rc1-letterbench`), not this document.
+- **It is recorded as dark.** `docs/LETTER_BENCH_PILOT_RUNBOOK.md` states
+  production ran `d090a281` with `LETTER_BENCH_ROLLOUT_MODE=off`, verified
+  2026-11-29. No record shows the pilot activated.
+- **`release/contraclaim-rc1` was brought level with `main`** on 2026-12-12
+  (pull request #145), at the owner's instruction.
+- So the two prohibitions this document opened with (no production deploy, no
+  fast-forward of the release branch, until checks A to D passed) **no longer
+  describe the repository and are withdrawn.** They were not met; they were
+  overtaken.
+
+## What is still worth using here
+
+| Part | Standing |
+|---|---|
+| Check A (production has not had the migrations) | **Obsolete.** The 2026-11-29 release included `20261114_0001` to `_0003` (release runbook, "What changes in production") |
+| Check B (upgrade path on a production-derived copy) | **Superseded** by the release runbook's own migration steps and evidence. This document's section 6 holds no result for it |
+| Check C (deployed-stack suite, `client/e2e/staging/letter-bench-api.spec.ts`) | **Still unexecuted and still useful** as a pre-activation check for the pilot: it fails on fallback text, on quotes not in the document, and on a wrong-user 200. The real-auth integration suite added with the pilot controls (#119) covers authorization against a real `PolicyService` and MongoDB, but not a deployed stack or a real model |
+| Human review of analysis and reply | **Still required**, and now sharper: a real-model run on 2026-11-28 showed invented justifications (`docs/LETTER_BENCH_GROUNDING_PLAN.md`). The grounding check and approval gate are the release's answer; evidence-backed drafting is Phase 2 (pull request #120, not merged) |
+| Check D (engineer and employer role overlay wording) | **Still not approved** |
+
+For activating the Bench, `docs/LETTER_BENCH_PILOT_RUNBOOK.md` is the governing
+document, not this one. Its preconditions P1 to P9 replace the order in
+section 4 below.
+
+The original text follows unchanged from "What has and has not been measured",
+as the record of what was planned on 2026-11-15.
 
 ## 1. What has and has not been measured
 

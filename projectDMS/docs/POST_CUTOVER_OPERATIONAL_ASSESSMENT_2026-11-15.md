@@ -11,6 +11,27 @@ commit. Every other statement about production below is either quoted from a
 dated repository receipt or marked NOT VERIFIED. Section 6 is where fresh
 production readings are recorded.
 
+## Update, 2026-12-17: what has changed since this was written
+
+This assessment is dated 2026-11-15 and its body is kept as written. Several of
+its statements have since been overtaken. Everything in this update is read from
+the repository's own records on `main`; **none of it is a new production
+reading**, and section 6 has gained no rows.
+
+| Item below | What it says | What the repository records now |
+|---|---|---|
+| W3, "Nothing has been deployed" | The Letter Bench was merged but undeployed | `release/production_pointer.yml` records the Bench promoted to production on 2026-11-29 (`prod-letterbench-2026-11-29`, `d090a281`; then `prod-letterbench-maint1-2026-11-29`, `82df03a3`). The pilot runbook records it running with `LETTER_BENCH_ROLLOUT_MODE=off`. The release used `docs/LETTER_BENCH_RELEASE_RUNBOOK.md`, not the W3 steps |
+| W3, runbook | `docs/LETTER_BENCH_STAGING_CHECKS.md` gates deployment | That runbook was never run and is withdrawn as a gate (see its own status note). Activation is governed by `docs/LETTER_BENCH_PILOT_RUNBOOK.md`; the pilot has no activation record |
+| R9, production 67 commits behind its branch at `34d664a` | Eight pull requests, four of them authorization fixes, were not deployed | Superseded. The pointer records four promotions after that reading; its `current` entry is `prod-smtp-batch-reliability-2026-12-02` (`5ee4b73e`). A later tag, `prod-role-scope-2026-12-04` (`f2be5bc9`), exists and pull request #143, which would record it as current, is open and unmerged. Which of the two is running is therefore not settled by `main` |
+| R7, `main` and production have diverged | Which branch production tracks was undecided | Production is now recorded by tag and SHA in `release/production_pointer.yml` rather than by branch. `main` is 78 commits ahead of `f2be5bc9`, including the Bench approval and separation-of-duties work (#135) and the legacy finalization gate (#140). `release/contraclaim-rc1` was brought level with `main` on 2026-12-12 (#145) |
+| W1, FalkorDB normalization and credential re-rotation | Not started | **No change found.** No document on `main` records R-A9I as done |
+| W2, third-party image exception lapsed 2026-10-15 | All four excepted digests still pinned | **No change.** `docker-compose.prod.yml` and `docker-compose.mongo-replicaset.yml` on `main` still pin the same four digests; no re-scan or new exception is recorded |
+| R1 to R6, R8 | Gate 3 coverage, G32, shared S3 bucket, backup content checks, recovery timing, out-of-band containers, live AI proof | No closing record found for any of them |
+
+Still true of the whole document: the only production reading in it is the
+checkout's branch and commit on 2026-11-15. The read-only script in section 5
+has not been run on the host.
+
 ## 1. Two kinds of statement, kept apart
 
 | Kind | What it is | How it is marked here |
@@ -138,6 +159,7 @@ required; the lapsed exception cannot be relied on.
 (`20261114_0001 skill_registry`, `20261114_0002 seed_system_skills`,
 `20261114_0003 letter_bench_indexes`) are merged. The feature is off by default
 (`LETTER_BENCH_ROLLOUT_MODE=off`). Nothing has been deployed.
+*(Overtaken: released dark on 2026-11-29. See the update at the top.)*
 
 **What has been measured, and where.** All 22 migrations were applied to an
 empty MongoDB in a cloud development container on 2026-11-14
