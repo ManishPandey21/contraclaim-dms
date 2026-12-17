@@ -708,6 +708,10 @@ class UserService:
         u.hashed_password = stored_password_hash(doc) or ""
         u.credential_version = credential_version(doc)
         u.organization_id = doc.get("organization_id")
+        # What the account is (client user or ContraClaim staff). The users API
+        # reports it and the "only a Super Admin changes it" check compares with
+        # it; dropped here, every account read back as a client user.
+        u.account_type = doc.get("account_type") or "client_user"
         # Preserve profile metadata so profile routes can read/write them
         u.first_name = doc.get("first_name") or doc.get("firstName")
         u.last_name = doc.get("last_name") or doc.get("lastName")
