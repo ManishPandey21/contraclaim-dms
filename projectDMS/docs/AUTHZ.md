@@ -273,6 +273,39 @@ promote a candidate of Y.
   User - so `ORG_TIER_ONLY_PERMISSIONS` does not survive to the policy. Measured
   against the real seeds on 2026-09-24.
 
+## ContraClaim staff reach a client only through an expert allocation
+
+A staff account (`account_type=contraclaim_staff`) has no organisation and no
+project list, and usually a custom role referenced by id. None of the role-name
+tiers in `authorize_scope` / `build_scope_query` apply to it. Its whole tie to a
+client is an `expert_allocations` row: organisation, project (or none for the
+whole organisation), status, optional dates, and `permissions_granted`.
+
+`ScopeService.has_expert_allocation` is the one reading of that row:
+
+* the account must be staff, the allocation `active` and inside its dates;
+* an organisation must be named; on a check of one record (`record_bound`, and always
+  with `explicit_only`) an allocation made for a project says
+  nothing about a record that has no project;
+* the role must hold the permission as well: `PolicyService.authorize` checks
+  `has_permission` first, so an allocation never makes up for a role.
+
+Where it is consulted:
+
+| Caller | Rule |
+|---|---|
+| `PolicyService.authorize`, `drafting.*` | Client scope for `drafting.request.create` / `drafting.skill.read`, otherwise the allocation. A staff account without client scope is admitted to those two by an allocation that grants them |
+| `PolicyService.authorize`, `dms.*` (client DMS) | Client scope, otherwise an allocation that **names the permission itself** (`explicit_only`): `*` and `assignment_role` grant nothing outside drafting |
+| `AuthorizationService.check_letter_access` | When `authorize_scope` refuses a staff account, the action is judged by its drafting permission instead of the client one: read `drafting.request.view`, update/write `drafting.draft.edit`, and the submit / approve / complete transitions by the stage permission the route names (`staff_permission`). `delete`, and an `admin` action that names no permission, are refused |
+| `AuthorizationService.build_letter_query` | A staff account with no client scope lists the letters of the allocations that grant `drafting.request.view`; request filters only narrow |
+
+The tenant-context routes (`core/tenant_context.py`: Documents, Contract Master,
+registers) still answer membership with `is_client_scope_allowed`, so a staff
+account does not browse them. In practice a client user starts the request
+(`drafting.request.create`); staff work on the letter it creates.
+`tests/integration/test_letter_bench_staff_allocation_mongo.py` pins all of this
+with accounts shaped like the pilot's.
+
 ## Removed / forbidden
 
 These were removed in the Week-1 consolidation and are blocked by a pre-commit hook

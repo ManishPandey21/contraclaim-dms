@@ -2486,7 +2486,12 @@ class DraftRunService:
     ) -> DraftRun:
         """Bind a legacy status transition to the exact governed run artifact."""
 
-        letter = await self._load_and_authorize(letter_id, current_user, "write")
+        letter = await self._load_and_authorize(
+            letter_id,
+            current_user,
+            "write",
+            staff_permission=self._APPROVAL_STAGE_PERMISSION[stage],
+        )
         selected_run_id = run_id
         if not selected_run_id and stage != "drafter":
             selected_run_id = getattr(letter, "graph_run_id", None)
@@ -3780,6 +3785,7 @@ class DraftRunService:
         action: str,
         *,
         drafting_permission: Optional[str] = None,
+        staff_permission: Optional[str] = None,
     ) -> Letter:
         letter = await self.letter_service.get_letter(letter_id)
         if not letter:
@@ -3795,7 +3801,9 @@ class DraftRunService:
                 letter_id=str(letter_id),
             )
             return letter
-        await self.auth_service.check_letter_access(current_user, letter, action)
+        await self.auth_service.check_letter_access(
+            current_user, letter, action, staff_permission=staff_permission
+        )
         return letter
 
     @staticmethod

@@ -143,3 +143,40 @@ def test_an_updated_email_is_lowercased_too() -> None:
         controller._validate_user_update(UserUpdate(email="S.Mandal@Example.com"), SimpleNamespace())
     )
     assert updated.email == "s.mandal@example.com"
+
+
+# --------------------------------------------------------------------------- #
+# The account type survives the read the Users API and its guard are built on
+# --------------------------------------------------------------------------- #
+def _stored_user(**fields):
+    from rbac_backend.services.user_service import UserService
+
+    doc = {"_id": "6b24266ba198e392cc04b6eb", "email": "s.mandal@example.com", "username": "s.mandal",
+           "roles": ["6b23bf0c273ba417a00681ad"], "organization_id": None, "projects": [], **fields}
+    return UserService.__new__(UserService)._to_light_user(doc)
+
+
+def test_a_stored_staff_account_is_read_back_as_staff() -> None:
+    assert _stored_user(account_type="contraclaim_staff").account_type == "contraclaim_staff"
+
+
+@pytest.mark.parametrize("fields", [{}, {"account_type": None}, {"account_type": ""}])
+def test_an_account_stored_without_a_type_is_read_back_as_a_client_user(fields) -> None:
+    assert _stored_user(**fields).account_type == "client_user"
+
+
+def test_the_users_api_reports_the_stored_account_type() -> None:
+    controller = UserController.__new__(UserController)
+    response = asyncio.run(
+        controller._build_user_response(_stored_user(account_type="contraclaim_staff", first_name="S", last_name="Mandal"))
+    )
+    assert response.account_type == "contraclaim_staff"
+
+
+def test_a_tenant_admin_cannot_turn_a_stored_staff_account_into_a_client_user() -> None:
+    existing = _stored_user(account_type="contraclaim_staff")
+    with pytest.raises(UserError) as exc:
+        _require_super_admin_for_account_type(
+            _actor(["orgadmin"]), "client_user", getattr(existing, "account_type", None)
+        )
+    assert exc.value.http_status == 403
