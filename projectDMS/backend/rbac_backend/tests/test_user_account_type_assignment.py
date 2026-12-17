@@ -125,3 +125,21 @@ def test_an_update_refuses_an_unassignable_account_type() -> None:
 def test_the_helper_normalises_spelling() -> None:
     assert _validated_account_type(" ContraClaim_Staff ") == "contraclaim_staff"
     assert _validated_account_type(None) is None
+
+
+def test_a_new_users_email_is_stored_the_way_sign_in_looks_it_up() -> None:
+    """Sign-in lowercases the typed address and matches exactly; found in production
+    on 2026-12-17, where a capitalised address would have made an unusable account."""
+    from rbac_backend.models.auth_models import _validate_email as sign_in_email
+
+    created = _validated_create(email="Contractexpert@Contraclaim.com")
+    assert created.email == "contractexpert@contraclaim.com"
+    assert created.email == sign_in_email("Contractexpert@Contraclaim.com")
+
+
+def test_an_updated_email_is_lowercased_too() -> None:
+    controller = UserController.__new__(UserController)
+    updated = asyncio.run(
+        controller._validate_user_update(UserUpdate(email="S.Mandal@Example.com"), SimpleNamespace())
+    )
+    assert updated.email == "s.mandal@example.com"

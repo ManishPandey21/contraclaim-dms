@@ -663,7 +663,10 @@ class UserController:
     async def _validate_user_input(self, user_data: UserCreatePayload) -> UserCreate:
         """Validate and sanitize user input from the client payload."""
         try:
-            validated_email = validate_email(user_data.email)
+            # Sign-in lowercases the typed address and looks it up exactly
+            # (models/auth_models.py), so an address stored with a capital
+            # letter is an account nobody can sign in to.
+            validated_email = validate_email(user_data.email).lower()
 
             validated_first_name = sanitize_text(
                 validate_input(
@@ -780,7 +783,7 @@ class UserController:
             )
 
         if update_data.email is not None:
-            validated_fields['email'] = validate_email(update_data.email)
+            validated_fields['email'] = validate_email(update_data.email).lower()
 
         if update_data.password is not None:
             password_validation = validate_password_strength(update_data.password)
