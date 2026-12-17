@@ -1078,7 +1078,7 @@ def _reminder_text(tag: str, title: str, cur_str: str) -> Tuple[str, str]:
 
 async def _project_eot_pending(db: Any, milestone: Dict[str, Any]) -> bool:
     """A project-level EOT submission covering this key date awaits a determination."""
-    summary = await KeyDateService(db)._workflow_summary_for([milestone.get("_id")])
+    summary = await KeyDateService(db)._workflow_summary_for([str(milestone.get("_id"))])
     row = summary.get(str(milestone.get("_id"))) or {}
     return int(row.get("pending_eot_count") or 0) > 0
 
