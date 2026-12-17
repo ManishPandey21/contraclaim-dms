@@ -10,7 +10,7 @@ what still needs a decision, is
 [LETTER_BENCH_PILOT_READINESS_KNPCC-05.md](LETTER_BENCH_PILOT_READINESS_KNPCC-05.md).
 
 Production release on record (from `release/production_pointer.yml`, the
-`prod-*` tags and #143, **not** a new reading of the server): tag
+`prod-*` tags and merged #143, **not** a new reading of the server): tag
 `prod-role-scope-2026-12-04` at `f2be5bc9`. The production application answered
 `rollout_mode: off` on 2026-12-17. Read the server before activation.
 

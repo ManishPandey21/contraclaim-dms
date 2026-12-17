@@ -41,7 +41,7 @@ Not read: any staging system.
 | Question | Answer | Basis |
 |---|---|---|
 | Which release is production running? | `f2be5bc9`, tag `prod-role-scope-2026-12-04` | Production host, 2026-12-17: `git rev-parse HEAD` is `f2be5bc90c8b2e70669f5b0985c1138ba81755c7`, on branch `candidate/role-scope-hotfix`. It matches the newest annotated `prod-*` tag and #143 |
-| Is the pointer file current? | No. `release/production_pointer.yml` on `main` still names `5ee4b73e` (2026-12-02) | #143, which moves it to `f2be5bc9`, has been open since 2026-12-04 |
+| Is the pointer file current? | Yes. `release/production_pointer.yml` on `main` names `f2be5bc9` | #143 merged on 2026-12-17 |
 | Are the #135 controls (atomic, revision-bound approval; three different people; no `drafting.admin` or Super Admin exemption) deployed? | **No** | `d850e039` is not an ancestor of `f2be5bc9`. `services/letter_drafting/approval_binding.py`, `tests/test_letter_drafting_approval_sod.py` and `tests/integration/test_letter_bench_approval_sod_mongo.py` are absent from the `f2be5bc9` tree. The parity registry says "not yet in production" |
 | Are the #140 controls (finalization only through the approval chain; authorship kept across revisions) deployed? | **No** | `58e8e2af` is not an ancestor of `f2be5bc9`; the files #140 changed differ in that tree. The parity registry says "PR #140 (not yet in production)" |
 | Are the pilot allow-lists (organisation, project, user) deployed? | Yes, on record | `LETTER_BENCH_CANARY_PROJECT_IDS` and `_USER_IDS` are read by `bench.py` in `f2be5bc9` (first shipped in `82df03a3`) |
@@ -198,7 +198,7 @@ considered before Phase 2 items 1 to 3.
 
 1. Approve a certified release from `main` that carries #135 and #140, and its
    maintenance window. Without it the pilot must not be activated.
-2. Merge #143 so the production pointer names the running release.
+2. Done 2026-12-17: #143 is merged, so the production pointer names the running release.
 3. Name the pilot drafters, reviewers and approvers (three different people at
    least), and authorise their staff accounts and expert allocations for this
    organisation and project. None exists today.
