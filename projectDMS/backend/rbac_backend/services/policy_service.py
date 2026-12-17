@@ -172,6 +172,18 @@ class PolicyService:
                         project_id=project_id,
                     ):
                         return await _allow("client_scope")
+                    # ContraClaim staff belong to no client: an allocation that
+                    # grants this permission here is their scope.
+                    if await self.scope_service.has_expert_allocation(
+                        current_user,
+                        permission=permission,
+                        organization_id=organization_id,
+                        project_id=project_id,
+                        package_id=package_id,
+                        letter_id=letter_id,
+                        drafting_request_id=drafting_request_id,
+                    ):
+                        return await _allow("expert_allocation")
                     reason = "scope_denied"
                     return await self._deny(reason)
                 if permission in self.DRAFTING_ADMIN_PERMISSIONS and await self.has_permission(
@@ -234,6 +246,18 @@ class PolicyService:
                     project_id=project_id,
                 ):
                     return await _allow("client_scope")
+                # A staff account reads or changes a client's records only where
+                # an allocation names this very permission for this organisation
+                # and project. Wildcards and assignment roles grant nothing here.
+                if domain == "client_dms" and await self.scope_service.has_expert_allocation(
+                    current_user,
+                    permission=permission,
+                    organization_id=organization_id,
+                    project_id=project_id,
+                    package_id=package_id,
+                    explicit_only=True,
+                ):
+                    return await _allow("expert_allocation")
                 reason = "scope_denied"
                 return await self._deny(reason)
 

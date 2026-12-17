@@ -46,6 +46,7 @@ import asyncio
 
 
 
+from ..core.permissions import Permissions
 from ..core.security import get_current_user, CurrentUser, authorize_scope
 
 
@@ -2838,7 +2839,9 @@ async def move_letter_to_strategy(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Letter not found",
         )
-    await controller.auth_service.check_letter_access(current_user, letter, "admin")
+    await controller.auth_service.check_letter_access(
+        current_user, letter, "admin", staff_permission=Permissions.DRAFTING_DRAFT_EDIT
+    )
     if (letter.status or "").lower() != "input":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -2887,7 +2890,9 @@ async def submit_letter(
     letter = await controller.letter_service.get_letter(letter_id)
     if not letter:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Letter not found")
-    await controller.auth_service.check_letter_access(current_user, letter, "admin")
+    await controller.auth_service.check_letter_access(
+        current_user, letter, "admin", staff_permission=Permissions.DRAFTING_DRAFT_SUBMIT_FOR_REVIEW
+    )
     _enforce_letter_transition(letter, "Review")
 
 
@@ -2975,7 +2980,9 @@ async def approve_letter(
     letter = await controller.letter_service.get_letter(letter_id)
     if not letter:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Letter not found")
-    await controller.auth_service.check_letter_access(current_user, letter, "admin")
+    await controller.auth_service.check_letter_access(
+        current_user, letter, "admin", staff_permission=Permissions.DRAFTING_REVIEW_APPROVE
+    )
     _enforce_letter_separation_of_duties(letter, current_user)
     _enforce_letter_transition(letter, "Approval")
 
@@ -3040,7 +3047,9 @@ async def complete_letter(
     letter = await controller.letter_service.get_letter(letter_id)
     if not letter:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Letter not found")
-    await controller.auth_service.check_letter_access(current_user, letter, "admin")
+    await controller.auth_service.check_letter_access(
+        current_user, letter, "admin", staff_permission=Permissions.DRAFTING_FINAL_APPROVE
+    )
     _enforce_letter_separation_of_duties(letter, current_user)
     _enforce_letter_transition(letter, "Completed")
 
