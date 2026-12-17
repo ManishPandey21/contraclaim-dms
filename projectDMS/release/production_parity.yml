@@ -232,6 +232,25 @@ approvals:
     approved_on: "2026-12-17"
     expires_on: "2026-12-31"
     evidence: "Owner's written approval of the pointer and ledger changes on 2026-12-17; this record was merged by the owner."
+  # The owner's approval for bringing the record of the 17 December release
+  # (the pointer names prod-approval-controls-2026-12-17; its backport is
+  # marked complete) and the CI must-run entry for the staff allocation suite
+  # of #154 into release/contraclaim-rc1 through the next release pull
+  # request. It covers only these three files. It expires on 2026-12-31.
+  - id: gov-2026-12-18-staff-access-release-rc1
+    kind: governance_change
+    scope:
+      paths:
+        - .github/workflows/ci.yml
+        - projectDMS/release/production_pointer.yml
+        - projectDMS/release/production_parity.yml
+    reason: "Record that production runs prod-approval-controls-2026-12-17 (a7aa6c45) on the release branch, and add the staff allocation suite of #154 to the must-run CI step, in the staff access release."
+    baseline_sha: f2be5bc90c8b2e70669f5b0985c1138ba81755c7
+    reviewed_change: "#154 and #155, through the release pull request into release/contraclaim-rc1 that follows this record"
+    approved_by: ManishPandey21
+    approved_on: "2026-12-17"
+    expires_on: "2026-12-31"
+    evidence: "Owner's written approval at 2026-12-17T20:17Z (01:47 IST on 18 December) of one owner merge of this record on the release branch; this record was merged by the owner."
 
 # One entry per production release tag: who brings the release back to main,
 # through which PR, and whether that is done. Status:
@@ -281,3 +300,13 @@ backport_ledger:
     status: complete
     completed_by: ab9d210e1e5dc5c8b88f9afee70d674c50858c82
     evidence: "#142 merged 2026-12-04 (pre-merge CI run 47312640282 green); f2be5bc9 is an ancestor of ab9d210e"
+  # Promoted 2026-12-17T23:04:15+05:30 from release/contraclaim-rc1 (merge of
+  # #149). Same entry as on main (#152). It is recorded here as proposed
+  # because this branch does not yet contain the merge of #152; the release
+  # pull request brings the completed entry.
+  - release_tag: prod-approval-controls-2026-12-17
+    production_sha: a7aa6c454ce887355f5dca8e5f95c814434f6265
+    backport_pr: "#152"
+    owner: ManishPandey21
+    status: proposed
+    evidence: "a7aa6c45 is the merge of #149 into release/contraclaim-rc1; #152 merges that branch into main"
