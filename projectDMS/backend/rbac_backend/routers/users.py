@@ -95,6 +95,38 @@ class UserCreatePayload(BaseModel):
     projects: List[str] = Field(default_factory=list)
     permissions: Optional[List[str]] = None
     preferences: Optional[Preferences] = None
+    account_type: Optional[str] = None
+
+
+# Account types an administrator may set through the users API. `system_service`
+# is never assignable here.
+ASSIGNABLE_ACCOUNT_TYPES = frozenset({"client_user", "contraclaim_staff"})
+
+
+def _validated_account_type(value: Optional[str]) -> Optional[str]:
+    """None when the caller sent nothing; otherwise one of the assignable types."""
+    if value is None:
+        return None
+    normalized = str(value).strip().lower()
+    if not normalized:
+        return None
+    if normalized not in ASSIGNABLE_ACCOUNT_TYPES:
+        raise UserError("Unknown account type", status.HTTP_400_BAD_REQUEST)
+    return normalized
+
+
+def _require_super_admin_for_account_type(
+    current_user: CurrentUser, requested: Optional[str], existing: Optional[str] = None
+) -> None:
+    """ContraClaim staff reach client organisations through expert allocations, so
+    only a Super Admin may make an account staff, or change what an account is."""
+    if requested is None:
+        return
+    current = (existing or "client_user").strip().lower() or "client_user"
+    if requested == current:
+        return
+    if "superadmin" not in set(current_user.roles or []):
+        raise UserError("Only a Super Admin can set the account type", status.HTTP_403_FORBIDDEN)
 
 
 class UserController:
@@ -268,6 +300,8 @@ class UserController:
                     "User with this email or username already exists",
                     status.HTTP_409_CONFLICT
                 )
+
+            _require_super_admin_for_account_type(current_user, validated_data.account_type)
 
             # Validate role assignments and organizational context
             await self._validate_user_context(validated_data, current_user)
@@ -450,6 +484,11 @@ class UserController:
 
             # Validate update data
             validated_update = await self._validate_user_update(update_data, existing_user)
+            _require_super_admin_for_account_type(
+                current_user,
+                validated_update.account_type,
+                getattr(existing_user, "account_type", None),
+            )
 
             if validated_update.roles is not None:
                 # Resolve before judging: an alias must be judged as the role it becomes.
@@ -520,7 +559,7 @@ class UserController:
 
             # Invalidate sessions if other critical fields changed (a password
             # change was fenced above).
-            if any(field in changed_fields for field in ['roles', 'disabled']):
+            if any(field in changed_fields for field in ['roles', 'disabled', 'account_type']):
                 await self.authentication_service.invalidate_user_sessions(validated_user_id)
 
             # Build response
@@ -699,6 +738,7 @@ class UserController:
                 projects=projects,
                 permissions=permissions,
                 preferences=preferences,
+                account_type=_validated_account_type(user_data.account_type) or "client_user",
             )
         except ValidationError as exc:
             raise UserError(str(exc), status.HTTP_400_BAD_REQUEST)
@@ -768,6 +808,10 @@ class UserController:
 
         if update_data.projects is not None:
             validated_fields['projects'] = update_data.projects
+
+        account_type = _validated_account_type(getattr(update_data, "account_type", None))
+        if account_type is not None:
+            validated_fields['account_type'] = account_type
 
         return UserUpdate(**validated_fields)
 

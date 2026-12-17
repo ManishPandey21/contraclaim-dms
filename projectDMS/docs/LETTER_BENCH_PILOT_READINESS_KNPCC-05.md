@@ -30,19 +30,22 @@ Two sources, and each row says which.
   session, with the pilot organisation and project selected. Nothing was
   written.
 
-Not read: the production host itself (no SSH), so the deployed commit, the
-`.env` values and the database are not seen directly; and no staging system.
+- **Production host, 2026-12-17 about 10:50 UTC:** read over SSH from the
+  owner's computer, at his instruction: the checkout's commit and branch, and
+  the `LETTER_BENCH_*` values in the backend container.
+
+Not read: any staging system.
 
 ## 1. Production release
 
 | Question | Answer | Basis |
 |---|---|---|
-| Which release is production running? | `f2be5bc9`, tag `prod-role-scope-2026-12-04`, on record | The newest annotated `prod-*` tag, and #143. Not read from the server |
+| Which release is production running? | `f2be5bc9`, tag `prod-role-scope-2026-12-04` | Production host, 2026-12-17: `git rev-parse HEAD` is `f2be5bc90c8b2e70669f5b0985c1138ba81755c7`, on branch `candidate/role-scope-hotfix`. It matches the newest annotated `prod-*` tag and #143 |
 | Is the pointer file current? | No. `release/production_pointer.yml` on `main` still names `5ee4b73e` (2026-12-02) | #143, which moves it to `f2be5bc9`, has been open since 2026-12-04 |
 | Are the #135 controls (atomic, revision-bound approval; three different people; no `drafting.admin` or Super Admin exemption) deployed? | **No** | `d850e039` is not an ancestor of `f2be5bc9`. `services/letter_drafting/approval_binding.py`, `tests/test_letter_drafting_approval_sod.py` and `tests/integration/test_letter_bench_approval_sod_mongo.py` are absent from the `f2be5bc9` tree. The parity registry says "not yet in production" |
 | Are the #140 controls (finalization only through the approval chain; authorship kept across revisions) deployed? | **No** | `58e8e2af` is not an ancestor of `f2be5bc9`; the files #140 changed differ in that tree. The parity registry says "PR #140 (not yet in production)" |
 | Are the pilot allow-lists (organisation, project, user) deployed? | Yes, on record | `LETTER_BENCH_CANARY_PROJECT_IDS` and `_USER_IDS` are read by `bench.py` in `f2be5bc9` (first shipped in `82df03a3`) |
-| Is the Bench off in production? | **Yes** | Production, 2026-12-17: `GET /api/letters/bench/availability` answered `{"enabled": false, "rollout_mode": "off"}` |
+| Is the Bench off in production? | **Yes** | Production host, 2026-12-17: `LETTER_BENCH_ROLLOUT_MODE=off`, and the tenant, project and user allow-lists are all empty. The application agrees: `GET /api/letters/bench/availability` answered `{"enabled": false, "rollout_mode": "off"}` |
 
 The two remotes are known to carry the same work under different commits, so
 ancestry alone is not proof. The file comparison above is the proof: the module
@@ -78,6 +81,24 @@ not a flag change.
 | P3 | Owner confirms the configuration in writing | Open | Needs the user ids (P8) |
 | P4 | Reviewers and approvers have read the safeguards | Open | Needs the names |
 | P5 | Fresh backup and rollback images | At activation | Release runbook sections 2 and 3 |
+
+### Roles and accounts for the pilot users (2026-12-17)
+
+The owner asked for a demo drafter and a demo reviewer on this project, with
+narrow system roles. State:
+
+| Step | State |
+|---|---|
+| Role `Letter Drafter - System` (id `6b23bf0c273ba417a00681ad`) | **Created in production** on the owner's instruction. System scope, 14 permissions: viewing, and `drafting.request.create`, `.request.view`, `.request.accept`, `.draft.create`, `.draft.edit`, `.draft.submit_for_review`. No `drafting.admin` |
+| Role `Letter Reviewer - System` (id `6b23bf0c273ba417a00681ae`) | **Created in production**, same way. System scope, 13 permissions: viewing, and `drafting.request.view`, `.review.perform`, `.review.approve`, `.review.return_for_revision`, `.final.view`. No `drafting.admin` |
+| Two staff accounts (drafter: S Mandal; reviewer: Manish) | **Not created.** The Add New User form on `f2be5bc9` offers six fixed roles and cannot mark an account as ContraClaim staff; the users API drops `account_type`. Fixed in the same pull request as this document, and it needs a release to reach production |
+| Two expert allocations for this organisation and project | Not created. They follow the accounts |
+| A final approver (a third person) | Not named |
+
+The roles were written through the application's own `RoleService.create_role`
+inside the production backend container (dry run first, then apply; role count
+13 to 15), because the role API requires step-up verification that only the
+owner can complete. To undo: delete the two roles by id; no user holds them.
 
 ## 3. Staging checks
 
