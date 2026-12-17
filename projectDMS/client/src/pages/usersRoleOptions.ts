@@ -108,3 +108,35 @@ export const findCustomRole = (
 
 export const normalizeAccountType = (value?: string | null): AccountType =>
   value === "contraclaim_staff" ? "contraclaim_staff" : "client_user";
+
+/** Role id (as stored on a user) to the name shown on the Roles page. */
+export const buildRoleNameIndex = (
+  serverRoles: ServerRole[] | null | undefined
+): Record<string, string> => {
+  const index: Record<string, string> = {};
+  for (const role of serverRoles || []) {
+    const name = (role?.name || "").trim();
+    if (!name) continue;
+    for (const key of [role.id, role._id]) {
+      const id = String(key || "").trim();
+      if (id) index[id] = name;
+    }
+  }
+  return index;
+};
+
+/**
+ * What the Users table shows for a stored role reference: the role's name when
+ * the server knows the id, otherwise the reference as stored. A user's roles
+ * are stored as role ids, so without this a custom role shows as a raw id.
+ */
+export const roleDisplayNames = (
+  roles: string[] | null | undefined,
+  nameById: Record<string, string>
+): string => {
+  const names = (roles || [])
+    .map((role) => String(role || "").trim())
+    .filter(Boolean)
+    .map((role) => nameById[role] || role);
+  return names.length ? names.join(", ") : "N/A";
+};

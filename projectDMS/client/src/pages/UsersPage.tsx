@@ -52,9 +52,11 @@ import {
   ACCOUNT_TYPE_LABELS,
   BUILT_IN_ROLE_LABELS,
   buildCustomRoleOptions,
+  buildRoleNameIndex,
   findCustomRole,
   normalizeAccountType,
   normalizeRoleValue,
+  roleDisplayNames,
   type CustomRoleOption,
 } from "./usersRoleOptions";
 
@@ -158,6 +160,7 @@ const UsersPage = () => {
   };
 
   const [customRoles, setCustomRoles] = useState<CustomRoleOption[]>([]);
+  const [roleNameById, setRoleNameById] = useState<Record<string, string>>({});
 
   const deriveAccessAndRoleFromBackendRole = (role?: string) => {
     const normalized = normalizeRoleValue(role);
@@ -214,7 +217,9 @@ const UsersPage = () => {
     api
       .getRoles()
       .then((serverRoles) => {
-        if (!cancelled) setCustomRoles(buildCustomRoleOptions(serverRoles as any));
+        if (cancelled) return;
+        setCustomRoles(buildCustomRoleOptions(serverRoles as any));
+        setRoleNameById(buildRoleNameIndex(serverRoles as any));
       })
       .catch(() => {
         if (!cancelled) setCustomRoles([]);
@@ -1026,7 +1031,9 @@ const UsersPage = () => {
                           </div>
                         </TableCell>
                         <TableCell>{user.email}</TableCell>
-                        <TableCell>{user.roles?.join(", ") || "N/A"}</TableCell>
+                        <TableCell>
+                          {roleDisplayNames(user.roles, roleNameById)}
+                        </TableCell>
                         <TableCell>{orgName}</TableCell>
                         <TableCell>{projNames}</TableCell>
                         <TableCell>

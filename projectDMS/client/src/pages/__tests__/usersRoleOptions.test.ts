@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   accessTypeForScope,
   buildCustomRoleOptions,
+  buildRoleNameIndex,
   findCustomRole,
   normalizeAccountType,
+  roleDisplayNames,
 } from "../usersRoleOptions";
 
 const serverRoles = [
@@ -68,5 +70,17 @@ describe("user form role options", () => {
     expect(normalizeAccountType("client_user")).toBe("client_user");
     expect(normalizeAccountType(undefined)).toBe("client_user");
     expect(normalizeAccountType("system_service")).toBe("client_user");
+  });
+
+  it("shows a role's name in the Users table, not its stored id", () => {
+    const names = buildRoleNameIndex(serverRoles);
+    expect(roleDisplayNames(["6761a1"], names)).toBe("Letter Drafter - System");
+    expect(roleDisplayNames(["orgadmin", "6761a2"], names)).toBe(
+      "Organization-Admin, Letter Reviewer - System"
+    );
+    // An id the server does not list is shown as stored, never hidden.
+    expect(roleDisplayNames(["unknown-role"], names)).toBe("unknown-role");
+    expect(roleDisplayNames([], names)).toBe("N/A");
+    expect(roleDisplayNames(undefined, {})).toBe("N/A");
   });
 });
