@@ -1,0 +1,173 @@
+# Letter Bench pilot readiness: KNPCC-05
+
+Prepared 2026-12-17. The owner named the pilot on that date:
+
+- Organisation: "Gulaermak SAM JV" (as written by the owner)
+- Project: KNPCC-05
+
+**Verdict: not ready to activate.** Nothing was activated and no production
+access was granted or changed. The governing procedure is
+[LETTER_BENCH_PILOT_RUNBOOK.md](LETTER_BENCH_PILOT_RUNBOOK.md); the precondition
+numbers below (P1 to P10) are that document's.
+
+## How this was checked
+
+Everything here is read from the repository: `main` at `c661a3f2`, the `prod-*`
+tags, `release/production_pointer.yml`, `release/production_parity.yml`, pull
+requests and CI runs. **No production or staging system was read.** The
+preparation session had no route to either: no SSH to the production host, no
+database access, no staging credentials, and the owner's signed-in browser was
+offline. Every row marked "not verified" needs a reading of the server by
+someone who has that access. No id in this document is a guess, because none
+is given.
+
+## 1. Production release
+
+| Question | Answer | Basis |
+|---|---|---|
+| Which release is production running? | `f2be5bc9`, tag `prod-role-scope-2026-12-04`, on record | The newest annotated `prod-*` tag, and #143. Not read from the server |
+| Is the pointer file current? | No. `release/production_pointer.yml` on `main` still names `5ee4b73e` (2026-12-02) | #143, which moves it to `f2be5bc9`, has been open since 2026-12-04 |
+| Are the #135 controls (atomic, revision-bound approval; three different people; no `drafting.admin` or Super Admin exemption) deployed? | **No** | `d850e039` is not an ancestor of `f2be5bc9`. `services/letter_drafting/approval_binding.py`, `tests/test_letter_drafting_approval_sod.py` and `tests/integration/test_letter_bench_approval_sod_mongo.py` are absent from the `f2be5bc9` tree. The parity registry says "not yet in production" |
+| Are the #140 controls (finalization only through the approval chain; authorship kept across revisions) deployed? | **No** | `58e8e2af` is not an ancestor of `f2be5bc9`; the files #140 changed differ in that tree. The parity registry says "PR #140 (not yet in production)" |
+| Are the pilot allow-lists (organisation, project, user) deployed? | Yes, on record | `LETTER_BENCH_CANARY_PROJECT_IDS` and `_USER_IDS` are read by `bench.py` in `f2be5bc9` (first shipped in `82df03a3`) |
+| Is the Bench off in production? | Off as last verified on 2026-11-29 | Pilot runbook. Not read again |
+
+The two remotes are known to carry the same work under different commits, so
+ancestry alone is not proof. The file comparison above is the proof: the module
+that implements the binding does not exist in the production tree.
+
+What `f2be5bc9` does without #135 and #140, from the red runs recorded in those
+pull requests: a `drafting.admin` or Super Admin holder can approve their own
+draft; two reviewers can both approve one stage; a draft edited after approval
+can still be approved at the next stage, exported and issued; a notification
+action or a generic update can move a letter to Approval or Completed outside
+the chain. #135 describes itself as "owner-required controls before any Letter
+Bench pilot activation".
+
+Both are merged to `main` and `release/contraclaim-rc1` (level with `main`
+since #145). `main` is 54 non-merge commits ahead of `f2be5bc9` and also
+carries email monitoring (#134) and the parity gate hardening (#133), so the
+release that brings #135 and #140 to production is a full certified release,
+not a flag change.
+
+## 2. Pilot prerequisites
+
+| # | Prerequisite | State | What is missing |
+|---|---|---|---|
+| — | Exact organisation record and id | **Not verified** | A read of production `organizations` by name. Public sources name the KNPCC-05 contractor "Gulermak – Sam India JV"; the owner wrote "Gulaermak SAM JV". Use the stored name and `_id`, whichever spelling it has |
+| — | Exact project record and id | **Not verified** | A read of production `projects` for KNPCC-05, confirming its `organization_id` is the organisation above |
+| P1 | Pilot allow-lists deployed | Met on record | Confirm on the server at activation |
+| P2 | Deploy-hardening fixes deployed | Met on record (`test_release_tree_hygiene.py` is in `f2be5bc9`) | — |
+| P10 | #135 and #140 deployed | **Not met** | A release from `main`, section 1 |
+| P7 | Subscription includes drafting | **Not verified** | The organisation's `subscriptions` row and its plan's `feature.drafting.enabled`. `dms_enterprise` does not include drafting; `claims_commercial_desk` does |
+| P8 | Pilot users, permissions and expert allocations | **Not verified, and the users are not named** | The owner's list of drafters, reviewers and approvers (at least three different people, so one chain can complete); for each: `account_type=contraclaim_staff`, the drafting permissions in runbook section 2, and an active `expert_allocations` row for this organisation and project |
+| P6 | Contract documents ingested, clauses current and authorised for AI, none held | **Not verified** | `contract_clauses` for the project (`is_current`, `is_authorised_for_ai`) and the publication state of the GCC, SCC and ER |
+| P9 | Written authorisation for the model provider | **Not found** | Written confirmation from the organisation that its documents may be sent to the configured provider (OpenAI, `gpt-4o` at the 2026-11-28 evaluation) under that provider's data-handling terms. No such record is in the repository. Until it exists: synthetic or consented anonymised letters only |
+| P3 | Owner confirms the configuration in writing | Open | Needs the ids above first |
+| P4 | Reviewers and approvers have read the safeguards | Open | Needs the names |
+| P5 | Fresh backup and rollback images | At activation | Release runbook sections 2 and 3 |
+
+## 3. Staging checks
+
+None was run. There is no standing staging host
+(`STAGING_HOST_PROVISIONING.md`); earlier staging evidence came from a stack on
+the production host inside a maintenance window with production stopped
+(`SAME_HOST_STAGING_MAINTENANCE_WINDOW.md`). Running one is a production
+outage and model spend, and both need the owner's approval.
+
+What stands in for it today is CI on `main` at `c661a3f2` (run 48349141066,
+2026-12-09, all five jobs passed), which runs against a real MongoDB replica
+set the tests that the parity registry requires: pilot isolation
+(`test_letter_bench_pilot_mongo.py`) and approval and separation of duties
+(`test_letter_bench_approval_sod_mongo.py`). That proves the controls in the
+code. It does not prove them on the deployment, with the real model, the real
+KNPCC-05 contract or real role data.
+
+Still required on a deployed stack before real correspondence is drafted
+(`LETTER_BENCH_STAGING_CHECKS.md`, check C and its human review; runbook
+section 5 immediately after activation):
+
+- the deployed-stack suite `client/e2e/staging/letter-bench-api.spec.ts` with a
+  new, fully published letter, a drafter, an unallocated user and a user of
+  another organisation;
+- a contracts engineer reading the analysis and the reply it produced;
+- the five refusal checks in runbook section 5.
+
+## 4. Wording for the organisation's role
+
+The organisation is the **Contractor** on KNPCC-05 (public award record; to be
+confirmed against the project's own party records). Reviewed:
+`ROLE_OVERLAYS["contractor"]`, version 1, in
+`backend/rbac_backend/services/skills/compiler.py`. The file marks the wording
+"pending domain-owner approval", and check D of the staging checks is recorded
+as not approved.
+
+Findings for the owner to accept or amend. Changing the wording changes legal
+output, so it needs a `ROLE_OVERLAY_VERSION` bump and is not changed here.
+
+1. **"Treat the incoming letter as coming from the Employer or the Engineer."**
+   A contractor also receives letters from subcontractors, suppliers, utility
+   owners and authorities. For those the instruction is wrong, and the Phase 1
+   check does not detect party misattribution. Either limit the pilot to
+   letters from the Employer and the Engineer, or amend the sentence.
+2. **"Do not preserve the Employer's right to levy liquidated damages on the
+   Contractor's behalf."** The sentence can be read two ways. Suggested: "Do
+   not concede, and do not argue for, the Employer's right to levy liquidated
+   damages."
+3. **The joint venture is not mentioned.** Nothing tells the model that the
+   Contractor is a joint venture and that the reply is written in the joint
+   venture's name. Reviewers must check the signatory block and party name.
+4. **The default role is not fixed to contractor.** `_default_role` drafts as
+   the party the project last drafted as, and as contractor only when there is
+   no earlier draft. If any KNPCC-05 letter was ever drafted as engineer or
+   employer, the first Bench letter opens in that role. Check the role shown on
+   the Bench header for every pilot letter.
+5. **The documents disagree about whose side the packs take.** `compiler.py`
+   says two packs are written for the Employer and the contractor overlay
+   re-points them; `LETTER_BENCH_STAGING_CHECKS.md` check D says the packs are
+   written for the contractor. The code is what runs. The reply text for this
+   pilot therefore depends on the overlay, which is the unapproved part.
+
+## 5. Limits of evidence-backed drafting until Phase 2
+
+Source: [LETTER_BENCH_GROUNDING_PLAN.md](LETTER_BENCH_GROUNDING_PLAN.md).
+
+- **The model is given no evidence.** Each paragraph is written from the
+  incoming assertion, the decided position, the user's direction and the
+  numbers and titles of the clauses the sender cited. No clause text, project
+  record, programme, site record or earlier letter is retrieved into the
+  prompt. Evidence retrieval is Phase 2 item 1.
+- **The grounding check is lexical.** It matches specifics and words, not
+  meaning. Measured on synthetic data: 12 of 15 unsupported sentences caught on
+  the held-out set, no false flags in 15. It misses some sentence forms.
+- **It does not detect party misattribution.** One was missed in the
+  real-model evaluation.
+- **A "supported" label is not proof.** A passage that shares words with a
+  sentence may not mean the same thing. Semantic verification is Phase 2 item 2.
+- **No project records.** EOT, hindrance and payment records are not consulted.
+- **Clause citations** are allowed only when the clause is in the sources, but
+  the wording is not put in front of the model, and SCC amendments must be
+  applied by the reviewer.
+- **No evaluation on real letters.** The figures above come from synthetic
+  letters. The pilot is where the real figures are first collected.
+
+So for this pilot the reviewer is the control: every factual statement, every
+clause reference and every attributed statement is checked by a person before
+approval (runbook section 4), the mode stays `canary`, and `primary` is not
+considered before Phase 2 items 1 to 3.
+
+## 6. Decisions and authorisations needed from the owner
+
+1. Approve a certified release from `main` that carries #135 and #140, and its
+   maintenance window. Without it the pilot must not be activated.
+2. Merge #143 so the production pointer names the running release.
+3. Supply or authorise a read-only reading of production for the organisation
+   id, project id, subscription, pilot users' roles and allocations, clause
+   state and the current `LETTER_BENCH_*` values.
+4. Name the pilot drafters, reviewers and approvers.
+5. Obtain the organisation's written authorisation for the model provider.
+6. Approve or amend the contractor wording (section 4).
+7. Decide whether to run the deployed-stack checks in a same-host staging
+   window (production stopped, model spend) or only in production canary
+   immediately after activation.
+8. Confirm the final configuration in writing, then approve activation.
