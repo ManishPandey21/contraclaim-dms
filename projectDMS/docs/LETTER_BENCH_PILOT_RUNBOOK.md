@@ -35,8 +35,8 @@ The organisation is the owner's choice. Claude does not select one.
 
 | Item | Value | Notes |
 |---|---|---|
-| Organisation | `<org id>` (named by the owner on 2026-12-17 as "Gulaermak SAM JV") | Exactly one. The id and the exact stored name are read from production `organizations`, never typed from memory. Public sources spell the contractor "Gulermak"; match the record, not this line |
-| Project(s) | `<project id>` (named by the owner as KNPCC-05) | One project. The id is read from production `projects` and must belong to the organisation above |
+| Organisation | `<org id>` (`GULERMAK-SAM INDIA KANPUR METRO JOINT VENTURE`, the name given by the owner on 2026-12-17) | Exactly one. The id is read from production `organizations`, and the stored name is compared with this one, before anything is configured |
+| Project(s) | `<project id>` (`GUL-SAM JV KNPCC05`, the name given by the owner on 2026-12-17) | One project. The id is read from production `projects` and must belong to the organisation above |
 | Drafters | `<user ids>` | ContraClaim staff with an expert allocation (P8); roles holding `drafting.request.create`, `drafting.draft.create`, `drafting.draft.edit`, `drafting.draft.submit_for_review` |
 | Reviewers | `<user ids>` | ContraClaim staff with an allocation; `drafting.request.view`, `drafting.review.perform`, `drafting.review.approve`, `drafting.review.return_for_revision` |
 | Approver(s) | `<user ids>` | ContraClaim staff with an allocation; `drafting.final.approve` held by someone **other than** the drafter and the reviewer |

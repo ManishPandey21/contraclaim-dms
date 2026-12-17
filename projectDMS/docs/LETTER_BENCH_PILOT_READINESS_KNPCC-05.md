@@ -2,8 +2,12 @@
 
 Prepared 2026-12-17. The owner named the pilot on that date:
 
-- Organisation: "Gulaermak SAM JV" (as written by the owner)
-- Project: KNPCC-05
+- Organisation: `GULERMAK-SAM INDIA KANPUR METRO JOINT VENTURE`
+- Project: `GUL-SAM JV KNPCC05`
+
+These are the exact names the owner gave on 2026-12-17, replacing the shorter
+"Gulaermak SAM JV" and "KNPCC-05" of the first request. They have not yet been
+compared with the stored records.
 
 **Verdict: not ready to activate.** Nothing was activated and no production
 access was granted or changed. The governing procedure is
@@ -54,8 +58,8 @@ not a flag change.
 
 | # | Prerequisite | State | What is missing |
 |---|---|---|---|
-| — | Exact organisation record and id | **Not verified** | A read of production `organizations` by name. Public sources name the KNPCC-05 contractor "Gulermak – Sam India JV"; the owner wrote "Gulaermak SAM JV". Use the stored name and `_id`, whichever spelling it has |
-| — | Exact project record and id | **Not verified** | A read of production `projects` for KNPCC-05, confirming its `organization_id` is the organisation above |
+| — | Exact organisation record and id | **Name given by the owner, not verified against the record; id unknown** | A read of production `organizations` for `GULERMAK-SAM INDIA KANPUR METRO JOINT VENTURE`, returning its `_id` and confirming the stored name matches character for character |
+| — | Exact project record and id | **Name given by the owner, not verified against the record; id unknown** | A read of production `projects` for `GUL-SAM JV KNPCC05`, returning its `_id` and confirming its `organization_id` is the organisation above |
 | P1 | Pilot allow-lists deployed | Met on record | Confirm on the server at activation |
 | P2 | Deploy-hardening fixes deployed | Met on record (`test_release_tree_hygiene.py` is in `f2be5bc9`) | — |
 | P10 | #135 and #140 deployed | **Not met** | A release from `main`, section 1 |
