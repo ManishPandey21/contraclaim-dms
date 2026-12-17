@@ -11,8 +11,8 @@ what still needs a decision, is
 
 Production release on record (from `release/production_pointer.yml`, the
 `prod-*` tags and #143, **not** a new reading of the server): tag
-`prod-role-scope-2026-12-04` at `f2be5bc9`, with `LETTER_BENCH_ROLLOUT_MODE=off`
-as last verified on 2026-11-29. Read the server before activation.
+`prod-role-scope-2026-12-04` at `f2be5bc9`. The production application answered
+`rollout_mode: off` on 2026-12-17. Read the server before activation.
 
 ## 1. Preconditions (all required before activation)
 
@@ -35,8 +35,8 @@ The organisation is the owner's choice. Claude does not select one.
 
 | Item | Value | Notes |
 |---|---|---|
-| Organisation | `<org id>` (`GULERMAK-SAM INDIA KANPUR METRO JOINT VENTURE`, the name given by the owner on 2026-12-17) | Exactly one. The id is read from production `organizations`, and the stored name is compared with this one, before anything is configured |
-| Project(s) | `<project id>` (`GUL-SAM JV KNPCC05`, the name given by the owner on 2026-12-17) | One project. The id is read from production `projects` and must belong to the organisation above |
+| Organisation | `c06c95b2-c6f3-4e79-998f-af4843524f7b` (`GULERMAK-SAM INDIA KANPUR METRO JOINT VENTURE`) | Exactly one. Name given by the owner on 2026-12-17; id and stored name read from production the same day |
+| Project(s) | `6d7c545c-e212-4985-90e5-5337623c60db` (`GUL-SAM JV KNPCC05`, code `KNPCC05`) | One project, the organisation's only one. Read from production on 2026-12-17 |
 | Drafters | `<user ids>` | ContraClaim staff with an expert allocation (P8); roles holding `drafting.request.create`, `drafting.draft.create`, `drafting.draft.edit`, `drafting.draft.submit_for_review` |
 | Reviewers | `<user ids>` | ContraClaim staff with an allocation; `drafting.request.view`, `drafting.review.perform`, `drafting.review.approve`, `drafting.review.return_for_revision` |
 | Approver(s) | `<user ids>` | ContraClaim staff with an allocation; `drafting.final.approve` held by someone **other than** the drafter and the reviewer |
@@ -48,8 +48,8 @@ Server configuration this produces (all in `.env`, read at container start):
 
 ```bash
 LETTER_BENCH_ROLLOUT_MODE=canary
-LETTER_BENCH_CANARY_TENANT_IDS=<org id>
-LETTER_BENCH_CANARY_PROJECT_IDS=<project id>
+LETTER_BENCH_CANARY_TENANT_IDS=c06c95b2-c6f3-4e79-998f-af4843524f7b
+LETTER_BENCH_CANARY_PROJECT_IDS=6d7c545c-e212-4985-90e5-5337623c60db
 LETTER_BENCH_CANARY_USER_IDS=<drafter ids>,<reviewer ids>,<approver ids>
 ```
 

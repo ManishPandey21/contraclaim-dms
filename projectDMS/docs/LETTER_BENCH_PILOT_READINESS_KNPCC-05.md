@@ -5,9 +5,13 @@ Prepared 2026-12-17. The owner named the pilot on that date:
 - Organisation: `GULERMAK-SAM INDIA KANPUR METRO JOINT VENTURE`
 - Project: `GUL-SAM JV KNPCC05`
 
-These are the exact names the owner gave on 2026-12-17, replacing the shorter
-"Gulaermak SAM JV" and "KNPCC-05" of the first request. They have not yet been
-compared with the stored records.
+These are the exact names the owner gave on 2026-12-17. Both match the stored
+records character for character (section 2).
+
+| | Stored name | Id |
+|---|---|---|
+| Organisation | `GULERMAK-SAM INDIA KANPUR METRO JOINT VENTURE` | `c06c95b2-c6f3-4e79-998f-af4843524f7b` |
+| Project | `GUL-SAM JV KNPCC05` (code `KNPCC05`) | `6d7c545c-e212-4985-90e5-5337623c60db` |
 
 **Verdict: not ready to activate.** Nothing was activated and no production
 access was granted or changed. The governing procedure is
@@ -16,14 +20,18 @@ numbers below (P1 to P10) are that document's.
 
 ## How this was checked
 
-Everything here is read from the repository: `main` at `c661a3f2`, the `prod-*`
-tags, `release/production_pointer.yml`, `release/production_parity.yml`, pull
-requests and CI runs. **No production or staging system was read.** The
-preparation session had no route to either: no SSH to the production host, no
-database access, no staging credentials, and the owner's signed-in browser was
-offline. Every row marked "not verified" needs a reading of the server by
-someone who has that access. No id in this document is a guess, because none
-is given.
+Two sources, and each row says which.
+
+- **Repository:** `main` at `c661a3f2`, the `prod-*` tags,
+  `release/production_pointer.yml`, `release/production_parity.yml`, pull
+  requests and CI runs.
+- **Production application, read-only, 2026-12-17 about 10:20 UTC:** `GET`
+  requests to `contraclaim.com/api` through the owner's signed-in Super Admin
+  session, with the pilot organisation and project selected. Nothing was
+  written.
+
+Not read: the production host itself (no SSH), so the deployed commit, the
+`.env` values and the database are not seen directly; and no staging system.
 
 ## 1. Production release
 
@@ -34,7 +42,7 @@ is given.
 | Are the #135 controls (atomic, revision-bound approval; three different people; no `drafting.admin` or Super Admin exemption) deployed? | **No** | `d850e039` is not an ancestor of `f2be5bc9`. `services/letter_drafting/approval_binding.py`, `tests/test_letter_drafting_approval_sod.py` and `tests/integration/test_letter_bench_approval_sod_mongo.py` are absent from the `f2be5bc9` tree. The parity registry says "not yet in production" |
 | Are the #140 controls (finalization only through the approval chain; authorship kept across revisions) deployed? | **No** | `58e8e2af` is not an ancestor of `f2be5bc9`; the files #140 changed differ in that tree. The parity registry says "PR #140 (not yet in production)" |
 | Are the pilot allow-lists (organisation, project, user) deployed? | Yes, on record | `LETTER_BENCH_CANARY_PROJECT_IDS` and `_USER_IDS` are read by `bench.py` in `f2be5bc9` (first shipped in `82df03a3`) |
-| Is the Bench off in production? | Off as last verified on 2026-11-29 | Pilot runbook. Not read again |
+| Is the Bench off in production? | **Yes** | Production, 2026-12-17: `GET /api/letters/bench/availability` answered `{"enabled": false, "rollout_mode": "off"}` |
 
 The two remotes are known to carry the same work under different commits, so
 ancestry alone is not proof. The file comparison above is the proof: the module
@@ -58,16 +66,16 @@ not a flag change.
 
 | # | Prerequisite | State | What is missing |
 |---|---|---|---|
-| — | Exact organisation record and id | **Name given by the owner, not verified against the record; id unknown** | A read of production `organizations` for `GULERMAK-SAM INDIA KANPUR METRO JOINT VENTURE`, returning its `_id` and confirming the stored name matches character for character |
-| — | Exact project record and id | **Name given by the owner, not verified against the record; id unknown** | A read of production `projects` for `GUL-SAM JV KNPCC05`, returning its `_id` and confirming its `organization_id` is the organisation above |
+| — | Exact organisation record and id | **Verified in production** | — . `GET /api/organizations` lists `GULERMAK-SAM INDIA KANPUR METRO JOINT VENTURE` with id `c06c95b2-c6f3-4e79-998f-af4843524f7b` |
+| — | Exact project record and id | **Verified in production** | — . `GET /api/projects` lists `GUL-SAM JV KNPCC05`, code `KNPCC05`, id `6d7c545c-e212-4985-90e5-5337623c60db`, `organization_id` equal to the organisation above. It is the organisation's only project |
 | P1 | Pilot allow-lists deployed | Met on record | Confirm on the server at activation |
 | P2 | Deploy-hardening fixes deployed | Met on record (`test_release_tree_hygiene.py` is in `f2be5bc9`) | — |
 | P10 | #135 and #140 deployed | **Not met** | A release from `main`, section 1 |
-| P7 | Subscription includes drafting | **Not verified** | The organisation's `subscriptions` row and its plan's `feature.drafting.enabled`. `dms_enterprise` does not include drafting; `claims_commercial_desk` does |
-| P8 | Pilot users, permissions and expert allocations | **Not verified, and the users are not named** | The owner's list of drafters, reviewers and approvers (at least three different people, so one chain can complete); for each: `account_type=contraclaim_staff`, the drafting permissions in runbook section 2, and an active `expert_allocations` row for this organisation and project |
-| P6 | Contract documents ingested, clauses current and authorised for AI, none held | **Not verified** | `contract_clauses` for the project (`is_current`, `is_authorised_for_ai`) and the publication state of the GCC, SCC and ER |
+| P7 | Subscription includes drafting | **Met, verified in production** | — . Two active `contract_correspondence_desk` subscriptions (`status` and `billing_status` `active`), one for the organisation and one for the project; that plan has `feature.drafting.enabled: true`. Earlier `dms_enterprise` and `dms_starter` rows are cancelled |
+| P8 | Pilot users, permissions and expert allocations | **Not met, verified in production** | `GET /api/rbac-monetization/expert-allocations` returns **no allocation** for this organisation or project. All 10 user accounts are `account_type=client_user`; **none is `contraclaim_staff`** (3 belong to this organisation). As the policy stands, nobody can view, draft, review or approve on the Bench here. Needed: the owner's named drafters, reviewers and approvers (at least three different people), set up as ContraClaim staff with the drafting permissions in runbook section 2 and an active allocation each. Creating accounts and allocations is a production access change and was not done |
+| P6 | Contract documents ingested, clauses current and authorised for AI, none held | **Not met, verified in production** | `GET /api/contracts/list` returns 0 contract uploads for the project and `GET /api/contract-master/catalogue` returns no instrument for the organisation, while the project holds 160 correspondence documents. The contract (GCC, SCC, ER) has to be uploaded and its clauses extracted and reviewed before any clause citation can resolve |
 | P9 | Written authorisation for the model provider | **Not found** | Written confirmation from the organisation that its documents may be sent to the configured provider (OpenAI, `gpt-4o` at the 2026-11-28 evaluation) under that provider's data-handling terms. No such record is in the repository. Until it exists: synthetic or consented anonymised letters only |
-| P3 | Owner confirms the configuration in writing | Open | Needs the ids above first |
+| P3 | Owner confirms the configuration in writing | Open | Needs the user ids (P8) |
 | P4 | Reviewers and approvers have read the safeguards | Open | Needs the names |
 | P5 | Fresh backup and rollback images | At activation | Release runbook sections 2 and 3 |
 
@@ -165,13 +173,16 @@ considered before Phase 2 items 1 to 3.
 1. Approve a certified release from `main` that carries #135 and #140, and its
    maintenance window. Without it the pilot must not be activated.
 2. Merge #143 so the production pointer names the running release.
-3. Supply or authorise a read-only reading of production for the organisation
-   id, project id, subscription, pilot users' roles and allocations, clause
-   state and the current `LETTER_BENCH_*` values.
-4. Name the pilot drafters, reviewers and approvers.
+3. Name the pilot drafters, reviewers and approvers (three different people at
+   least), and authorise their staff accounts and expert allocations for this
+   organisation and project. None exists today.
+4. Have the KNPCC05 contract documents (GCC, SCC, ER) uploaded and their
+   clauses extracted and reviewed. None is in the system today.
 5. Obtain the organisation's written authorisation for the model provider.
 6. Approve or amend the contractor wording (section 4).
 7. Decide whether to run the deployed-stack checks in a same-host staging
    window (production stopped, model spend) or only in production canary
    immediately after activation.
-8. Confirm the final configuration in writing, then approve activation.
+8. Confirm the final configuration in writing, then approve activation. A
+   reading of the server (deployed commit, `LETTER_BENCH_*` values) belongs to
+   that step.
