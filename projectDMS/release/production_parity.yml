@@ -281,3 +281,12 @@ backport_ledger:
     status: complete
     completed_by: ab9d210e1e5dc5c8b88f9afee70d674c50858c82
     evidence: "#142 merged 2026-12-04 (pre-merge CI run 47312640282 green); f2be5bc9 is an ancestor of ab9d210e"
+  # Promoted 2026-12-17T23:04:15+05:30 from release/contraclaim-rc1 (merge of
+  # #149). This entry lands before the tag is created, because the gate reads
+  # the ledger from the base branch. Marked complete in a change of its own.
+  - release_tag: prod-approval-controls-2026-12-17
+    production_sha: a7aa6c454ce887355f5dca8e5f95c814434f6265
+    backport_pr: "#152"
+    owner: ManishPandey21
+    status: proposed
+    evidence: "a7aa6c45 is the merge of #149 into release/contraclaim-rc1; #152 merges that branch into main"
