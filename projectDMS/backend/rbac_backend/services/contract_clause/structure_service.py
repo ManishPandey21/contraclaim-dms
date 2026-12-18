@@ -419,6 +419,67 @@ class ContractStructureService:
                           document_id, reason, summary)
         return summary
 
+    async def rebuild_general_conditions(self, current_user, *, document_id: str, org_id: str,
+                                         project_id: str, contract_id: str, reason: str,
+                                         word_source: Any = None) -> Dict[str, Any]:
+        """A Super Admin has the General Conditions clause records rebuilt
+        from the page layout of the stored PDF (margin titles kept apart from
+        the wording). Needs a confirmed structure. Earlier records of those
+        pages are retired, not deleted; nothing is authorised for AI."""
+        from .agent import ClauseChunkingAgent
+        from .general_conditions_rebuild import (
+            GeneralConditionsRebuildError,
+            apply_rebuild,
+            general_conditions_ranges,
+            plan_rebuild,
+            stored_pdf_words,
+        )
+
+        reason = self._reason(reason)
+        await self._authorize(current_user, Permissions.CONTRACT_CLAUSE_CREATE, org_id, project_id)
+        self._require_superadmin(current_user, "rebuild the General Conditions clause records")
+        structure = await self.db[self.STRUCTURES].find_one({"document_id": document_id})
+        if not structure or structure.get("status") != "confirmed":
+            raise ContractStructureError("Confirm the document's structure first")
+        sections = list(structure.get("sections") or [])
+        document = await _find_document(self.db, document_id)
+        if not document:
+            raise ContractStructureNotFound("Contract document not found")
+        try:
+            ranges = general_conditions_ranges(sections)
+            if not ranges:
+                raise GeneralConditionsRebuildError("The confirmed structure has no General Conditions section")
+            page_words = await (word_source or stored_pdf_words)(document, ranges)
+            plan = plan_rebuild(sections, page_words)
+            agent = ClauseChunkingAgent(self.db, policy_service=self.policy_service)
+            scope = agent.scope_for_document(document, document_id)
+            now = datetime.utcnow()
+            summary = await apply_rebuild(self.db, agent, scope, sections, plan, now=now)
+        except GeneralConditionsRebuildError as exc:
+            raise ContractStructureError(str(exc)) from exc
+        actor_id = getattr(current_user, "id", None)
+        await self.db[self.STRUCTURES].update_one(
+            {"document_id": document_id},
+            {"$set": {
+                "general_conditions_rebuild": {
+                    "reader": summary["reader"],
+                    "rebuilt_by": actor_id,
+                    "rebuilt_at": now,
+                    "reason": reason,
+                    "clauses_read": summary["clauses_read"],
+                    "clauses_needing_start_review": summary["clauses_needing_start_review"],
+                },
+                "updated_at": now,
+            }},
+        )
+        summary["document_id"] = document_id
+        await self._audit(
+            "contract_structure.general_conditions_rebuilt", current_user,
+            {"org_id": org_id, "project_id": project_id, "contract_id": contract_id},
+            "contract_document", document_id, reason, summary,
+        )
+        return summary
+
     async def verify_item(self, current_user, *, modification_id: str, reason: str,
                           effect: Optional[str] = None, base_clause_no: Optional[str] = None,
                           verified: bool = True, selection: Any = None) -> Dict[str, Any]:
@@ -608,6 +669,58 @@ async def reapply_confirmed_structure(db: Any, document_id: str) -> Optional[Dic
         return None
     counts, _ = await apply_sections_to_clauses(db, str(document_id), structure.get("sections") or [])
     return counts
+
+
+async def _find_document(db: Any, document_id: str) -> Optional[Dict[str, Any]]:
+    from bson import ObjectId
+
+    keys: List[Any] = [document_id]
+    try:
+        keys.append(ObjectId(document_id))
+    except Exception:
+        pass
+    for key in keys:
+        document = await db.documents.find_one({"_id": key})
+        if document:
+            return document
+    return None
+
+
+async def rebuilt_general_conditions_ranges(db: Any, document_id: str) -> List[tuple]:
+    """Page ranges whose clause records come from the page-layout rebuild."""
+    if db is None:
+        return []
+    structure = await db[ContractStructureService.STRUCTURES].find_one(
+        {"document_id": str(document_id), "status": "confirmed"}
+    )
+    if not structure or not structure.get("general_conditions_rebuild"):
+        return []
+    from .general_conditions_rebuild import general_conditions_ranges
+
+    return general_conditions_ranges(list(structure.get("sections") or []))
+
+
+async def rerun_general_conditions_rebuild(db: Any, agent: Any, document: Dict[str, Any],
+                                           scope: Any) -> Optional[Dict[str, Any]]:
+    """After a re-index: rebuild again where a person had asked for it."""
+    if db is None:
+        return None
+    structure = await db[ContractStructureService.STRUCTURES].find_one(
+        {"document_id": str(scope.document_id), "status": "confirmed"}
+    )
+    if not structure or not structure.get("general_conditions_rebuild"):
+        return None
+    from .general_conditions_rebuild import (
+        apply_rebuild,
+        general_conditions_ranges,
+        plan_rebuild,
+        stored_pdf_words,
+    )
+
+    sections = list(structure.get("sections") or [])
+    page_words = await stored_pdf_words(document, general_conditions_ranges(sections))
+    plan = plan_rebuild(sections, page_words)
+    return await apply_rebuild(db, agent, scope, sections, plan)
 
 
 async def load_project_profile(db: Any, org_id: str, project_id: str) -> tuple:

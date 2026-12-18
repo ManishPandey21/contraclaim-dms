@@ -98,6 +98,10 @@ class StructureConfirmRequest(BaseModel):
     sections: Optional[List[StructureSection]] = None
 
 
+class GeneralConditionsRebuildRequest(BaseModel):
+    reason: str = Field(..., min_length=10, max_length=500)
+
+
 class StructureItemVerifyRequest(BaseModel):
     modification_id: str = Field(..., min_length=3, max_length=200)
     reason: str = Field(..., min_length=10, max_length=500)
@@ -354,6 +358,27 @@ async def confirm_contract_structure(
             reason=payload.reason,
             sections=None if payload.sections is None else [s.model_dump() for s in payload.sections],
         )
+    except ContractStructureNotFound as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except ContractStructureError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+
+@router.post("/contracts/{document_id}/structure/rebuild-general-conditions")
+async def rebuild_general_conditions_clauses(
+    document_id: str,
+    payload: GeneralConditionsRebuildRequest,
+    service: ContractStructureService = Depends(get_contract_structure_service),
+    contract_service: ContractService = Depends(get_contract_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """A Super Admin has the General Conditions clause records rebuilt from the
+    page layout of the stored PDF. Earlier records are retired, not deleted;
+    nothing is authorised for AI."""
+    scope = await _held_contract_document(document_id, contract_service, current_user, selection)
+    try:
+        return await service.rebuild_general_conditions(current_user, **scope, reason=payload.reason)
     except ContractStructureNotFound as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
     except ContractStructureError as exc:
