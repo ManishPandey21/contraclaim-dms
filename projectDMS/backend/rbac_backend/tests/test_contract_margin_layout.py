@@ -288,3 +288,20 @@ def test_taking_a_line_back_never_empties_the_clause_before():
     first, second = reading.clauses
     assert first.text == "The decision to terminate shall not prejudice any"
     assert second.starts_mid_paragraph and second.lines_taken_from_above == 0
+
+
+def test_page_whose_columns_change_part_way_down():
+    # Page 26: wording at 162.4 with number at 125.8, then wording at 196.4 with 4.6 at 150.7.
+    words = row(226.3, (125.8, "4.5.4", BOLD), (163.1, "The Contractor shall resolve matters.", REG))
+    for i in range(8):
+        words += row(246.7 + 14.1 * i, (162.4, "wording of the earlier clause runs here.", REG))
+    for i in range(6):
+        words += row(411.7 + 14.1 * i, (196.4, "wording printed further to the right.", REG))
+    words += row(665.2, (62.2, "Assignment", BOLD), (130.8, "of", BOLD), (150.7, "4.6", BOLD), (196.8, "The Contractor shall not assign", REG))
+    words += row(679.3, (62.2, "Obligations", BOLD), (196.3, "without consent.", REG))
+    reading = read_page(26, words)
+    assert [(c.number, c.margin_title) for c in reading.clauses] == [
+        ("4.5.4", ""),
+        ("4.6", "Assignment of Obligations"),
+    ]
+    assert reading.clauses[1].text == "The Contractor shall not assign\nwithout consent."

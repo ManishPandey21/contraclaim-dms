@@ -242,7 +242,13 @@ def read_page(
         word = line[index]
         x0 = float(word["x0"])
         if x0 > edge - _NUMBER_CLEARANCE:
-            continue
+            # A page can change its columns part-way down, so the page's
+            # wording column is not the only measure: a bold number that
+            # stands clear of the wording on its own line also counts.
+            after = line[index + 1 :]
+            clear_on_line = bool(after) and float(after[0]["x0"]) - x0 >= _NUMBER_CLEARANCE
+            if not (_is_bold(word) and clear_on_line and x0 <= edge):
+                continue
         if "." not in str(word["text"]).rstrip(".") and index > 0:
             # A bare whole number after title words: only when it stands clear.
             if x0 <= float(line[index - 1]["x1"]) + 3.0:
