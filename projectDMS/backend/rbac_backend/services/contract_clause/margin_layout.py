@@ -33,6 +33,7 @@ _HEADING_EXTRA = 1.0
 _NUMBER_CLEARANCE = 20.0
 _SUSPECT_JUMP = 15.0
 _LINE_PITCH_MAX = 17.0
+_NUMBER_SAG = 32.0
 _SENTENCE_ENDS = (".", ":", ";")
 _TITLE_LEAD = 9.0
 _SPLIT_HEAD_RE = re.compile(r"^\d{1,2}\.$")
@@ -258,19 +259,19 @@ def read_page(
     margin_limit = (number_x if number_x is not None else edge - 40.0) - 5.0
 
     current: Optional[MarginClause] = None
-    carried: List[str] = []
+    # Wording lines in page order: [top, text, owner clause or None, on a number line].
+    wording_lines: List[List[Any]] = []
     # Margin title lines as (top, text, clause open when the line was read).
     margin_lines: List[Tuple[float, str, Optional[MarginClause]]] = []
     starts: List[Tuple[float, MarginClause]] = []
 
-    last_wording: Optional[Tuple[float, str]] = None
-    awaiting_first_line = False
-
     for line_no, line in enumerate(lines):
         top = float(line[0]["top"])
         index = numbers.get(line_no)
+        on_number_line = index is not None
         if index is not None:
             before, number_word, wording = list(line[:index]), line[index], list(line[index + 1 :])
+            number_top = float(number_word["top"])
             current = MarginClause(
                 number=str(number_word["text"]).rstrip("."),
                 page_start=page,
@@ -278,8 +279,7 @@ def read_page(
                 number_is_bold=_is_bold(number_word),
             )
             reading.clauses.append(current)
-            starts.append((float(number_word["top"]), current))
-            awaiting_first_line = True
+            starts.append((number_top, current))
             if before:
                 margin_lines.append((top, _join(before), current))
         else:
@@ -300,31 +300,65 @@ def read_page(
         if wording:
             text = _join(wording)
             wording_top = float(wording[0]["top"])
-            if awaiting_first_line and current is not None:
-                awaiting_first_line = False
-                if (
-                    last_wording is not None
-                    and 0.0 < wording_top - last_wording[0] <= _LINE_PITCH_MAX
-                    and not last_wording[1].rstrip().endswith(_SENTENCE_ENDS)
-                    and text[:1].islower()
-                ):
-                    current.starts_mid_paragraph = True
-            last_wording = (wording_top, text)
-            if current is not None:
-                current.text = f"{current.text}\n{text}" if current.text else text
-            else:
-                carried.append(text)
+            wording_lines.append([wording_top, text, current, on_number_line])
+
+    # The number is often printed lower than the first line of its paragraph
+    # (it is centred on the paragraph).  When the line above a clause's first
+    # line runs on into it, the clause is taken back to the opening of that
+    # paragraph if the opening is close above the number; otherwise the start
+    # cannot be told from the page and the clause is flagged for a person.
+    for number_top, clause in starts:
+        first = next((i for i, entry in enumerate(wording_lines) if entry[2] is clause), None)
+        if first is None or first == 0:
+            continue
+        above = wording_lines[first - 1]
+        runs_on = (
+            0.0 < wording_lines[first][0] - above[0] <= _LINE_PITCH_MAX
+            and not str(above[1]).rstrip().endswith(_SENTENCE_ENDS)
+        )
+        if not runs_on:
+            continue
+        opening = first - 1
+        while (
+            opening > 0
+            and not wording_lines[opening][3]
+            and wording_lines[opening][0] - wording_lines[opening - 1][0] <= _LINE_PITCH_MAX
+        ):
+            opening -= 1
+        if wording_lines[opening][3] or number_top - wording_lines[opening][0] > _NUMBER_SAG:
+            clause.starts_mid_paragraph = True
+            continue
+        for entry in wording_lines[opening:first]:
+            entry[2] = clause
+
+    carried = [str(text) for _, text, owner, _ in wording_lines if owner is None]
+    for clause in reading.clauses:
+        clause.text = "\n".join(str(text) for _, text, owner, _ in wording_lines if owner is clause)
 
     # A title line just above a number (up to half a line) is that clause's
-    # title; any other goes to the clause that was open.
+    # title, and so are the title lines directly above it that do not stand
+    # beside the clause before; any other goes to the clause that was open.
+    owners: List[Optional[MarginClause]] = [open_clause for _, _, open_clause in margin_lines]
+    number_tops = [number_top for number_top, _ in starts]
+    for position, (top, _text, _open) in enumerate(margin_lines):
+        for start_no, (number_top, clause) in enumerate(starts):
+            if not 0.0 < number_top - top <= _TITLE_LEAD:
+                continue
+            owners[position] = clause
+            floor = (number_tops[start_no - 1] + _LINE_PITCH_MAX) if start_no > 0 else float("-inf")
+            back = position - 1
+            while (
+                back >= 0
+                and margin_lines[back + 1][0] - margin_lines[back][0] <= _LINE_PITCH_MAX
+                and margin_lines[back][0] > floor
+                and not any(abs(margin_lines[back][0] - t) <= _LINE_TOLERANCE for t in number_tops)
+            ):
+                owners[back] = clause
+                back -= 1
+            break
     titles: Dict[int, List[str]] = {}
     carried_margin: List[str] = []
-    for top, text, open_clause in margin_lines:
-        owner = open_clause
-        for number_top, clause in starts:
-            if 0.0 < number_top - top <= _TITLE_LEAD:
-                owner = clause
-                break
+    for (_top, text, _open), owner in zip(margin_lines, owners):
         if owner is None:
             carried_margin.append(text)
         else:

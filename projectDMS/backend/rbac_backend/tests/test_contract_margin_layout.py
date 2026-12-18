@@ -211,12 +211,65 @@ def test_number_column_that_moves_with_the_wording_column_is_followed():
     assert [r.number_column_x for r in readings] == [125.8, 150.7, 150.7]
 
 
+def test_number_printed_below_the_first_line_of_its_paragraph():
+    # 16.9 on page 86: paragraph opens at 548.5, number stands at 552.4.
+    words = row(500.0, (62.2, "Release", BOLD), (153.7, "16.8", BOLD), (196.2, "If under the law the parties", REG))
+    words += row(514.1, (196.2, "are released from further performance,", REG))
+    words += row(528.4, (196.2, "Sub-Clause.", REG))
+    words += row(548.5, (196.2, "If the Contractor is prevented from performing", REG))
+    words += row(552.4, (62.2, "Consequences", BOLD), (153.7, "16.9", BOLD))
+    words += row(562.6, (196.2, "under the Contract by Force Majeure", REG))
+    words += big(x=196.2, start=640.0)
+    reading = read_page(86, words)
+    last = reading.clauses[1]
+    assert last.number == "16.9" and not last.starts_mid_paragraph
+    assert last.text.startswith("If the Contractor is prevented from performing\nunder the Contract by Force Majeure")
+    assert reading.clauses[0].text.endswith("Sub-Clause.")
+
+
 def test_number_printed_beside_the_middle_of_a_paragraph_is_flagged_not_guessed():
-    words = row(500.0, (37.1, "Forfeiture", BOLD), (125.8, "4.2.2", BOLD), (163.1, "Failure to furnish the security.", REG))
-    words += row(528.4, (163.1, "The whole amount shall be liable to be", REG))
-    words += row(540.4, (37.1, "Release", BOLD), (125.8, "4.2.3", BOLD))
-    words += row(542.5, (163.1, "forfeited by the Employer in the", REG))
-    words += row(556.6, (163.1, "event of any breach.", REG))
-    words += big(x=163.1, start=600.0)
-    reading = read_page(20, words)
-    assert [(c.number, c.starts_mid_paragraph) for c in reading.clauses] == [("4.2.2", False), ("4.2.3", True)]
+    # 11.3.1 on page 64: the sentence runs on from the lines above the number.
+    words = row(480.0, (153.7, "11.3", BOLD), (196.1, "Provisional payment may be made to the", REG))
+    words += row(494.2, (196.1, "Contractor after these materials are brought", REG))
+    words += row(508.3, (196.1, "to Site, against an Indemnity", REG))
+    words += row(522.4, (196.1, "Bond duly executed. The payment", REG))
+    words += row(534.1, (153.7, "11.3.1", BOLD))
+    words += row(536.5, (196.1, "shall be limited to 80% of the value.", REG))
+    words += big(x=196.1, start=600.0)
+    reading = read_page(64, words)
+    assert [(c.number, c.starts_mid_paragraph) for c in reading.clauses] == [("11.3", False), ("11.3.1", True)]
+    assert reading.clauses[1].text.startswith("shall be limited")
+
+
+def test_title_whose_first_line_stands_a_full_line_above_its_number():
+    # 12.5 on page 73.
+    words = row(80.0, (57.7, "Variation", BOLD), (153.7, "12.4", BOLD), (196.2, "The Engineer shall decide.", REG))
+    words += row(94.1, (57.7, "Procedure", BOLD), (196.2, "to the", REG))
+    words += row(119.8, (57.7, "Variation in the", BOLD))
+    words += row(121.9, (196.2, "extent of work done will be paid.", REG))
+    words += row(133.9, (57.7, "Bill of Quantities", BOLD))
+    words += row(139.9, (153.7, "12.5", BOLD))
+    words += row(142.0, (196.2, "i) The quantities are approximate,", REG))
+    words += big(x=196.2, start=200.0)
+    reading = read_page(73, words)
+    assert [(c.number, c.margin_title) for c in reading.clauses] == [
+        ("12.4", "Variation Procedure"),
+        ("12.5", "Variation in the Bill of Quantities"),
+    ]
+
+
+def test_number_centred_on_a_three_line_paragraph_and_tight_definitions_untouched():
+    words = row(60.0, (136.9, "1.1.1.1", REG), (190.9, "“A” means the first thing", REG))
+    words += row(74.1, (190.9, "as stated here.", REG))
+    words += row(88.2, (136.9, "1.1.1.2", REG), (190.9, "“B” means the second thing.", REG))
+    words += row(120.0, (190.9, "(a) The recovery of Advances shall commence when", REG))
+    words += row(134.1, (190.9, "the work has been paid and it will be completed by", REG))
+    words += row(140.1, (136.9, "11.3.2", BOLD))
+    words += row(148.2, (190.9, "the time of original Date of Completion.", REG))
+    words += big(x=190.9, start=300.0)
+    reading = read_page(65, words)
+    by_number = {c.number: c for c in reading.clauses}
+    assert by_number["1.1.1.1"].text.endswith("as stated here.")
+    assert by_number["1.1.1.2"].text == "“B” means the second thing."
+    assert by_number["11.3.2"].text.startswith("(a) The recovery of Advances shall commence when")
+    assert not any(c.starts_mid_paragraph for c in reading.clauses)
