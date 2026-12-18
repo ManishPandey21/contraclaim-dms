@@ -30,9 +30,11 @@ _LINE_TOLERANCE = 3.0
 _COLUMN_SLACK = 4.0
 _SMALL_PRINT = 0.6
 _HEADING_EXTRA = 1.0
-_NUMBER_COLUMN_WIDTH = 12.0
+_NUMBER_CLEARANCE = 20.0
+_SUSPECT_JUMP = 15.0
+_LINE_PITCH_MAX = 17.0
+_SENTENCE_ENDS = (".", ":", ";")
 _TITLE_LEAD = 9.0
-_COLUMN_DRIFT = 18.0
 _SPLIT_HEAD_RE = re.compile(r"^\d{1,2}\.$")
 _SPLIT_TAIL_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){0,3}\.?$")
 
@@ -47,6 +49,9 @@ class MarginClause:
     page_start: int = 0
     page_end: int = 0
     number_is_bold: bool = False
+    # The number is printed beside the middle of a paragraph, so where this
+    # clause's wording begins cannot be told from the page: a person decides.
+    starts_mid_paragraph: bool = False
 
     @property
     def level(self) -> int:
@@ -66,6 +71,7 @@ class PageReading:
     unplaced: List[str] = field(default_factory=list)
     text_column_x: Optional[float] = None
     number_column_x: Optional[float] = None
+    text_column_suspect: bool = False
     has_margin_layout: bool = False
 
 
@@ -174,6 +180,7 @@ def read_page(
     words: Sequence[Word],
     body_size: Optional[float] = None,
     number_column_hint: Optional[float] = None,
+    previous_text_column: Optional[float] = None,
 ) -> PageReading:
     """Separate one page into clauses, margin titles and wording.
 
@@ -181,8 +188,9 @@ def read_page(
     common size on this page, which is wrong on a nearly empty page where the
     running header has more words than the wording: ``read_pages`` takes it
     from all the pages together.  ``number_column_hint`` is where the page
-    before printed its clause numbers, used when this page shows no number
-    with a point in it to find the column from.
+    before printed its clause numbers and ``previous_text_column`` where it
+    began its wording; both are used only to doubt a page whose wording
+    column seems to have jumped to the right.
     """
     reading = PageReading(page=page)
     live = [w for w in words if str(w.get("text", "")).strip()]
@@ -209,36 +217,44 @@ def read_page(
         reading.unplaced = [_join(line) for line in lines]
         return reading
 
-    # Where this page prints its clause numbers.
-    candidates: List[Tuple[int, int]] = []
+    # Clause numbers stand well clear of the wording column, to its left.
+    # On a page where every line is indented the column found above is the
+    # indent, not the true column; such a page shows as a jump to the right
+    # from the page before.  The jump can also be real (the columns do move),
+    # so only this is refused there: a regular-weight number standing exactly
+    # where the page before began its wording, which is a reference at the
+    # start of a wrapped line.
+    suspect = previous_text_column is not None and edge > previous_text_column + _SUSPECT_JUMP
+    found: Dict[int, int] = {}
     for line_no, line in enumerate(lines):
         index = _number_candidate(line)
-        if index is not None and float(line[index]["x0"]) < edge - _COLUMN_SLACK:
-            candidates.append((line_no, index))
-    dotted = [float(lines[n][i]["x0"]) for n, i in candidates if "." in str(lines[n][i]["text"]).rstrip(".")]
-    number_x: Optional[float] = number_column_hint
-    if dotted:
-        if number_column_hint is None:
-            number_x = min(dotted)
-        else:
-            # The column drifts a little from page to page; a number far from
-            # where the page before had it is a reference inside the wording.
-            near = [x for x in dotted if abs(x - number_column_hint) <= _COLUMN_DRIFT]
-            if near:
-                number_x = min(near)
-    reading.number_column_x = number_x
-
-    numbers: Dict[int, int] = {}
-    if number_x is not None:
-        for line_no, index in candidates:
-            word = lines[line_no][index]
-            if abs(float(word["x0"]) - number_x) > _NUMBER_COLUMN_WIDTH:
+        if index is None:
+            continue
+        word = line[index]
+        x0 = float(word["x0"])
+        if x0 > edge - _NUMBER_CLEARANCE:
+            continue
+        if "." not in str(word["text"]).rstrip(".") and index > 0:
+            # A bare whole number after title words: only when it stands clear.
+            if x0 <= float(line[index - 1]["x1"]) + 3.0:
                 continue
-            if "." not in str(word["text"]).rstrip(".") and index > 0:
-                # A bare whole number after title words: only when it stands clear.
-                if float(word["x0"]) <= float(lines[line_no][index - 1]["x1"]) + 3.0:
-                    continue
-            numbers[line_no] = index
+        found[line_no] = index
+    numbers: Dict[int, int] = {}
+    for line_no, index in found.items():
+        word = lines[line_no][index]
+        x0 = float(word["x0"])
+        if (
+            suspect
+            and not _is_bold(word)
+            and previous_text_column is not None
+            and abs(x0 - previous_text_column) <= _COLUMN_SLACK
+        ):
+            continue
+        numbers[line_no] = index
+    number_xs = sorted(float(lines[n][i]["x0"]) for n, i in numbers.items())
+    number_x: Optional[float] = number_xs[0] if number_xs else number_column_hint
+    reading.number_column_x = number_x
+    reading.text_column_suspect = suspect
     margin_limit = (number_x if number_x is not None else edge - 40.0) - 5.0
 
     current: Optional[MarginClause] = None
@@ -246,6 +262,9 @@ def read_page(
     # Margin title lines as (top, text, clause open when the line was read).
     margin_lines: List[Tuple[float, str, Optional[MarginClause]]] = []
     starts: List[Tuple[float, MarginClause]] = []
+
+    last_wording: Optional[Tuple[float, str]] = None
+    awaiting_first_line = False
 
     for line_no, line in enumerate(lines):
         top = float(line[0]["top"])
@@ -260,6 +279,7 @@ def read_page(
             )
             reading.clauses.append(current)
             starts.append((float(number_word["top"]), current))
+            awaiting_first_line = True
             if before:
                 margin_lines.append((top, _join(before), current))
         else:
@@ -279,6 +299,17 @@ def read_page(
 
         if wording:
             text = _join(wording)
+            wording_top = float(wording[0]["top"])
+            if awaiting_first_line and current is not None:
+                awaiting_first_line = False
+                if (
+                    last_wording is not None
+                    and 0.0 < wording_top - last_wording[0] <= _LINE_PITCH_MAX
+                    and not last_wording[1].rstrip().endswith(_SENTENCE_ENDS)
+                    and text[:1].islower()
+                ):
+                    current.starts_mid_paragraph = True
+            last_wording = (wording_top, text)
             if current is not None:
                 current.text = f"{current.text}\n{text}" if current.text else text
             else:
@@ -313,10 +344,15 @@ def read_pages(pages: Sequence[Tuple[int, Sequence[Word]]]) -> Tuple[List[Margin
     readings: List[PageReading] = []
     body = _body_size([w for _, words in pages for w in words if str(w.get("text", "")).strip()])
     hint: Optional[float] = None
+    column: Optional[float] = None
     for page, words in sorted(pages, key=lambda item: item[0]):
-        reading = read_page(page, words, body_size=body or None, number_column_hint=hint)
-        if reading.number_column_x is not None:
+        reading = read_page(
+            page, words, body_size=body or None, number_column_hint=hint, previous_text_column=column
+        )
+        if reading.clauses and reading.number_column_x is not None:
             hint = reading.number_column_x
+        if reading.text_column_x is not None and not reading.text_column_suspect:
+            column = reading.text_column_x
         readings.append(reading)
         if reading.carried_text or reading.carried_margin:
             if clauses and clauses[-1].page_end in (page - 1, page):

@@ -200,3 +200,23 @@ def test_a_number_inside_the_wording_is_not_a_clause():
     assert [c.number for c in clauses] == ["4.7"]
     assert "4.5 to 4.6 shall entitle the Employer" in clauses[0].text
     assert "2 copies shall be given" in clauses[0].text
+
+
+def test_number_column_that_moves_with_the_wording_column_is_followed():
+    first = row(85.6, (56.9, "Assignment", BOLD), (125.8, "4.5", BOLD), (163.1, "The Contractor shall not", REG)) + big(x=163.1)
+    second = row(85.6, (62.2, "Breach", BOLD), (150.7, "4.7", BOLD), (196.3, "Any breach shall entitle", REG)) + big()
+    third = row(85.6, (62.2, "Setting Out", BOLD), (150.7, "4.8", BOLD), (196.3, "The Contractor shall set out", REG)) + big()
+    clauses, readings = read_pages([(26, first), (27, second), (28, third)])
+    assert [c.number for c in clauses] == ["4.5", "4.7", "4.8"]
+    assert [r.number_column_x for r in readings] == [125.8, 150.7, 150.7]
+
+
+def test_number_printed_beside_the_middle_of_a_paragraph_is_flagged_not_guessed():
+    words = row(500.0, (37.1, "Forfeiture", BOLD), (125.8, "4.2.2", BOLD), (163.1, "Failure to furnish the security.", REG))
+    words += row(528.4, (163.1, "The whole amount shall be liable to be", REG))
+    words += row(540.4, (37.1, "Release", BOLD), (125.8, "4.2.3", BOLD))
+    words += row(542.5, (163.1, "forfeited by the Employer in the", REG))
+    words += row(556.6, (163.1, "event of any breach.", REG))
+    words += big(x=163.1, start=600.0)
+    reading = read_page(20, words)
+    assert [(c.number, c.starts_mid_paragraph) for c in reading.clauses] == [("4.2.2", False), ("4.2.3", True)]
