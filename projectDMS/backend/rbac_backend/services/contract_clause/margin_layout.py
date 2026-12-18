@@ -385,7 +385,7 @@ def read_pages(pages: Sequence[Tuple[int, Sequence[Word]]]) -> Tuple[List[Margin
         )
         if reading.clauses and reading.number_column_x is not None:
             hint = reading.number_column_x
-        if reading.text_column_x is not None and not reading.text_column_suspect:
+        if reading.text_column_x is not None and (reading.clauses or not reading.text_column_suspect):
             column = reading.text_column_x
         readings.append(reading)
         if reading.carried_text or reading.carried_margin:
