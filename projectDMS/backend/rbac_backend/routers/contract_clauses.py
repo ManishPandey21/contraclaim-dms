@@ -14,6 +14,7 @@ from ..core.security import CurrentUser, get_current_user
 from ..core.tenant_context import ActiveScope, active_scope
 from ..services.contract_clause.agent import ClauseChunkingAgent
 from ..services.contract_clause.index_service import (
+    ClauseAuthorisationError,
     ClauseIndexService,
     ClauseMergeError,
     ClauseNotFoundError,
@@ -60,6 +61,10 @@ class ClauseUpdateRequest(BaseModel):
 
 class ClauseMergeRequest(BaseModel):
     clause_uids: List[str] = Field(..., min_length=2)
+
+
+class ClauseDocumentAuthoriseRequest(BaseModel):
+    reason: str = Field(..., min_length=10, max_length=500)
 
 
 class ClauseSplitRequest(BaseModel):
@@ -127,6 +132,36 @@ async def list_document_clauses(
         current_user, document_id=document_id, org_id=org_id, project_id=project_id
     )
     return {"document_id": document_id, "count": len(clauses), "clauses": clauses}
+
+
+@router.post("/contracts/{document_id}/clauses/authorise")
+async def authorise_document_clauses(
+    document_id: str,
+    payload: ClauseDocumentAuthoriseRequest,
+    service: ClauseIndexService = Depends(get_clause_index_service),
+    contract_service: ContractService = Depends(get_contract_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Authorise every current clause of one contract document for AI use.
+
+    One recorded decision by a Super Admin, with a reason. The contract Document
+    is held to the navbar selection, like the other document-level clause routes.
+    """
+    selection.require_selection()
+    document = await contract_service.get_contract_document(document_id, current_user)
+    await selection.require_record(document, allow_unscoped=True)
+    resolved_id = str(document.get("_id") or document_id)
+    try:
+        return await service.authorise_document_clauses(
+            current_user,
+            document_id=resolved_id,
+            org_id=str(document.get("organization_id") or ""),
+            project_id=str(document.get("project_id") or ""),
+            reason=payload.reason,
+        )
+    except ClauseAuthorisationError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
 
 
 @router.patch("/contracts/clauses/{clause_uid}")

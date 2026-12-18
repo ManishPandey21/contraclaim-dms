@@ -21,6 +21,7 @@ import {
   Scissors,
   GitMerge,
   Play,
+  ShieldCheck,
 } from "lucide-react";
 import {
   listDocumentClauses,
@@ -29,6 +30,7 @@ import {
   splitClause,
   mergeClauses,
   runClauseIndexing,
+  authoriseDocumentClauses,
   type ClauseRow,
 } from "@/services/contracts-api";
 import { extractErrorMessage } from "@/lib/error-logger";
@@ -45,6 +47,8 @@ const ClauseIndexTab: React.FC<Props> = ({ documentId, onOpenPage }) => {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState<string | null>(null);
   const [indexing, setIndexing] = useState(false);
+  const [authorising, setAuthorising] = useState(false);
+  const [authoriseReason, setAuthoriseReason] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!documentId) return;
@@ -142,6 +146,24 @@ const ClauseIndexTab: React.FC<Props> = ({ documentId, onOpenPage }) => {
       .finally(() => setIndexing(false));
   }, [documentId, load]);
 
+  const onAuthoriseDocument = useCallback(() => {
+    const reason = (authoriseReason || "").trim();
+    if (!documentId || reason.length < 10) return;
+    setAuthorising(true);
+    authoriseDocumentClauses(documentId, reason)
+      .then((result) => {
+        toast.success("Document authorised for AI use", {
+          description: `${result.clauses_authorised} of ${result.clauses_total} clauses are now authorised.`,
+        });
+        setAuthoriseReason(null);
+        return load();
+      })
+      .catch((err) =>
+        toast.error("The document was not authorised", { description: extractErrorMessage(err) }),
+      )
+      .finally(() => setAuthorising(false));
+  }, [authoriseReason, documentId, load]);
+
   const toggle = (uid: string) =>
     setSelected((prev) => {
       const next = new Set(prev);
@@ -191,7 +213,10 @@ const ClauseIndexTab: React.FC<Props> = ({ documentId, onOpenPage }) => {
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-        <p className="text-sm text-muted-foreground">{clauses.length} clause records</p>
+        <p className="text-sm text-muted-foreground">
+          {clauses.length} clause records, {clauses.filter((c) => c.is_authorised_for_ai).length} authorised
+          for AI
+        </p>
         <div className="flex items-center gap-2">
           <Button size="sm" variant="outline" className="gap-2" disabled={selected.size < 2} onClick={onMerge}>
             <GitMerge className="h-4 w-4" /> Merge selected ({selected.size})
@@ -203,8 +228,46 @@ const ClauseIndexTab: React.FC<Props> = ({ documentId, onOpenPage }) => {
             {indexing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
             Run indexing
           </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            className="gap-2"
+            onClick={() => setAuthoriseReason((current) => (current === null ? "" : null))}
+          >
+            <ShieldCheck className="h-4 w-4" /> Authorise document for AI
+          </Button>
         </div>
       </div>
+      {authoriseReason !== null && (
+        <div className="space-y-2 rounded-md border p-3">
+          <p className="text-sm">
+            This authorises every current clause of this document for use by the drafting assistant. Only a
+            Super Admin can do it, and the decision is recorded with your name and this reason.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              aria-label="Reason for authorising this document"
+              className="h-9 min-w-[18rem] flex-1 rounded-md border px-3 text-sm"
+              placeholder="Reason, for example: checked against the signed contract"
+              maxLength={500}
+              value={authoriseReason}
+              onChange={(event) => setAuthoriseReason(event.target.value)}
+            />
+            <Button
+              size="sm"
+              className="gap-2"
+              onClick={onAuthoriseDocument}
+              disabled={authorising || authoriseReason.trim().length < 10}
+            >
+              {authorising ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
+              Authorise
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => setAuthoriseReason(null)} disabled={authorising}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      )}
       <div className="overflow-auto rounded-md border">
         <Table>
           <TableHeader>

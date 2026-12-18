@@ -306,6 +306,21 @@ account does not browse them. In practice a client user starts the request
 `tests/integration/test_letter_bench_staff_allocation_mongo.py` pins all of this
 with accounts shaped like the pilot's.
 
+**Contract evidence.** The contract evidence universe
+(`resolve_authorized_project_universe`) is the set of contract documents whose
+clause text may reach a draft. For a client account it is decided by membership
+(`authorize_scope`), as before. A staff account belongs to no client, so it is
+admitted only where its role holds `dms.document.view` and a live allocation for
+that organisation and project names it; a wildcard or an assignment role grants
+nothing. Pinned by `test_letter_bench_staff_allocation_mongo.py`.
+
+**Authorising clauses for AI.** `POST /contracts/{id}/clauses/authorise`
+authorises every current clause of one contract document. It needs
+`dms.contract.clause.create` in the document's scope **and** a Super Admin, a
+reason of at least ten characters, and a document that may publish. Staff
+accounts cannot reach it. Pinned by
+`test_contract_clause_document_authorisation_mongo.py`.
+
 ## Removed / forbidden
 
 These were removed in the Week-1 consolidation and are blocked by a pre-commit hook
