@@ -21,6 +21,10 @@ class ClauseMergeError(ValueError):
     """Raised when clauses cannot be merged (empty / cross-scope)."""
 
 
+class ClauseAuthorisationError(ValueError):
+    """Raised when a document's clauses cannot be authorised for AI as a whole."""
+
+
 # Fields surfaced to the Clause Index table (req 25 columns).
 _ROW_FIELDS = (
     "clause_uid", "clause_no", "clause_title", "parent_clause_no", "clause_path",
@@ -111,6 +115,87 @@ class ClauseIndexService:
         await self.db[self.COLLECTION].update_one({"clause_uid": clause_uid}, {"$set": updates})
         return self._row({**clause, **updates})
 
+    async def authorise_document_clauses(
+        self,
+        current_user,
+        *,
+        document_id: str,
+        org_id: str,
+        project_id: str,
+        reason: str,
+    ) -> Dict[str, Any]:
+        """Authorise every current clause of one contract document for AI use.
+
+        Clause indexing authorises a clause by itself only when its quality rule
+        passes, and "mark verified" works one clause at a time. A contract
+        volume has thousands of clauses, so neither gives a person a way to say
+        "this volume may be read by the drafting assistant". This is that
+        statement: one recorded decision by a Super Admin, for one document,
+        with a reason. It authorises nothing without that person.
+
+        Refused when the document may not publish (held, quarantined, deleted):
+        a row of such a document is kept out of drafting whatever its flag says,
+        and marking it authorised would only make the record misleading.
+        """
+        from ..audit_event_service import AuditEventService
+        from ..publication_policy import blocked_document_ids
+        from ..scope_service import ScopeService
+
+        reason = (reason or "").strip()
+        if len(reason) < 10:
+            raise ClauseAuthorisationError("State the reason for authorising this document (at least 10 characters)")
+        await self._authorize(current_user, Permissions.CONTRACT_CLAUSE_CREATE, org_id, project_id)
+        if not ScopeService(self.db).is_superadmin(current_user):
+            raise ClauseAuthorisationError("Only a Super Admin can authorise a whole document for AI use")
+        if await blocked_document_ids(self.db, [document_id]):
+            raise ClauseAuthorisationError(
+                "This document is held, quarantined or deleted; its clauses cannot be authorised for AI use"
+            )
+
+        scope = {"document_id": document_id, "org_id": org_id, "project_id": project_id}
+        collection = self.db[self.COLLECTION]
+        total = await collection.count_documents(scope)
+        if not total:
+            raise ClauseAuthorisationError("This document has no clause records; run clause indexing first")
+        pending = {**scope, "is_current": True, "is_authorised_for_ai": {"$ne": True}}
+        now = datetime.utcnow()
+        actor_id = getattr(current_user, "id", None)
+        result = await collection.update_many(
+            pending,
+            {
+                "$set": {
+                    "quality_status": "validated",
+                    "human_review_required": False,
+                    "is_authorised_for_ai": True,
+                    "verified_by": actor_id,
+                    "verified_at": now,
+                    "authorisation_basis": "document",
+                    "authorisation_reason": reason,
+                    "updated_at": now,
+                }
+            },
+        )
+        summary = {
+            "document_id": document_id,
+            "clauses_total": total,
+            "clauses_authorised_now": int(getattr(result, "modified_count", 0) or 0),
+            "clauses_authorised": await collection.count_documents(
+                {**scope, "is_current": True, "is_authorised_for_ai": True}
+            ),
+            "clauses_not_current": await collection.count_documents({**scope, "is_current": {"$ne": True}}),
+        }
+        await AuditEventService(self.db).emit(
+            action="contract_clause.document_authorised_for_ai",
+            actor_id=actor_id,
+            resource_type="contract_document",
+            resource_id=document_id,
+            organization_id=org_id,
+            project_id=project_id,
+            reason=reason,
+            after=summary,
+        )
+        return summary
+
     async def regenerate_embedding(self, current_user, clause_uid: str) -> Dict[str, Any]:
         """Queue the clause for re-embedding (req 25)."""
         clause = await self._load(clause_uid)
@@ -188,4 +273,4 @@ class ClauseIndexService:
         return [self._row({**clause, **part1}), self._row(second)]
 
 
-__all__ = ["ClauseIndexService", "ClauseNotFoundError", "ClauseMergeError"]
+__all__ = ["ClauseIndexService", "ClauseNotFoundError", "ClauseMergeError", "ClauseAuthorisationError"]

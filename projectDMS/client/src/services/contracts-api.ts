@@ -339,6 +339,23 @@ export async function runClauseIndexing(
   return data;
 }
 
+export interface ClauseDocumentAuthorisation {
+  document_id: string;
+  clauses_total: number;
+  clauses_authorised_now: number;
+  clauses_authorised: number;
+  clauses_not_current: number;
+}
+
+/** Authorise every current clause of one contract document for AI use (Super Admin). */
+export async function authoriseDocumentClauses(
+  documentId: string,
+  reason: string,
+): Promise<ClauseDocumentAuthorisation> {
+  const { data } = await api.post(`/contracts/${documentId}/clauses/authorise`, { reason });
+  return data;
+}
+
 export async function updateClause(
   clauseUid: string,
   patch: {

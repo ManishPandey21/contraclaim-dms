@@ -58,6 +58,12 @@ class ClauseCheckingAgent:
 
     COLLECTION = "contract_clauses"
     APPLICABILITY_MIN_HITS = 2
+    #: Rows read to learn whether the project has a usable clause index at all.
+    #: More than one, because a row whose document is blocked does not count.
+    INDEX_PROBE_ROWS = 50
+    #: One clause number can have several rows: the base clause, the conditions
+    #: that amend it, and the same number in another volume.
+    ROWS_PER_CITED_CLAUSE = 50
 
     def __init__(self, db: Any) -> None:
         self.db = db
@@ -73,8 +79,23 @@ class ClauseCheckingAgent:
         if not analysis.cited_clause_evaluations:
             return analysis
 
-        records = await self._load_records(org_id, project_id)
-        has_index = bool(records)
+        cited = sorted(
+            {
+                number
+                for number in (
+                    normalize_cited_clause(evaluation.clause_number)
+                    for evaluation in analysis.cited_clause_evaluations
+                )
+                if number
+            }
+        )
+        records = await self._load_records(org_id, project_id, clause_numbers=cited)
+        # "Not found" is only said about a project that HAS an index. When none
+        # of the cited numbers matched, that has to be asked separately: the
+        # matching rows no longer say anything about the rest of the index.
+        has_index = bool(records) or bool(
+            await self._load_records(org_id, project_id, limit=self.INDEX_PROBE_ROWS)
+        )
         by_no: Dict[str, List[dict]] = {}
         for record in records:
             key = str(record.get("clause_no") or "").strip()
@@ -95,17 +116,39 @@ class ClauseCheckingAgent:
             )
         return analysis.model_copy(update={"cited_clause_evaluations": enriched})
 
-    async def _load_records(self, org_id: str, project_id: str) -> List[dict]:
+    async def _load_records(
+        self,
+        org_id: str,
+        project_id: str,
+        *,
+        clause_numbers: Optional[List[str]] = None,
+        limit: int = 400,
+    ) -> List[dict]:
+        """Authorised, current clause rows of the project whose document may publish.
+
+        ``clause_numbers`` asks for the cited numbers themselves, one query per
+        number. Without it the first ``limit`` rows of the project were loaded
+        and the cited numbers looked up among those, so in a project with more
+        authorised clauses than the limit a clause that is in the contract was
+        reported as not found.
+        """
+        base: Dict[str, Any] = {
+            "org_id": org_id,
+            "project_id": project_id,
+            "is_current": True,
+            "is_authorised_for_ai": True,
+        }
+        queries: List[Dict[str, Any]] = (
+            [base]
+            if clause_numbers is None
+            else [{**base, "clause_no": number} for number in clause_numbers]
+        )
+        per_query = limit if clause_numbers is None else self.ROWS_PER_CITED_CLAUSE
         try:
-            cursor = self.db[self.COLLECTION].find(
-                {
-                    "org_id": org_id,
-                    "project_id": project_id,
-                    "is_current": True,
-                    "is_authorised_for_ai": True,
-                }
-            ).limit(400)
-            records = [doc async for doc in cursor]
+            records: List[dict] = []
+            for query in queries:
+                cursor = self.db[self.COLLECTION].find(query).limit(per_query)
+                records.extend([doc async for doc in cursor])
         except Exception as exc:
             logger.warning("clause check: record load failed: %s", exc)
             return []
