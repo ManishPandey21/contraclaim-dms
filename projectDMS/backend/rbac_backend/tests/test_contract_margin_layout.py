@@ -223,6 +223,8 @@ def test_number_printed_below_the_first_line_of_its_paragraph():
     reading = read_page(86, words)
     last = reading.clauses[1]
     assert last.number == "16.9" and not last.starts_mid_paragraph
+    assert last.lines_taken_from_above == 1 and last.start_needs_review
+    assert not reading.clauses[0].start_needs_review
     assert last.text.startswith("If the Contractor is prevented from performing\nunder the Contract by Force Majeure")
     assert reading.clauses[0].text.endswith("Sub-Clause.")
 
@@ -273,3 +275,16 @@ def test_number_centred_on_a_three_line_paragraph_and_tight_definitions_untouche
     assert by_number["1.1.1.2"].text == "“B” means the second thing."
     assert by_number["11.3.2"].text.startswith("(a) The recovery of Advances shall commence when")
     assert not any(c.starts_mid_paragraph for c in reading.clauses)
+
+
+def test_taking_a_line_back_never_empties_the_clause_before():
+    # 13.2.4 / 13.2.5 on page 76: the only line of 13.2.4 stays with it.
+    words = row(200.0, (153.7, "13.2.4", BOLD))
+    words += row(236.5, (196.2, "The decision to terminate shall not prejudice any", REG))
+    words += row(240.4, (153.7, "13.2.5", BOLD))
+    words += row(250.6, (196.2, "other rights of the Employer under the Contract.", REG))
+    words += big(x=196.2, start=320.0)
+    reading = read_page(76, words)
+    first, second = reading.clauses
+    assert first.text == "The decision to terminate shall not prejudice any"
+    assert second.starts_mid_paragraph and second.lines_taken_from_above == 0

@@ -53,6 +53,14 @@ class MarginClause:
     # The number is printed beside the middle of a paragraph, so where this
     # clause's wording begins cannot be told from the page: a person decides.
     starts_mid_paragraph: bool = False
+    # Lines above the number that were taken as the start of this clause
+    # because the number is printed below the opening of its paragraph.  More
+    # than none means a person should confirm the start against the page.
+    lines_taken_from_above: int = 0
+
+    @property
+    def start_needs_review(self) -> bool:
+        return self.starts_mid_paragraph or self.lines_taken_from_above > 0
 
     @property
     def level(self) -> int:
@@ -325,11 +333,19 @@ def read_page(
             and wording_lines[opening][0] - wording_lines[opening - 1][0] <= _LINE_PITCH_MAX
         ):
             opening -= 1
-        if wording_lines[opening][3] or number_top - wording_lines[opening][0] > _NUMBER_SAG:
+        donor = wording_lines[opening][2]
+        left_to_donor = sum(1 for entry in wording_lines[:opening] if entry[2] is donor)
+        if (
+            wording_lines[opening][3]
+            or number_top - wording_lines[opening][0] > _NUMBER_SAG
+            # Never leave the clause before with nothing on this page.
+            or (donor is not None and left_to_donor == 0)
+        ):
             clause.starts_mid_paragraph = True
             continue
         for entry in wording_lines[opening:first]:
             entry[2] = clause
+        clause.lines_taken_from_above = first - opening
 
     carried = [str(text) for _, text, owner, _ in wording_lines if owner is None]
     for clause in reading.clauses:
