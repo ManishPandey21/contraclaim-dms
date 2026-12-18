@@ -1,0 +1,132 @@
+"""Margin-title pages: number, margin title and wording are kept apart."""
+
+from typing import Any, Dict, List
+
+from backend.rbac_backend.services.contract_clause.margin_layout import read_page, read_pages
+
+REG = "ABCDEF+CenturyGothic"
+BOLD = "ABCDEF+CenturyGothic-Bold"
+
+
+def row(top: float, *cells: Any, size: float = 10.02) -> List[Dict[str, Any]]:
+    """cells: (x0, text, font) — each word advances from x0 by its length."""
+    out = []
+    for x0, text, font in cells:
+        x = float(x0)
+        for token in text.split():
+            width = 5.0 * len(token)
+            out.append({"x0": x, "x1": x + width, "top": top, "size": size, "fontname": font, "text": token})
+            x += width + 3.0
+    return out
+
+
+def header(tops=(22.4, 33.4, 44.5, 55.6)) -> List[Dict[str, Any]]:
+    words: List[Dict[str, Any]] = []
+    for top in tops:
+        words += row(top, (64.9, "KNPCC-05 -Design and Construction of Tunnel", REG), size=9.0)
+    return words
+
+
+def page_32() -> List[Dict[str, Any]]:
+    words = header()
+    words += row(85.6, (62.2, "Protection of the", BOLD), (150.7, "4.17", BOLD), (196.3, "The Contractor shall protect the", REG))
+    words += row(99.7, (62.2, "Environment", BOLD), (196.3, "environment (both on and off the Site)", REG))
+    words += row(113.8, (196.3, "and nuisance to people.", REG))
+    words += row(289.0, (197.2, "The Contractor's Site Environmental Plan", REG))
+    words += row(385.6, (62.2, "Electricity Water", BOLD), (150.7, "4.18", BOLD), (196.3, "The Contractor shall make his own arrangements", REG))
+    words += row(399.7, (196.3, "for electricity.", REG))
+    words += row(800.0, (290.0, "Page 26", REG), size=8.0)
+    return words
+
+
+def test_margin_title_is_not_mixed_into_the_wording():
+    reading = read_page(32, page_32())
+    assert [c.number for c in reading.clauses] == ["4.17", "4.18"]
+    first = reading.clauses[0]
+    assert first.margin_title == "Protection of the Environment"
+    assert first.text.startswith("The Contractor shall protect the\nenvironment (both on and off the Site)")
+    assert "Environment environment" not in first.text.replace("\n", " ")
+    assert "Site Environmental Plan" in first.text
+    assert reading.clauses[1].margin_title == "Electricity Water"
+    assert reading.has_margin_layout
+    assert reading.unplaced == []
+
+
+def test_running_header_and_page_number_are_left_out():
+    reading = read_page(32, page_32())
+    everything = " ".join(c.text + c.margin_title for c in reading.clauses)
+    assert "KNPCC-05" not in everything
+    assert "Page 26" not in everything
+
+
+def test_columns_are_found_per_page_not_at_a_fixed_position():
+    # Page 13 layout: title at 56.9, number near 141, wording from 173.9, and
+    # the second title line sits between two wording lines.
+    words = header()
+    words += row(270.7, (56.9, "Law and", BOLD), (141.0, "1.4", REG), (173.9, "The Contract shall be governed by", REG))
+    words += row(284.8, (173.9, "the laws of India and", REG))
+    words += row(290.8, (56.9, "Language", BOLD))
+    words += row(298.9, (173.9, "the language is English.", REG))
+    words += row(339.1, (56.9, "Priority of", BOLD), (141.0, "1.5", REG), (173.9, "The documents are mutually explanatory.", REG))
+    reading = read_page(13, words)
+    assert [(c.number, c.margin_title) for c in reading.clauses] == [("1.4", "Law and Language"), ("1.5", "Priority of")]
+    assert reading.clauses[0].text.split("\n") == [
+        "The Contract shall be governed by",
+        "the laws of India and",
+        "the language is English.",
+    ]
+    assert reading.text_column_x == 173.9
+
+
+def test_number_on_the_margin_side_of_140_is_still_a_number():
+    # Page 7 layout: number at 136.9, wording at 190.9, title at 64.9.
+    words = header()
+    words += row(80.1, (64.9, "1. GENERAL", BOLD), size=12.0)
+    words += row(110.0, (64.9, "Definitions", BOLD), (136.9, "1.1", BOLD), (190.9, "In the Contract the following words", REG))
+    words += row(124.0, (190.9, "have the meanings assigned.", REG))
+    words += row(150.0, (136.9, "1.1.1", REG), (190.9, "The Contract", REG))
+    words += row(164.0, (190.9, "\u201cAppendix\u201d", BOLD), (250.0, "means the appendix.", REG))
+    reading = read_page(7, words, body_size=10.0)
+    assert [c.number for c in reading.clauses] == ["1.1", "1.1.1"]
+    assert reading.clauses[0].margin_title == "Definitions"
+    assert reading.headings == ["1. GENERAL"]
+    assert reading.clauses[1].text == "The Contract\n\u201cAppendix\u201d means the appendix."
+    assert reading.clauses[0].number_is_bold and not reading.clauses[1].number_is_bold
+
+
+def test_title_over_four_lines_and_a_heading_without_title():
+    words = header()
+    words += row(85.6, (62.2, "Suspension", BOLD), (131.3, "of", BOLD), (148.7, "17.13", BOLD), (196.2, "The reference shall proceed not", REG))
+    words += row(99.7, (62.2, "Work", BOLD), (128.2, "on", BOLD), (196.2, "withstanding that the Works", REG))
+    words += row(113.8, (62.2, "Account", BOLD), (131.3, "of", BOLD), (196.2, "complete, provided always", REG))
+    words += row(127.9, (62.2, "Arbitration", BOLD), (196.2, "Engineer and the Contractor", REG))
+    words += row(142.0, (196.2, "arbitration being conducted.", REG))
+    words += row(210.4, (151.3, "18", BOLD), (196.2, "Service of Notices", BOLD))
+    words += row(236.5, (62.2, "Notice to", BOLD), (148.7, "18.1", BOLD), (198.9, "a) All notices to the Contractor", REG))
+    reading = read_page(95, words)
+    assert [c.number for c in reading.clauses] == ["17.13", "18", "18.1"]
+    assert reading.clauses[0].margin_title == "Suspension of Work on Account of Arbitration"
+    assert reading.clauses[1].text == "Service of Notices" and reading.clauses[1].level == 1
+    assert reading.clauses[2].margin_title == "Notice to"
+
+
+def test_wording_at_the_top_of_a_page_continues_the_clause_before():
+    next_page = header()
+    next_page += row(79.6, (197.2, "upkeep and recovery of such Materials.", REG))
+    next_page += row(93.7, (197.2, "Special Conditions of Contract.", REG))
+    next_page += row(196.3, (62.2, "Sheds, Stores,", BOLD), (150.7, "4.21", BOLD), (197.2, "It shall be the responsibility", REG))
+    next_page += row(210.4, (62.2, "Yards", BOLD), (197.2, "of the Contractor.", REG))
+    clauses, readings = read_pages([(33, next_page), (32, page_32())])
+    assert [c.number for c in clauses] == ["4.17", "4.18", "4.21"]
+    assert clauses[1].text.endswith("upkeep and recovery of such Materials.\nSpecial Conditions of Contract.")
+    assert (clauses[1].page_start, clauses[1].page_end) == (32, 33)
+    assert clauses[2].margin_title == "Sheds, Stores, Yards"
+    assert readings[1].unplaced == []
+
+
+def test_page_without_columns_gives_nothing_invented():
+    short = read_page(7, header() + row(110.0, (136.9, "1.1", BOLD), (190.9, "In the Contract", REG)))
+    assert short.clauses == []  # header outnumbers the wording: size must be given
+    reading = read_page(1, row(300.0, (200.0, "GENERAL CONDITIONS OF CONTRACT", BOLD)))
+    assert reading.clauses == [] and reading.text_column_x is None
+    assert reading.unplaced == ["GENERAL CONDITIONS OF CONTRACT"]
