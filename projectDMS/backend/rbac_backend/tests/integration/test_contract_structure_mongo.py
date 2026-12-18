@@ -685,8 +685,25 @@ def test_general_conditions_are_rebuilt_from_the_page_layout_only_on_a_super_adm
 
             # A person authorises the document; a second rebuild of unchanged
             # pages then changes no wording and leaves the authorisation.
+            # A clause whose start the reader could not settle is not
+            # authorised with the document; a person verifies it by itself.
+            doubtful = await env.db.contract_clauses.find_one(
+                {"document_id": DOC, "text_reader": "margin_layout", "clause_no": "17.7"})
+            await env.db.contract_clauses.update_one(
+                {"clause_uid": doubtful["clause_uid"]}, {"$set": {"start_needs_review": True}})
             done = await env.call("POST", f"/contracts/{DOC}/clauses/authorise", json={"reason": REASON})
             assert done.status_code == 200, done.text
+            assert done.json()["clauses_awaiting_start_check"] == 1
+            held = await env.db.contract_clauses.find_one({"clause_uid": doubtful["clause_uid"]})
+            assert held["is_authorised_for_ai"] is False and held["start_needs_review"] is True
+            listed = await env.call("GET", f"/contracts/{DOC}/clauses")
+            assert [r["clause_no"] for r in listed.json()["clauses"] if r.get("start_needs_review")] == ["17.7"]
+            checked = await env.call(
+                "PATCH", f"/contracts/clauses/{doubtful['clause_uid']}", json={"mark_verified": True})
+            assert checked.status_code == 200, checked.text
+            held = await env.db.contract_clauses.find_one({"clause_uid": doubtful["clause_uid"]})
+            assert held["is_authorised_for_ai"] is True and held["start_needs_review"] is False
+            assert held["start_reviewed_by"] == "user-superadmin"
             again = await env.call("POST", url, json={"reason": REASON})
             assert again.status_code == 200, again.text
             assert again.json()["records"]["unchanged"] == 5 and again.json()["earlier_records_retired"] == 0

@@ -327,6 +327,14 @@ export interface ClauseRow {
   special_conditions_part?: string | null;
   section_label?: string | null;
   excluded_from_ai?: boolean | null;
+  /** Set where the General Conditions were rebuilt from the page layout of the PDF. */
+  text_reader?: string | null;
+  margin_title?: string | null;
+  heading_only?: boolean | null;
+  /** The reader could not settle where this clause starts; a person checks and verifies it. */
+  start_needs_review?: boolean | null;
+  starts_mid_paragraph?: boolean | null;
+  lines_taken_from_above?: number | null;
 }
 
 export async function listDocumentClauses(
@@ -351,6 +359,7 @@ export interface ClauseDocumentAuthorisation {
   clauses_authorised: number;
   clauses_not_current: number;
   clauses_excluded?: number;
+  clauses_awaiting_start_check?: number;
   structure_confirmed?: boolean;
 }
 
