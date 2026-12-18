@@ -72,7 +72,7 @@ required_tests:
       approved revision. Drafter, reviewer and final approver are three
       different people, with no drafting.admin or Super Admin exemption, on
       every approval path.
-    source: "Letter Bench atomic approval and separation of duties (not yet in production)"
+    source: "Letter Bench atomic approval and separation of duties (in production since prod-approval-controls-2026-12-17)"
     tests:
       - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_two_reviewers_racing_for_one_stage_exactly_one_wins
       - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_two_final_approvers_racing_exactly_one_locks_the_letter
@@ -103,7 +103,7 @@ required_tests:
       Everyone who wrote for a letter is barred from reviewing or approving any
       later draft of it, and no status update, notification action or complete
       call finalizes a letter outside the approval chain.
-    source: "PR #140 (not yet in production)"
+    source: "PR #140 (in production since prod-approval-controls-2026-12-17)"
     tests:
       - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_the_author_of_a_revised_draft_cannot_review_or_approve_the_revision
       - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_authorship_survives_several_revisions_by_several_people
@@ -301,12 +301,13 @@ backport_ledger:
     completed_by: ab9d210e1e5dc5c8b88f9afee70d674c50858c82
     evidence: "#142 merged 2026-12-04 (pre-merge CI run 47312640282 green); f2be5bc9 is an ancestor of ab9d210e"
   # Promoted 2026-12-17T23:04:15+05:30 from release/contraclaim-rc1 (merge of
-  # #149). Same entry as on main (#152). It is recorded here as proposed
-  # because this branch does not yet contain the merge of #152; the release
-  # pull request brings the completed entry.
+  # #149). This entry lands before the tag is created, because the gate reads
+  # the ledger from the base branch. Marked complete in a change of its own,
+  # after #152 merged and the tag was created (tag object 44e3d240).
   - release_tag: prod-approval-controls-2026-12-17
     production_sha: a7aa6c454ce887355f5dca8e5f95c814434f6265
     backport_pr: "#152"
     owner: ManishPandey21
-    status: proposed
-    evidence: "a7aa6c45 is the merge of #149 into release/contraclaim-rc1; #152 merges that branch into main"
+    status: complete
+    completed_by: c4650e8c42baa54a6a40075ea3058dd740e83363
+    evidence: "#152 merged 2026-12-17 (pre-merge CI run 50118649729, 5/5 green); a7aa6c45 is an ancestor of c4650e8c"

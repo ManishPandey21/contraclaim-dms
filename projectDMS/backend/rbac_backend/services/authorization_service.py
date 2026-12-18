@@ -3,6 +3,7 @@ import re
 from datetime import date, datetime, time
 from typing import Any, Dict, Optional
 from bson import ObjectId
+from fastapi import HTTPException
 from ..utils.error_handler import AuthorizationError
 from ..core.security import (
     validate_role_assignment as core_validate_role_assignment,
@@ -13,6 +14,7 @@ from ..core.permissions import Permissions
 from ..core.database import get_database
 from ..services.policy_service import PolicyService
 from ..services.permission_service import PermissionService
+from ..services.scope_service import ScopeService
 from ..utils.audit_logger import get_audit_logger
 
 logger = logging.getLogger(__name__)
@@ -137,6 +139,12 @@ class AuthorizationService:
             organization_id=_narrowing("organization_id"),
             project_id=_narrowing("project_id"),
         )
+        if query == self._DENY_ALL and ScopeService().is_staff(current_user):
+            query = await self._staff_letter_query(
+                current_user,
+                organization_id=_narrowing("organization_id"),
+                project_id=_narrowing("project_id"),
+            )
         status_value = filters.get("status")
         if status_value:
             query["status"] = status_value
@@ -148,9 +156,102 @@ class AuthorizationService:
             query["assigned_to"] = str(user_id)
         return query
 
-    async def check_letter_access(
-        self, current_user: Any, letter: Any, action: str
+    #: What ``build_scope_query`` answers for a caller with no client scope.
+    _DENY_ALL: Dict[str, Any] = {"_id": {"$in": []}}
+
+    #: The drafting permission a ContraClaim staff account needs for each letter
+    #: action. Staff hold no client role, so the client permissions in
+    #: ``check_letter_access`` are not theirs to hold; an action missing here
+    #: (``delete``, ``admin``) is refused unless the caller names its permission.
+    _STAFF_LETTER_PERMISSIONS: Dict[str, str] = {
+        "read": Permissions.DRAFTING_REQUEST_VIEW,
+        "view": Permissions.DRAFTING_REQUEST_VIEW,
+        "update": Permissions.DRAFTING_DRAFT_EDIT,
+        "edit": Permissions.DRAFTING_DRAFT_EDIT,
+        "write": Permissions.DRAFTING_DRAFT_EDIT,
+    }
+
+    async def _staff_letter_query(
+        self,
+        current_user: Any,
+        *,
+        organization_id: Optional[str],
+        project_id: Optional[str],
+    ) -> Dict[str, Any]:
+        """The letters a staff account may list: those of its live allocations.
+
+        Only allocations that grant viewing a drafting request count, and the role
+        must hold that permission too, as ``PolicyService.authorize`` requires for
+        a single letter. The client's filters narrow the result and never widen it.
+        """
+        permission = Permissions.DRAFTING_REQUEST_VIEW
+        policy = PolicyService()
+        if not await policy.has_permission(current_user, permission):
+            return dict(self._DENY_ALL)
+        branches: list[Dict[str, Any]] = []
+        for scope in await policy.scope_service.expert_allocation_scopes(current_user, permission=permission):
+            if organization_id is not None and scope["organization_id"] != organization_id:
+                continue
+            if scope["project_id"] is not None:
+                if project_id is not None and scope["project_id"] != project_id:
+                    continue
+                branches.append({"organization_id": scope["organization_id"], "project_id": scope["project_id"]})
+                continue
+            branch: Dict[str, Any] = {"organization_id": scope["organization_id"]}
+            if project_id is not None:
+                branch["project_id"] = project_id
+            branches.append(branch)
+        if not branches:
+            return dict(self._DENY_ALL)
+        return branches[0] if len(branches) == 1 else {"$or": branches}
+
+    async def _check_staff_letter_access(
+        self,
+        current_user: Any,
+        letter: Any,
+        action: str,
+        org_id: Any,
+        proj_id: Any,
+        staff_permission: Optional[str],
     ) -> None:
+        permission = staff_permission or self._STAFF_LETTER_PERMISSIONS.get((action or "read").lower())
+        if not permission:
+            raise AuthorizationError("This action is not available to ContraClaim staff on a client letter", 403)
+        letter_id = str(getattr(letter, "id", None) or getattr(letter, "_id", "") or "") or None
+        if letter_id is None and isinstance(letter, dict):
+            letter_id = str(letter.get("_id") or letter.get("id") or "") or None
+        # This is one record: a letter without a project is reached only by an
+        # allocation for the whole organisation, never by a project allocation.
+        if not await ScopeService().has_expert_allocation(
+            current_user,
+            permission=permission,
+            organization_id=str(org_id) if org_id else None,
+            project_id=str(proj_id) if proj_id else None,
+            letter_id=letter_id,
+            record_bound=True,
+        ):
+            raise AuthorizationError("Not authorized for this letter", 403)
+        await PolicyService().authorize(
+            current_user,
+            permission,
+            resource_type="letter",
+            resource_id=letter_id,
+            organization_id=str(org_id) if org_id else None,
+            project_id=str(proj_id) if proj_id else None,
+            letter_id=letter_id,
+        )
+
+    async def check_letter_access(
+        self, current_user: Any, letter: Any, action: str, *, staff_permission: Optional[str] = None
+    ) -> None:
+        """Authorise ``action`` on ``letter`` for the caller.
+
+        A client account needs scope over the letter's organisation and project and
+        the client permission of the action. A ContraClaim staff account has no
+        client scope; it is admitted only by a live expert allocation that grants
+        the drafting permission of the action (``staff_permission`` when the route
+        names one, as the approval transitions do).
+        """
         if current_user is None:
             raise AuthorizationError("Authentication required for letter access")
 
@@ -161,7 +262,13 @@ class AuthorizationService:
         if proj_id is None and isinstance(letter, dict):
             proj_id = letter.get("project_id") or letter.get("projectId")
 
-        authorize_scope(current_user, organization_id=org_id, project_id=proj_id)
+        try:
+            authorize_scope(current_user, organization_id=org_id, project_id=proj_id)
+        except HTTPException as scope_refusal:
+            if scope_refusal.status_code != 403 or not ScopeService().is_staff(current_user):
+                raise
+            await self._check_staff_letter_access(current_user, letter, action, org_id, proj_id, staff_permission)
+            return
         role_names = self._extract_role_names(current_user)
         if self._is_contract_letter_drafter(role_names):
             assigned_to = getattr(letter, "assigned_to", None)

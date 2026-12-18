@@ -39,6 +39,9 @@ class ScopeService:
     def is_superadmin(self, user: Any) -> bool:
         return "superadmin" in self.role_names(user)
 
+    def is_staff(self, user: Any) -> bool:
+        return self.account_type(user) == AccountType.CONTRACLAIM_STAFF.value
+
     async def client_organization_ids(self, user: Any) -> Set[str]:
         org_ids = {str(getattr(user, "organization_id"))} if getattr(user, "organization_id", None) else set()
         org_ids.update({str(org) for org in (getattr(user, "organizations", []) or []) if org})
@@ -208,10 +211,26 @@ class ScopeService:
         package_id: Optional[str] = None,
         letter_id: Optional[str] = None,
         drafting_request_id: Optional[str] = None,
+        explicit_only: bool = False,
+        record_bound: bool = False,
     ) -> bool:
+        """Whether a live allocation grants ``permission`` to this staff account here.
+
+        An allocation is the only tie between a staff account and a client, so it
+        needs an organisation to be judged against. With no project named, the
+        question is membership of the organisation, as for a client's project-tier
+        account, and a project allocation answers it. ``record_bound`` is for a
+        check on one record: there a missing project means the record has none,
+        and an allocation made for a project says nothing about it.
+        ``explicit_only`` is for permissions outside drafting (reading the client's
+        documents): only a permission the allocation names counts, never ``*`` and
+        never what an assignment role implies; it is always record-bound.
+        """
         if self.is_superadmin(user):
             return True
-        if self.account_type(user) != AccountType.CONTRACLAIM_STAFF.value:
+        if not self.is_staff(user):
+            return False
+        if not organization_id:
             return False
         allocations = await self.active_expert_allocations(
             user,
@@ -222,8 +241,14 @@ class ScopeService:
             drafting_request_id=drafting_request_id,
         )
         for allocation in allocations:
+            if (record_bound or explicit_only) and allocation.get("project_id") and not project_id:
+                continue
             granted = {str(item) for item in (allocation.get("permissions_granted") or [])}
-            if "*" in granted or permission in granted:
+            if permission in granted:
+                return True
+            if explicit_only:
+                continue
+            if "*" in granted:
                 return True
             if not granted:
                 role = str(allocation.get("assignment_role") or "")
@@ -234,6 +259,33 @@ class ScopeService:
                 if role == "drafting_manager" and permission.startswith("drafting."):
                     return True
         return False
+
+    async def expert_allocation_scopes(self, user: Any, *, permission: str) -> List[Dict[str, Optional[str]]]:
+        """Where a staff account's live allocations grant ``permission``.
+
+        One entry per allocation: its organisation, and its project or ``None`` for
+        the whole organisation. Used to bound a listing, which has no single record
+        to judge; it applies the same reading as ``has_expert_allocation``.
+        """
+        if not self.is_staff(user):
+            return []
+        scopes: List[Dict[str, Optional[str]]] = []
+        for allocation in await self.active_expert_allocations(user):
+            organization_id = str(allocation.get("organization_id") or "")
+            if not organization_id:
+                continue
+            project_id = str(allocation.get("project_id") or "") or None
+            if await self.has_expert_allocation(
+                user,
+                permission=permission,
+                organization_id=organization_id,
+                project_id=project_id,
+                record_bound=True,
+            ):
+                scope = {"organization_id": organization_id, "project_id": project_id}
+                if scope not in scopes:
+                    scopes.append(scope)
+        return scopes
 
     @staticmethod
     def object_id_query(value: str) -> Dict[str, Any]:
