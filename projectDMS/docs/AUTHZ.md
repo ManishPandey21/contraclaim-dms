@@ -321,6 +321,40 @@ reason of at least ten characters, and a document that may publish. Staff
 accounts cannot reach it. Pinned by
 `test_contract_clause_document_authorisation_mongo.py`.
 
+**Structure of a conditions-of-contract file, and a project's order of
+priority.** One uploaded file can bind the General Conditions, several parts
+of the Special Conditions and their schedules, so a clause is not classified
+by the file it came from. All routes hold the document (or the item) to the
+navbar selection.
+
+| Route | Needs | Effect |
+|---|---|---|
+| `POST /contracts/{id}/structure/propose` | `dms.contract.clause.create` and `dms.ai.contract_processing.run` | Reads the stored page text and keeps a *proposed* section map and item list. Changes no clause record. Refused once a structure is confirmed. |
+| `GET /contracts/{id}/structure` | `dms.contract.clause.read` | The stored map, the Special Conditions items, clause counts per section. |
+| `POST /contracts/{id}/structure/confirm` | `dms.contract.clause.create` **and** a Super Admin, reason of ten characters or more | Confirms the proposal, or a corrected map sent with the request. Every clause record of the document then carries `contract_section`, `special_conditions_part`, `excluded_from_ai`; cover and contents lines lose any AI authorisation. Audit `contract_structure.confirmed`. |
+| `POST /contract-structure/items/verify` | `dms.contract.clause.create` **and** a Super Admin, reason | Confirms or corrects what one Special Conditions item does to a General Conditions clause. An item whose effect the document does not state cannot be verified until a person states it. Audit `contract_structure.item_verified`. |
+| `GET /contract-structure/precedence-profile` | `dms.contract.clause.read` | The selected project's order of priority and discipline rules. |
+| `PUT /contract-structure/precedence-profile` | `dms.contract.master.manage` **and** a Super Admin, reason | Records the order of priority as the project's contract states it (the contract's own markers, gaps kept) and which part of the Special Conditions each discipline reads. Audit `contract_structure.precedence_profile_saved`. |
+
+Rules the code keeps, each pinned by `test_contract_structure_mongo.py`:
+
+- Nothing here is a rule for all contracts. The order of priority and the
+  discipline rules are stored per organisation, project and contract; a
+  project with none configured gets "contractual review is needed", never a
+  default order.
+- A proposal has no effect. Only a confirmed structure reaches the clause
+  check, drafting, or authorisation; a document whose structure is proposed
+  but not confirmed cannot be authorised for AI as a whole.
+- An unverified item is never evidence. The clause check names it as
+  "not verified"; drafting receives a warning naming the item instead of its
+  text.
+- Two parts amending one General Conditions clause are reported as two
+  answers, never joined and never ranked against each other; which part
+  governs depends on the work concerned and is left to the person, with a
+  review flag.
+- A cover or contents line is not a provision: it cannot be authorised by the
+  document action or by "mark verified".
+
 ## Removed / forbidden
 
 These were removed in the Week-1 consolidation and are blocked by a pre-commit hook

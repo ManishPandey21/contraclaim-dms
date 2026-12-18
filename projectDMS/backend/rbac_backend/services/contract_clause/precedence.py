@@ -164,12 +164,15 @@ class EffectiveStatus(str, Enum):
     PARTIALLY_MODIFIED = "partially_modified"
     SUBSTITUTED = "substituted"
     DELETED = "deleted"
+    #: The part says the clause does not apply.
+    NOT_APPLICABLE = "not_applicable"
     #: The readings cannot be combined into one answer without a person.
     NEEDS_REVIEW = "needs_review"
 
 
 _STATUS_BY_EFFECT: Mapping[ModificationEffect, EffectiveStatus] = {
     ModificationEffect.DELETES: EffectiveStatus.DELETED,
+    ModificationEffect.DISAPPLIES: EffectiveStatus.NOT_APPLICABLE,
     ModificationEffect.SUBSTITUTES: EffectiveStatus.SUBSTITUTED,
     ModificationEffect.PARTIALLY_MODIFIES: EffectiveStatus.PARTIALLY_MODIFIED,
     ModificationEffect.SUPPLEMENTS: EffectiveStatus.SUPPLEMENTED,
@@ -224,7 +227,11 @@ def _for_part(
             reasons.append(f"item {item.item_no} has not been verified")
 
     distinct = list(dict.fromkeys(statuses))
-    whole = {EffectiveStatus.DELETED, EffectiveStatus.SUBSTITUTED}
+    whole = {
+        EffectiveStatus.DELETED,
+        EffectiveStatus.SUBSTITUTED,
+        EffectiveStatus.NOT_APPLICABLE,
+    }
     if len(items) > 1 and whole & set(distinct):
         # A deletion or whole replacement beside any other item on the same
         # clause cannot be ordered by this code.
@@ -245,7 +252,7 @@ def _for_part(
             else distinct[0]
         )
 
-    base_applies = status not in (EffectiveStatus.DELETED, EffectiveStatus.SUBSTITUTED)
+    base_applies = status not in whole
     return EffectiveProvision(
         base_clause_no=base_clause_no,
         part=part,
@@ -268,7 +275,13 @@ def effective_provisions(
     item whose part is unknown is reported under every part with a reason,
     because leaving it out could hide an amendment.
     """
-    relevant = [m for m in modifications if m.base_clause_no == base_clause_no]
+    # A "NOT USED" item and a preamble change no clause.
+    inert = (ModificationEffect.NOT_USED, ModificationEffect.PREAMBLE)
+    relevant = [
+        m
+        for m in modifications
+        if m.base_clause_no == base_clause_no and m.effect not in inert
+    ]
     unplaced = [m for m in relevant if m.part is None]
     results: list[EffectiveProvision] = []
     for part in parts:

@@ -213,3 +213,19 @@ def test_an_item_with_no_part_is_shown_under_every_part_with_a_reason():
         assert any(
             "not assigned to a part" in reason for reason in provision.review_reasons
         )
+
+
+def test_a_not_used_item_changes_nothing_and_a_disapplied_clause_does_not_apply():
+    from backend.rbac_backend.services.contract_clause.precedence import EffectiveStatus as Status
+
+    def mod(part, item, effect):
+        return Modification(part=part, item_no=item, base_clause_no="2.4", effect=effect,
+                            effect_phrase="", text="", page_start=1, page_end=1, verified=True)
+
+    one, two = effective_provisions(
+        "2.4",
+        [mod("1", "5", ModificationEffect.DISAPPLIES), mod("2", "3", ModificationEffect.NOT_USED)],
+        ["1", "2"],
+    )
+    assert one.status is Status.NOT_APPLICABLE and one.base_text_applies is False
+    assert two.status is Status.UNCHANGED and two.modifications == () and two.base_text_applies is True

@@ -221,6 +221,7 @@ jobs:
             backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py
             backend/rbac_backend/tests/integration/test_letter_bench_staff_allocation_mongo.py
             backend/rbac_backend/tests/integration/test_contract_clause_document_authorisation_mongo.py
+            backend/rbac_backend/tests/integration/test_contract_structure_mongo.py
             backend/rbac_backend/tests/integration/test_contract_master_routes_mongo.py
             backend/rbac_backend/tests/integration/test_contract_migration_claim_mongo.py
             backend/rbac_backend/tests/integration/test_contract_promotion_mongo.py
