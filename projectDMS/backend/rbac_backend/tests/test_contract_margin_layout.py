@@ -130,3 +130,73 @@ def test_page_without_columns_gives_nothing_invented():
     reading = read_page(1, row(300.0, (200.0, "GENERAL CONDITIONS OF CONTRACT", BOLD)))
     assert reading.clauses == [] and reading.text_column_x is None
     assert reading.unplaced == ["GENERAL CONDITIONS OF CONTRACT"]
+
+
+def big(n: int = 6, x: float = 196.3, start: float = 500.0) -> List[Dict[str, Any]]:
+    words: List[Dict[str, Any]] = []
+    for i in range(n):
+        words += row(start + 14.1 * i, (x, "ordinary wording line of the clause", REG))
+    return words
+
+
+def test_page_of_indented_lists_keeps_the_first_words_of_ordinary_lines():
+    words = row(85.6, (62.2, "General", BOLD), (150.7, "4.1", BOLD), (196.3, "The Contractor shall:", REG))
+    for i in range(8):
+        words += row(100.0 + 14.1 * i, (198.0, "(a)", REG), (216.0, "an indented list line here", REG))
+    words += row(230.0, (196.3, "The Contractor acknowledges", REG))
+    words += row(244.1, (196.3, "securing all permits.", REG))
+    reading = read_page(19, words)
+    assert reading.unplaced == []
+    assert "(a) an indented list line here" in reading.clauses[0].text
+    assert reading.clauses[0].text.endswith("The Contractor acknowledges\nsecuring all permits.")
+
+
+def test_first_line_hanging_left_of_the_column_still_starts_a_clause():
+    words = row(85.6, (62.2, "Commenceme", BOLD), (150.7, "8.1", BOLD), (176.0, "The Contractor shall commence", REG))
+    words += row(99.7, (62.2, "nt of Works", BOLD), (196.3, "the Works on the date.", REG))
+    words += big()
+    reading = read_page(53, words)
+    assert [(c.number, c.margin_title) for c in reading.clauses] == [("8.1", "Commenceme nt of Works")]
+    assert reading.clauses[0].text.startswith("The Contractor shall commence\nthe Works on the date.")
+    assert reading.unplaced == []
+
+
+def test_number_printed_with_a_space_and_number_over_its_title():
+    words = row(85.6, (62.2, "Discoveries", BOLD), (150.7, "4.", BOLD), (162.0, "29", BOLD), (196.3, "All fossils found", REG))
+    words += row(120.0, (62.2, "Application", BOLD), (120.0, "fo", BOLD), (148.0, "11.4", BOLD), (196.3, "The Contractor shall apply", REG))
+    words += row(134.1, (62.2, "Interim Payme", BOLD), (196.3, "for payment monthly.", REG))
+    words += big()
+    reading = read_page(35, words)
+    assert [(c.number, c.margin_title) for c in reading.clauses] == [
+        ("4.29", "Discoveries"),
+        ("11.4", "Application fo Interim Payme"),
+    ]
+
+
+def test_title_that_begins_just_above_its_number_and_bold_list_labels():
+    words = row(85.6, (62.2, "Default of Employer", BOLD), (150.7, "13.3", BOLD))
+    words += row(94.0, (62.2, "Notice by", BOLD))
+    words += row(99.7, (150.7, "13.3.1", BOLD), (196.3, "In the event of the Employer:", REG))
+    words += row(108.0, (62.2, "Contractor", BOLD))
+    words += row(113.8, (170.0, "(i)", BOLD), (196.3, "failing to pay", REG))
+    words += big()
+    reading = read_page(77, words)
+    assert [(c.number, c.margin_title) for c in reading.clauses] == [
+        ("13.3", "Default of Employer"),
+        ("13.3.1", "Notice by Contractor"),
+    ]
+    assert "(i) failing to pay" in reading.clauses[1].text
+
+
+def test_a_number_inside_the_wording_is_not_a_clause():
+    # Page with only list lines: the reference "4.5 to 4.6" starts a wrapped line.
+    first = row(85.6, (62.2, "Breach", BOLD), (150.7, "4.7", BOLD), (196.3, "Any breach of Sub-clauses", REG)) + big()
+    second: List[Dict[str, Any]] = []
+    for i in range(6):
+        second += row(100.0 + 14.1 * i, (225.0, "an indented list line here", REG))
+    second += row(200.0, (196.3, "4.5 to 4.6 shall entitle the Employer", REG))
+    second += row(214.1, (196.3, "2 copies shall be given", REG))
+    clauses, readings = read_pages([(27, first), (28, second)])
+    assert [c.number for c in clauses] == ["4.7"]
+    assert "4.5 to 4.6 shall entitle the Employer" in clauses[0].text
+    assert "2 copies shall be given" in clauses[0].text

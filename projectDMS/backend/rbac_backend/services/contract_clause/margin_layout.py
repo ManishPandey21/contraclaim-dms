@@ -30,6 +30,11 @@ _LINE_TOLERANCE = 3.0
 _COLUMN_SLACK = 4.0
 _SMALL_PRINT = 0.6
 _HEADING_EXTRA = 1.0
+_NUMBER_COLUMN_WIDTH = 12.0
+_TITLE_LEAD = 9.0
+_COLUMN_DRIFT = 18.0
+_SPLIT_HEAD_RE = re.compile(r"^\d{1,2}\.$")
+_SPLIT_TAIL_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){0,3}\.?$")
 
 
 @dataclass
@@ -60,6 +65,7 @@ class PageReading:
     headings: List[str] = field(default_factory=list)
     unplaced: List[str] = field(default_factory=list)
     text_column_x: Optional[float] = None
+    number_column_x: Optional[float] = None
     has_margin_layout: bool = False
 
 
@@ -100,20 +106,60 @@ def _join(words: Iterable[Word]) -> str:
     return " ".join(str(w["text"]) for w in words).strip()
 
 
+def _join_split_numbers(line: List[Word]) -> List[Word]:
+    """"4." followed closely by "29" is the number 4.29 printed with a space."""
+    out: List[Word] = []
+    for word in line:
+        if (
+            out
+            and _SPLIT_HEAD_RE.match(str(out[-1]["text"]))
+            and _SPLIT_TAIL_RE.match(str(word["text"]))
+            and float(word["x0"]) - float(out[-1]["x1"]) < 8.0
+        ):
+            head = out[-1]
+            merged = dict(head)
+            merged["text"] = f"{head['text']}{word['text']}"
+            merged["x1"] = word["x1"]
+            out[-1] = merged
+        else:
+            out.append(word)
+    return out
+
+
+def _number_candidate(line: Sequence[Word]) -> Optional[int]:
+    """Index of the first word that reads as a clause number and has only
+    bold words (a margin title) before it."""
+    for index, word in enumerate(line):
+        if _NUMBER_RE.match(str(word["text"])):
+            return index
+        if not _is_bold(word):
+            return None
+    return None
+
+
 def _text_column(lines: Sequence[Sequence[Word]]) -> Optional[float]:
-    """Left edge of the wording column: where regular-weight lines most often
-    begin.  Margin titles are bold and so do not vote."""
+    """Left edge of the wording column: the leftmost place where a fair share
+    of regular-weight lines begin.  Margin titles are bold and do not vote;
+    neither does the first line of a clause, which may hang to the left.  The
+    most common start is not used: on a page of indented lists that is the
+    list indent."""
     starts: Counter = Counter()
     for line in lines:
-        regular = [w for w in line if not _is_bold(w) and not _NUMBER_RE.match(str(w["text"]))]
+        if _number_candidate(line) is not None:
+            continue
+        regular = [w for w in line if not _is_bold(w)]
         if regular:
             starts[round(float(regular[0]["x0"]) / 2.0) * 2.0] += 1
-    if not starts:
+    total = sum(starts.values())
+    if total < 2:
         return None
-    edge, votes = max(starts.items(), key=lambda item: (item[1], -item[0]))
-    if votes < 2:
-        return None
-    # The exact smallest x0 inside the winning two-point bucket.
+    need = max(2, -(-total // 10))
+    fair = sorted(x for x, votes in starts.items() if votes >= need)
+    if fair:
+        edge = fair[0]
+    else:
+        # Too few lines for a share: the most common start, leftmost on a tie.
+        edge = max(starts.items(), key=lambda item: (item[1], -item[0]))[0]
     exact = [
         float(w["x0"])
         for line in lines
@@ -123,13 +169,20 @@ def _text_column(lines: Sequence[Sequence[Word]]) -> Optional[float]:
     return min(exact) if exact else edge
 
 
-def read_page(page: int, words: Sequence[Word], body_size: Optional[float] = None) -> PageReading:
+def read_page(
+    page: int,
+    words: Sequence[Word],
+    body_size: Optional[float] = None,
+    number_column_hint: Optional[float] = None,
+) -> PageReading:
     """Separate one page into clauses, margin titles and wording.
 
     ``body_size`` is the font size of the wording.  Left out, it is the most
     common size on this page, which is wrong on a nearly empty page where the
     running header has more words than the wording: ``read_pages`` takes it
-    from all the pages together.
+    from all the pages together.  ``number_column_hint`` is where the page
+    before printed its clause numbers, used when this page shows no number
+    with a point in it to find the column from.
     """
     reading = PageReading(page=page)
     live = [w for w in words if str(w.get("text", "")).strip()]
@@ -149,33 +202,56 @@ def read_page(page: int, words: Sequence[Word], body_size: Optional[float] = Non
         reading.headings.append(_join(line))
     kept = [w for w in kept if _size(w) <= body + _HEADING_EXTRA]
 
-    lines = _lines(kept)
+    lines = [_join_split_numbers(line) for line in _lines(kept)]
     edge = _text_column(lines)
     reading.text_column_x = edge
     if edge is None:
         reading.unplaced = [_join(line) for line in lines]
         return reading
 
+    # Where this page prints its clause numbers.
+    candidates: List[Tuple[int, int]] = []
+    for line_no, line in enumerate(lines):
+        index = _number_candidate(line)
+        if index is not None and float(line[index]["x0"]) < edge - _COLUMN_SLACK:
+            candidates.append((line_no, index))
+    dotted = [float(lines[n][i]["x0"]) for n, i in candidates if "." in str(lines[n][i]["text"]).rstrip(".")]
+    number_x: Optional[float] = number_column_hint
+    if dotted:
+        if number_column_hint is None:
+            number_x = min(dotted)
+        else:
+            # The column drifts a little from page to page; a number far from
+            # where the page before had it is a reference inside the wording.
+            near = [x for x in dotted if abs(x - number_column_hint) <= _COLUMN_DRIFT]
+            if near:
+                number_x = min(near)
+    reading.number_column_x = number_x
+
+    numbers: Dict[int, int] = {}
+    if number_x is not None:
+        for line_no, index in candidates:
+            word = lines[line_no][index]
+            if abs(float(word["x0"]) - number_x) > _NUMBER_COLUMN_WIDTH:
+                continue
+            if "." not in str(word["text"]).rstrip(".") and index > 0:
+                # A bare whole number after title words: only when it stands clear.
+                if float(word["x0"]) <= float(lines[line_no][index - 1]["x1"]) + 3.0:
+                    continue
+            numbers[line_no] = index
+    margin_limit = (number_x if number_x is not None else edge - 40.0) - 5.0
+
     current: Optional[MarginClause] = None
-    margin_parts: Dict[int, List[str]] = {}
     carried: List[str] = []
-    carried_margin: List[str] = []
-    saw_margin = False
+    # Margin title lines as (top, text, clause open when the line was read).
+    margin_lines: List[Tuple[float, str, Optional[MarginClause]]] = []
+    starts: List[Tuple[float, MarginClause]] = []
 
-    for line in lines:
-        left = [w for w in line if float(w["x0"]) < edge - _COLUMN_SLACK]
-        wording = [w for w in line if float(w["x0"]) >= edge - _COLUMN_SLACK]
-
-        number_word: Optional[Word] = None
-        if left and _NUMBER_RE.match(str(left[-1]["text"])):
-            candidate = left[-1]
-            others = left[:-1]
-            # The number stands clear of the margin title, to its right.
-            if not others or float(candidate["x0"]) > float(others[-1]["x1"]) + 3.0:
-                number_word = candidate
-                left = others
-
-        if number_word is not None:
+    for line_no, line in enumerate(lines):
+        top = float(line[0]["top"])
+        index = numbers.get(line_no)
+        if index is not None:
+            before, number_word, wording = list(line[:index]), line[index], list(line[index + 1 :])
             current = MarginClause(
                 number=str(number_word["text"]).rstrip("."),
                 page_start=page,
@@ -183,18 +259,23 @@ def read_page(page: int, words: Sequence[Word], body_size: Optional[float] = Non
                 number_is_bold=_is_bold(number_word),
             )
             reading.clauses.append(current)
-            margin_parts[id(current)] = []
-
-        if left:
-            title = _join(left)
-            if all(_is_bold(w) for w in left):
-                saw_margin = True
-                if current is not None:
-                    margin_parts[id(current)].append(title)
-                else:
-                    carried_margin.append(title)
-            else:
-                reading.unplaced.append(title)
+            starts.append((float(number_word["top"]), current))
+            if before:
+                margin_lines.append((top, _join(before), current))
+        else:
+            title: List[Word] = []
+            if line and _is_bold(line[0]) and float(line[0]["x0"]) < margin_limit:
+                for word in line:
+                    if not _is_bold(word) or float(word["x0"]) >= margin_limit:
+                        break
+                    title.append(word)
+            wording = list(line[len(title) :])
+            if title:
+                margin_lines.append((top, _join(title), current))
+            stray = [w for w in wording if float(w["x0"]) < margin_limit]
+            if stray:
+                reading.unplaced.append(_join(stray))
+                wording = [w for w in wording if float(w["x0"]) >= margin_limit]
 
         if wording:
             text = _join(wording)
@@ -203,11 +284,25 @@ def read_page(page: int, words: Sequence[Word], body_size: Optional[float] = Non
             else:
                 carried.append(text)
 
+    # A title line just above a number (up to half a line) is that clause's
+    # title; any other goes to the clause that was open.
+    titles: Dict[int, List[str]] = {}
+    carried_margin: List[str] = []
+    for top, text, open_clause in margin_lines:
+        owner = open_clause
+        for number_top, clause in starts:
+            if 0.0 < number_top - top <= _TITLE_LEAD:
+                owner = clause
+                break
+        if owner is None:
+            carried_margin.append(text)
+        else:
+            titles.setdefault(id(owner), []).append(text)
     for clause in reading.clauses:
-        clause.margin_title = " ".join(margin_parts.get(id(clause), [])).strip()
+        clause.margin_title = " ".join(titles.get(id(clause), [])).strip()
     reading.carried_text = "\n".join(carried)
     reading.carried_margin = " ".join(carried_margin).strip()
-    reading.has_margin_layout = saw_margin
+    reading.has_margin_layout = bool(margin_lines)
     return reading
 
 
@@ -217,8 +312,11 @@ def read_pages(pages: Sequence[Tuple[int, Sequence[Word]]]) -> Tuple[List[Margin
     clauses: List[MarginClause] = []
     readings: List[PageReading] = []
     body = _body_size([w for _, words in pages for w in words if str(w.get("text", "")).strip()])
+    hint: Optional[float] = None
     for page, words in sorted(pages, key=lambda item: item[0]):
-        reading = read_page(page, words, body_size=body or None)
+        reading = read_page(page, words, body_size=body or None, number_column_hint=hint)
+        if reading.number_column_x is not None:
+            hint = reading.number_column_x
         readings.append(reading)
         if reading.carried_text or reading.carried_margin:
             if clauses and clauses[-1].page_end in (page - 1, page):
