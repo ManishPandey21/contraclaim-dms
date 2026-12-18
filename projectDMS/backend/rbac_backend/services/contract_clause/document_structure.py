@@ -334,6 +334,7 @@ def propose_sections(pages: Iterable[tuple[int, str]]) -> list[ProposedSection]:
                     part_scope=conditions_scope,
                 )
                 continue
+        assert current is not None
         current["page_end"] = page_no
 
     return [ProposedSection(**section) for section in _merge_adjacent(sections)]
@@ -541,6 +542,7 @@ def parse_special_condition_items(
         elif preamble:
             kind, title = "preamble", "Preamble"
         else:
+            assert not_used is not None
             kind, title = "not_used", not_used.group(2)
         starts.append(
             {

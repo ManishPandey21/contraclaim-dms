@@ -77,8 +77,8 @@ def normalise_sections(sections: Iterable[Dict[str, Any]], page_count: int) -> L
         if kind not in kinds:
             raise ContractStructureError(f"unknown section kind {kind!r}")
         try:
-            start, end = int(raw.get("page_start")), int(raw.get("page_end"))
-        except (TypeError, ValueError):
+            start, end = int(raw["page_start"]), int(raw["page_end"])
+        except (KeyError, TypeError, ValueError):
             raise ContractStructureError("every section needs a first and a last page") from None
         if start < 1 or end < start or (page_count and end > page_count):
             raise ContractStructureError(f"section pages {start}-{end} are outside the document")
