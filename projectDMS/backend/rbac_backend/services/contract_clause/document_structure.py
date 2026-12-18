@@ -334,7 +334,6 @@ def propose_sections(pages: Iterable[tuple[int, str]]) -> list[ProposedSection]:
                     part_scope=conditions_scope,
                 )
                 continue
-        assert current is not None
         current["page_end"] = page_no
 
     return [ProposedSection(**section) for section in _merge_adjacent(sections)]
@@ -369,7 +368,7 @@ def _merge_adjacent(sections: Sequence[dict]) -> list[dict]:
             in (SectionKind.GENERAL_CONDITIONS, SectionKind.SPECIAL_CONDITIONS)
             and previous.get("part") == section.get("part")
         )
-        if same:
+        if same and previous is not None:
             previous["page_end"] = section["page_end"]
         else:
             merged.append(dict(section))
