@@ -252,6 +252,24 @@ approvals:
     expires_on: "2026-12-31"
     evidence: "Owner's written approval at 2026-12-17T20:17Z (01:47 IST on 18 December) of one owner merge of this record on the release branch; this record was merged by the owner."
 
+  # The clause grounding release (#159) adds one line to the CI must-run step:
+  # the document authorisation suite. This record lets that one file reach
+  # release/contraclaim-rc1 through the next release pull request. The
+  # baseline is the release this branch's pointer names; the pointer for the
+  # staff access release (e6098048) is not recorded yet. Expires 2026-12-31.
+  - id: gov-2026-12-18-clause-grounding-release-rc1
+    kind: governance_change
+    scope:
+      paths:
+        - .github/workflows/ci.yml
+    reason: "Add the contract clause document authorisation suite of #159 to the must-run CI step, in the clause grounding release."
+    baseline_sha: a7aa6c454ce887355f5dca8e5f95c814434f6265
+    reviewed_change: "#159, through the release pull request into release/contraclaim-rc1 that follows this record"
+    approved_by: ManishPandey21
+    approved_on: "2026-12-18"
+    expires_on: "2026-12-31"
+    evidence: "This record has effect only through the owner's own merge of it on the release branch; it was merged by the owner."
+
 # One entry per production release tag: who brings the release back to main,
 # through which PR, and whether that is done. Status:
 #   open      no backport yet
