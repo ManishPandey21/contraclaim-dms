@@ -456,3 +456,67 @@ def test_without_a_live_allocation_no_bench_is_opened(monkeypatch, persona) -> N
             assert await env.db.letter_position_boards.count_documents({}) == 0
 
     _run(scenario)
+
+
+# --------------------------------------------------------------------------- #
+# Contract evidence: the allocation is the staff account's scope there too
+# --------------------------------------------------------------------------- #
+async def _universe_contracts(db: Any, persona: str, project: str) -> tuple:
+    """The contracts whose evidence this account may draw on for one project."""
+    from rbac_backend.core.security import resolve_stored_principal
+    from rbac_backend.models.contract_document import CurrentState
+    from rbac_backend.services.contract_scope_resolver import resolve_authorized_project_universe
+
+    user = await resolve_stored_principal(db, f"user-{persona}")
+    universe = await resolve_authorized_project_universe(
+        db, user, organization_id=ORG, project_id=project, mode=CurrentState()
+    )
+    return universe.contract_ids
+
+
+async def _seed_applicability(db: Any) -> None:
+    await db.contract_document_applicability.insert_many([
+        {"_id": "appl-pilot", "organization_id": ORG, "project_id": PILOT, "contract_id": "contract-pilot"},
+        {"_id": "appl-sibling", "organization_id": ORG, "project_id": SIBLING, "contract_id": "contract-sibling"},
+    ])
+
+
+@pytest.mark.parametrize("persona", ["drafter", "reviewer", "approver"])
+def test_allocated_staff_draw_on_the_contract_evidence_of_the_allocated_project(monkeypatch, persona) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await _seed_applicability(env.db)
+            assert await _universe_contracts(env.db, persona, PILOT) == ("contract-pilot",)
+            assert await _universe_contracts(env.db, persona, SIBLING) == ()
+
+    _run(scenario)
+
+
+@pytest.mark.parametrize("persona", REFUSED + ["weak_role"])
+def test_without_a_live_allocation_naming_document_view_there_is_no_contract_evidence(monkeypatch, persona) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await _seed_applicability(env.db)
+            assert await _universe_contracts(env.db, persona, PILOT) == ()
+
+    _run(scenario)
+
+
+def test_an_allocation_that_does_not_name_document_view_gives_no_contract_evidence(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await _seed_applicability(env.db)
+            # The role holds dms.document.view; this allocation names only drafting.request.view.
+            assert await _universe_contracts(env.db, "narrow_allocation", PILOT) == ()
+
+    _run(scenario)
+
+
+def test_an_organisation_wide_allocation_draws_on_each_project_of_that_organisation(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await _seed_applicability(env.db)
+            assert await _universe_contracts(env.db, "org_wide", PILOT) == ("contract-pilot",)
+            assert await _universe_contracts(env.db, "org_wide", SIBLING) == ("contract-sibling",)
+
+    _run(scenario)

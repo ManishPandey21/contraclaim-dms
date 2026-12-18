@@ -491,6 +491,43 @@ def _actor_is_entitled(current_user: Any, organization_id: str, project_id: str)
     return True
 
 
+async def _staff_allocation_entitles(
+    db: Any, current_user: Any, organization_id: str, project_id: str
+) -> bool:
+    """Whether a ContraClaim staff account may read this project's contract evidence.
+
+    A staff account belongs to no client, so ``authorize_scope`` (membership by
+    built-in role tier) always refuses it and its universe was empty even where
+    an expert allocation admitted it to the project's letters: it could draft,
+    and the draft was given no clause text. The allocation is the account's
+    scope here as well, through the one policy check: the role must hold
+    ``dms.document.view`` and a live allocation for this organisation and
+    project must name it. A wildcard or an assignment role grants nothing.
+
+    Only a staff account is asked. For every other account ``authorize_scope``
+    stays the whole answer. Denial is an answer (False); it is not audited,
+    because this is asked on every context build and decides nothing by itself.
+    """
+    from ..core.permissions import Permissions
+    from .policy_service import PolicyService
+    from .scope_service import ScopeService
+
+    if not ScopeService(db).is_staff(current_user):
+        return False
+    try:
+        await PolicyService(db).authorize(
+            current_user,
+            Permissions.DOCUMENT_VIEW,
+            resource_type="contract",
+            organization_id=organization_id,
+            project_id=project_id,
+            audit=False,
+        )
+    except HTTPException:
+        return False
+    return True
+
+
 async def resolve_authorized_project_universe(
     db: Any,
     current_user: Any,
@@ -526,7 +563,9 @@ async def resolve_authorized_project_universe(
     # this actor may see, which is a valid empty universe.
     if not organization_id or not project_id or not actor_id:
         return empty
-    if not _actor_is_entitled(current_user, organization_id, project_id):
+    if not _actor_is_entitled(current_user, organization_id, project_id) and not (
+        await _staff_allocation_entitles(db, current_user, organization_id, project_id)
+    ):
         return empty
 
     try:
