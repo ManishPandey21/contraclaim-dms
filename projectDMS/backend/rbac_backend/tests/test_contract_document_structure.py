@@ -309,7 +309,8 @@ REAL_FORMS = (
     "12. Clauses 4.13 Programmes\nClause 4.13 of GCC is replaced as under:\nThe programme shall be submitted.\n"
     "13. Clauses 4.16 Safety Precautions\n"
     "and 6.7 Following shall be read with Clause 4.16 as well as with Clause\n6.7 of GCC:\n"
-    "The Contractor shall, from time to time, take precautions.\n"
+    "The Contractor shall, from time to time and as necessary or\n"
+    "required by the Engineer, produce supplements to the Site Safety Plan.\n"
     "17. Sub Clause 5.3.2 Delayed Drawings or Instructions\nClause 5.3.2 (b) of GCC is not applicable:\n"
     "21. Sub Clause 7.11.5 Interference with tests on completion\nGCC clause 7.11.5 stands deleted.\n"
     "The issue of taking over will be governed by GCC clause 9.1\n"
@@ -347,6 +348,7 @@ def test_a_heading_naming_two_clauses_reports_both():
     item = _real()["13"]
     assert item.base_clause_no == "4.16" and item.effect is ModificationEffect.READ_WITH
     assert item.further_effects == (("6.7", ModificationEffect.READ_WITH, item.effect_phrase),)
+    assert item.effect_phrase == "Following shall be read with Clause 4.16 as well as with Clause"
     assert item.text.startswith("Following shall be read with Clause 4.16")
 
 

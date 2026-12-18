@@ -33,6 +33,7 @@ _ROW_FIELDS = (
     "is_superseded", "superseded_by_clause_id", "is_authorised_for_ai",
     "embedding_status", "human_review_required", "manually_edited",
     "verified_by", "linked_clause_no", "table_title", "table_type", "table_rows",
+    "contract_section", "special_conditions_part", "section_label", "excluded_from_ai",
 )
 
 

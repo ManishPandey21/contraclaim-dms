@@ -22,6 +22,7 @@ import {
   GitMerge,
   Play,
   ShieldCheck,
+  ListTree,
 } from "lucide-react";
 import {
   listDocumentClauses,
@@ -34,6 +35,8 @@ import {
   type ClauseRow,
 } from "@/services/contracts-api";
 import { extractErrorMessage } from "@/lib/error-logger";
+import ContractStructurePanel from "./ContractStructurePanel";
+import { sectionLabel } from "./contract-structure-format";
 
 interface Props {
   documentId: string;
@@ -49,6 +52,7 @@ const ClauseIndexTab: React.FC<Props> = ({ documentId, onOpenPage }) => {
   const [indexing, setIndexing] = useState(false);
   const [authorising, setAuthorising] = useState(false);
   const [authoriseReason, setAuthoriseReason] = useState<string | null>(null);
+  const [showStructure, setShowStructure] = useState(false);
 
   const load = useCallback(async () => {
     if (!documentId) return;
@@ -232,17 +236,29 @@ const ClauseIndexTab: React.FC<Props> = ({ documentId, onOpenPage }) => {
             size="sm"
             variant="outline"
             className="gap-2"
+            onClick={() => setShowStructure((current) => !current)}
+          >
+            <ListTree className="h-4 w-4" /> Document structure
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            className="gap-2"
             onClick={() => setAuthoriseReason((current) => (current === null ? "" : null))}
           >
             <ShieldCheck className="h-4 w-4" /> Authorise document for AI
           </Button>
         </div>
       </div>
+      {showStructure && (
+        <ContractStructurePanel documentId={documentId} onOpenPage={onOpenPage} onChanged={() => void load()} />
+      )}
       {authoriseReason !== null && (
         <div className="space-y-2 rounded-md border p-3">
           <p className="text-sm">
             This authorises every current clause of this document for use by the drafting assistant. Only a
-            Super Admin can do it, and the decision is recorded with your name and this reason.
+            Super Admin can do it, and the decision is recorded with your name and this reason. Cover and
+            contents lines are left out, and a document whose structure is read but not confirmed is refused.
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <input
@@ -310,7 +326,10 @@ const ClauseIndexTab: React.FC<Props> = ({ documentId, onOpenPage }) => {
                     ? ` (${row.table_rows.length} items)`
                     : ""}
                 </TableCell>
-                <TableCell className="text-xs">{row.document_type || "—"}</TableCell>
+                <TableCell className="text-xs">
+                  {sectionLabel(row)}
+                  {row.excluded_from_ai ? <span className="text-muted-foreground"> (not a provision)</span> : null}
+                </TableCell>
                 <TableCell className="text-xs">
                   {row.page_start ? (
                     <button

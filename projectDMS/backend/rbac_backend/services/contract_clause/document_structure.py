@@ -456,7 +456,9 @@ _EFFECT_PATTERNS: tuple[tuple[ModificationEffect, re.Pattern], ...] = (
         ModificationEffect.SUPPLEMENTS,
         re.compile(
             r"\b(?:in\s+addition\s+to|following\s+(?:is|are)\s+added|(?:is|are)\s+added|"
-            r"add\s+the\s+following|supplements?\s+to|shall\s+be\s+added)\b",
+            # "supplements to Clause 4.4", never the noun in "supplements to the Site Safety Plan"
+            r"add\s+the\s+following|shall\s+be\s+added|"
+            r"supplements?\s+to\s+(?:the\s+)?(?:gcc\s+)?(?:sub[-\s]*)?clause)\b",
             re.IGNORECASE,
         ),
     ),
