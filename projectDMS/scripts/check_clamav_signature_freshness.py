@@ -48,7 +48,14 @@ from datetime import datetime, timezone
 EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_WARN = 0, 1, 2, 3
 OK, WARN, FAIL = "OK", "WARN", "FAIL"
 
-DEFAULT_WARN_HOURS = 24.0
+#: 27, not 24. The publisher builds one daily set a day and a server that checks
+#: every two hours installs it up to about 1.5 h later, so a healthy daemon's
+#: loaded set is between 24 and 25.5 h old for part of every day (measured in
+#: production on 2026-12-19: built 06:28 UTC, installed at the 07:57 UTC check,
+#: sixteen days running). A 24 h line warned in that stretch every day, and a
+#: warning that fires daily on a healthy system says nothing on the day it is
+#: true. 27 h is past the daily cycle and a missed day still warns.
+DEFAULT_WARN_HOURS = 27.0
 DEFAULT_MAX_AGE_HOURS = 48.0
 #: A database timestamp this far ahead of our clock is a clock or timezone
 #: fault, and a fault must not read as "perfectly fresh".
