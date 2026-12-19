@@ -486,7 +486,47 @@ class ClauseChunkingAgent:
             )
             return ClauseProcessingSummary(document_id=str(document.get("_id") or document_id))
 
-        scope = DocumentScope(
+        scope = self.scope_for_document(document, document_id)
+
+        self._ensure_phase3_services()
+        pages = await self._load_ocr_pages(scope.document_id)
+        cleaned_text, page_index = self._assemble_pages(pages)
+        clauses = self._detect_clauses(cleaned_text, page_index)
+        # General Conditions pages a person had rebuilt from the page layout
+        # are not written from the flat text again: their records come from
+        # the rebuild below, so an unchanged clause keeps its review state.
+        from .structure_service import rebuilt_general_conditions_ranges
+
+        rebuilt = await rebuilt_general_conditions_ranges(self.db, scope.document_id)
+        if rebuilt:
+            clauses = [
+                clause
+                for clause in clauses
+                if not (clause.page_start and any(a <= int(clause.page_start) <= b for a, b in rebuilt))
+            ]
+        tables = self.detect_tables(pages) + self.detect_boq_tables(pages)
+        summary = await self.process(current_user, scope, clauses, tables, total_pages=len(pages))
+        # Re-indexing writes clause records afresh. A structure a person has
+        # confirmed for this document still holds, so its sections are put
+        # back on the records rather than left to a later, forgotten step.
+        from .structure_service import reapply_confirmed_structure
+
+        await reapply_confirmed_structure(self.db, scope.document_id)
+        # Where a person had the General Conditions rebuilt from the page
+        # layout, a re-index must not bring the flat-text records back.
+        from .structure_service import rerun_general_conditions_rebuild
+
+        try:
+            await rerun_general_conditions_rebuild(self.db, self, document, scope)
+        except Exception as exc:
+            logger.warning("General Conditions rebuild after re-index failed for %s: %s", scope.document_id, exc)
+            summary.errors.append(f"general_conditions_rebuild_failed: {exc}")
+            summary.human_review_required = True
+        return summary
+
+    @staticmethod
+    def scope_for_document(document: Dict[str, Any], document_id: str) -> DocumentScope:
+        return DocumentScope(
             org_id=str(document.get("organization_id") or ""),
             project_id=str(document.get("project_id") or ""),
             contract_id=str(document.get("contract_id") or document.get("_id") or document_id),
@@ -497,13 +537,6 @@ class ClauseChunkingAgent:
             revision=document.get("revision"),
             source_file_path=document.get("filepath_local") or document.get("file_path"),
         )
-
-        self._ensure_phase3_services()
-        pages = await self._load_ocr_pages(scope.document_id)
-        cleaned_text, page_index = self._assemble_pages(pages)
-        clauses = self._detect_clauses(cleaned_text, page_index)
-        tables = self.detect_tables(pages) + self.detect_boq_tables(pages)
-        return await self.process(current_user, scope, clauses, tables, total_pages=len(pages))
 
     @staticmethod
     def detect_boq_tables(pages: List[Dict[str, Any]]) -> List[DetectedTable]:

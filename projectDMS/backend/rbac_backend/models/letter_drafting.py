@@ -356,6 +356,10 @@ class CitedClauseEvaluation(BaseModel):
     effect_on_sender_position: Optional[Literal["supports", "weakens", "neutral", "unknown"]] = None
     legal_or_commercial_review_required: bool = False
     drafter_comment: Optional[str] = None
+    #: The clause as each part of the Special Conditions leaves it: one entry
+    #: per part, never merged. Each names the items, their effect, their pages
+    #: and whether a person has verified the reading.
+    special_conditions: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class IncomingLetterAnalysis(BaseModel):

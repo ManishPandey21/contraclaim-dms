@@ -37,6 +37,28 @@ _STOPWORDS = {
 _MODIFIER_TYPES = ("SCC", "PCC", "ADDEND", "CORRIG", "AMEND")
 
 
+def _is_modifier(record: dict) -> bool:
+    """A row of the Special Conditions or of an amending document.
+
+    The section a person confirmed for the row decides where there is one: a
+    file that binds General and Special Conditions together has one document
+    type for both.
+    """
+    section = str(record.get("contract_section") or "")
+    if section == "special_conditions":
+        return True
+    if section == "general_conditions":
+        return False
+    return str(record.get("document_type") or "").upper().startswith(_MODIFIER_TYPES)
+
+
+def _modifier_label(record: dict) -> str:
+    if str(record.get("contract_section") or "") == "special_conditions":
+        part = record.get("special_conditions_part")
+        return f"SCC Part {part}" if part else "SCC"
+    return str(record.get("document_type") or "modifier")
+
+
 def normalize_cited_clause(value: Optional[str]) -> Optional[str]:
     if not value:
         return None
@@ -96,6 +118,9 @@ class ClauseCheckingAgent:
         has_index = bool(records) or bool(
             await self._load_records(org_id, project_id, limit=self.INDEX_PROBE_ROWS)
         )
+        modifications, profile_record, profile_problem = await self._load_structure(
+            org_id, project_id, cited
+        )
         by_no: Dict[str, List[dict]] = {}
         for record in records:
             key = str(record.get("clause_no") or "").strip()
@@ -111,10 +136,155 @@ class ClauseCheckingAgent:
 
         enriched: List[CitedClauseEvaluation] = []
         for evaluation in analysis.cited_clause_evaluations:
+            evaluated = self._evaluate(evaluation, by_no, has_index, issue_terms)
             enriched.append(
-                self._evaluate(evaluation, by_no, has_index, issue_terms)
+                self._with_special_conditions(
+                    evaluated, modifications, profile_record, profile_problem
+                )
             )
         return analysis.model_copy(update={"cited_clause_evaluations": enriched})
+
+    async def _load_structure(self, org_id: str, project_id: str, cited: List[str]) -> tuple:
+        """Special Conditions items touching the cited clauses, and the project's order of priority.
+
+        Only from documents whose structure a person has confirmed and which
+        may publish. A failure here is reported as nothing found, never as a
+        clean bill: the base evaluation still stands on its own.
+        """
+        from ..contract_clause.structure_service import load_modifications, load_project_profile
+        from ..publication_policy import blocked_document_ids
+
+        try:
+            found = await load_modifications(self.db, org_id, project_id, cited)
+            documents = {str(item.get("document_id") or "") for items in found.values() for item in items}
+            blocked = await blocked_document_ids(self.db, sorted(documents)) if documents else set()
+            if blocked:
+                found = {
+                    number: [i for i in items if str(i.get("document_id") or "") not in blocked]
+                    for number, items in found.items()
+                }
+            profile_record, profile_problem = await load_project_profile(self.db, org_id, project_id)
+        except Exception as exc:
+            logger.warning("clause check: structure load failed: %s", exc)
+            return {}, None, "the project's contract structure could not be read"
+        return found, profile_record, profile_problem
+
+    def _with_special_conditions(
+        self,
+        evaluation: CitedClauseEvaluation,
+        modifications: Dict[str, List[dict]],
+        profile_record: Optional[dict],
+        profile_problem: Optional[str],
+    ) -> CitedClauseEvaluation:
+        """Say what each part of the Special Conditions does to the cited clause.
+
+        One answer per part, never merged and never ranked against each other:
+        which part governs depends on the work the letter concerns, and that is
+        for the person to decide. Unverified readings are named as such.
+        """
+        from ..contract_clause.precedence import applicable_parts, effective_provisions
+        from ..contract_clause.structure_service import (
+            discipline_rules_from_record,
+            modification_from_record,
+            profile_from_record,
+        )
+
+        number = normalize_cited_clause(evaluation.clause_number) or ""
+        items = modifications.get(number) or []
+        if not items:
+            return evaluation
+        rules = discipline_rules_from_record(profile_record) if profile_record else []
+        configured_parts, _ = applicable_parts(rules, [])
+        parts: List[Optional[str]] = list(
+            dict.fromkeys(
+                [*configured_parts, *[i.get("special_conditions_part") for i in items if i.get("special_conditions_part")]]
+            )
+        ) or [None]
+        scope_by_part = {rule.special_conditions_part: rule.description or rule.discipline for rule in rules}
+        for item in items:
+            part = item.get("special_conditions_part")
+            if part and part not in scope_by_part and item.get("part_scope"):
+                scope_by_part[part] = str(item["part_scope"])
+
+        provisions = effective_provisions(
+            number, [modification_from_record(item, number) for item in items], parts
+        )
+        entries: List[Dict[str, Any]] = []
+        lines: List[str] = []
+        for provision in provisions:
+            if not provision.modifications:
+                continue
+            label = f"SCC Part {provision.part}" if provision.part else "Special Conditions"
+            scope = scope_by_part.get(provision.part or "")
+            entries.append(
+                {
+                    "part": provision.part,
+                    "part_scope": scope,
+                    "status": provision.status.value,
+                    "base_text_applies": provision.base_text_applies,
+                    "review_reasons": list(provision.review_reasons),
+                    "items": [
+                        {
+                            "item_no": m.item_no,
+                            "effect": m.effect.value,
+                            "effect_phrase": m.effect_phrase,
+                            "page_start": m.page_start,
+                            "page_end": m.page_end,
+                            "verified": m.verified,
+                            "wording": m.text[:600],
+                        }
+                        for m in provision.modifications
+                    ],
+                }
+            )
+            refs = ", ".join(
+                f"item {m.item_no} (p. {m.page_start}"
+                + (f"-{m.page_end}" if m.page_end and m.page_end != m.page_start else "")
+                + ("" if m.verified else ", not verified")
+                + ")"
+                for m in provision.modifications
+            )
+            lines.append(
+                f"{label}{f' ({scope})' if scope else ''}: {provision.status.value.replace('_', ' ')}, {refs}"
+            )
+        if not entries:
+            return evaluation
+
+        notes = [f"Clause {number} is touched by the Special Conditions. " + "; ".join(lines) + "."]
+        if len(entries) > 1:
+            notes.append(
+                "The parts amend this clause separately; read the part that applies to the work "
+                "concerned, and both where the matter concerns both."
+            )
+        if profile_record and not profile_problem:
+            try:
+                profile = profile_from_record(profile_record)
+                order = profile.compare("special_conditions", "general_conditions")
+                special = profile.entry_for("special_conditions")
+                general = profile.entry_for("general_conditions")
+                if order is not None and special and general:
+                    relation = {-1: "rank above", 1: "rank below", 0: "rank level with"}[order]
+                    notes.append(
+                        f"Order of priority ({profile.source_reference}): {special.label} {special.name} "
+                        f"{relation} {general.label} {general.name}."
+                    )
+                else:
+                    notes.append(
+                        "The project's order of priority does not place both sets of conditions; "
+                        "contractual review is needed."
+                    )
+            except Exception:  # a stored profile that no longer validates
+                notes.append("The project's order of priority could not be read; contractual review is needed.")
+        else:
+            notes.append(f"Contractual review is needed: {profile_problem}.")
+        comment = " ".join(part for part in [evaluation.drafter_comment, *notes] if part)
+        return evaluation.model_copy(
+            update={
+                "special_conditions": entries,
+                "drafter_comment": comment,
+                "legal_or_commercial_review_required": True,
+            }
+        )
 
     async def _load_records(
         self,
@@ -152,6 +322,10 @@ class ClauseCheckingAgent:
         except Exception as exc:
             logger.warning("clause check: record load failed: %s", exc)
             return []
+
+        # A cover or contents line of a file whose structure is confirmed is
+        # not a provision, whatever its authorisation flag says.
+        records = [r for r in records if not r.get("excluded_from_ai")]
 
         # `is_authorised_for_ai` is a clause-level flag fixed at index time from
         # clause confidence; it is never revisited when the PARENT document's
@@ -200,10 +374,7 @@ class ClauseCheckingAgent:
 
         # Base wording preference: GCC (or first record) provides the quote.
         base = next(
-            (
-                m for m in matches
-                if not str(m.get("document_type") or "").upper().startswith(_MODIFIER_TYPES)
-            ),
+            (m for m in matches if not _is_modifier(m)),
             matches[0],
         )
         clause_text = str(base.get("cleaned_text") or "")
@@ -211,16 +382,11 @@ class ClauseCheckingAgent:
         overlap = len(issue_terms & clause_terms)
         applicable: Optional[bool] = True if overlap >= self.APPLICABILITY_MIN_HITS else None
 
-        modifiers = [
-            m for m in matches
-            if str(m.get("document_type") or "").upper().startswith(_MODIFIER_TYPES)
-        ]
+        modifiers = [m for m in matches if _is_modifier(m)]
         comment: Optional[str] = evaluation.drafter_comment
         review_required = evaluation.legal_or_commercial_review_required
         if modifiers:
-            modifier_types = sorted(
-                {str(m.get("document_type") or "modifier") for m in modifiers}
-            )
+            modifier_types = sorted({_modifier_label(m) for m in modifiers})
             comment = (
                 f"{'/'.join(modifier_types)} modifies clause "
                 f"{base.get('clause_no')} — check the modified wording before citing the base clause."

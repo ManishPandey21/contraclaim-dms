@@ -20,6 +20,11 @@ from ..services.contract_clause.index_service import (
     ClauseNotFoundError,
 )
 from ..services.contract_clause.storage_service import ClauseScopeError
+from ..services.contract_clause.structure_service import (
+    ContractStructureError,
+    ContractStructureNotFound,
+    ContractStructureService,
+)
 from ..services.contract_service import ContractService
 from ..services.policy_service import PolicyService
 
@@ -52,6 +57,10 @@ async def get_contract_service() -> ContractService:
     return ContractService()
 
 
+async def get_contract_structure_service(db=Depends(get_db)) -> ContractStructureService:
+    return ContractStructureService(db=db, policy_service=PolicyService(db=db))
+
+
 class ClauseUpdateRequest(BaseModel):
     clause_title: Optional[str] = None
     mark_verified: bool = False
@@ -69,6 +78,72 @@ class ClauseDocumentAuthoriseRequest(BaseModel):
 
 class ClauseSplitRequest(BaseModel):
     split_at: int = Field(..., gt=0)
+
+
+class StructureSection(BaseModel):
+    kind: str
+    page_start: int = Field(..., ge=1)
+    page_end: int = Field(..., ge=1)
+    heading: Optional[str] = None
+    part: Optional[str] = None
+    part_scope: Optional[str] = None
+    parent_kind: Optional[str] = None
+    parent_part: Optional[str] = None
+    label: Optional[str] = None
+
+
+class StructureConfirmRequest(BaseModel):
+    reason: str = Field(..., min_length=10, max_length=500)
+    #: Omitted: the stored proposal is confirmed as it stands.
+    sections: Optional[List[StructureSection]] = None
+
+
+class GeneralConditionsRebuildRequest(BaseModel):
+    reason: str = Field(..., min_length=10, max_length=500)
+
+
+class StructureItemVerifyRequest(BaseModel):
+    modification_id: str = Field(..., min_length=3, max_length=200)
+    reason: str = Field(..., min_length=10, max_length=500)
+    effect: Optional[str] = None
+    base_clause_no: Optional[str] = Field(default=None, max_length=40)
+    verified: bool = True
+
+
+class PrecedenceEntryRequest(BaseModel):
+    label: str = Field(..., min_length=1, max_length=20)
+    name: str = Field(..., min_length=1, max_length=300)
+    document_classes: List[str] = Field(default_factory=list)
+
+
+class DisciplineRuleRequest(BaseModel):
+    discipline: str = Field(..., min_length=1, max_length=80)
+    special_conditions_part: str = Field(..., min_length=1, max_length=20)
+    description: str = Field(default="", max_length=500)
+
+
+class PrecedenceProfileRequest(BaseModel):
+    contract_id: str = Field(default="primary", min_length=1, max_length=120)
+    source_reference: str = Field(..., min_length=3, max_length=300)
+    entries: List[PrecedenceEntryRequest] = Field(..., min_length=1)
+    discrepancy_rule: str = Field(default="", max_length=2000)
+    discipline_rules: List[DisciplineRuleRequest] = Field(default_factory=list)
+    confirmed: bool = False
+    reason: str = Field(..., min_length=10, max_length=500)
+
+
+async def _held_contract_document(document_id, contract_service, current_user, selection) -> dict:
+    """The contract Document, held to the navbar selection (CL-4A)."""
+    selection.require_selection()
+    document = await contract_service.get_contract_document(document_id, current_user)
+    await selection.require_record(document, allow_unscoped=True)
+    resolved_id = str(document.get("_id") or document_id)
+    return {
+        "document_id": resolved_id,
+        "org_id": str(document.get("organization_id") or ""),
+        "project_id": str(document.get("project_id") or ""),
+        "contract_id": str(document.get("contract_id") or resolved_id),
+    }
 
 
 @router.post("/contracts/{document_id}/clauses/index", status_code=status.HTTP_202_ACCEPTED)
@@ -183,6 +258,8 @@ async def update_clause(
         )
     except ClauseNotFoundError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Clause not found")
+    except ClauseAuthorisationError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
 
 
 @router.post("/contracts/clauses/{clause_uid}/regenerate-embedding")
@@ -227,3 +304,148 @@ async def merge_clauses(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Clause not found")
     except ClauseMergeError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+
+# --------------------------------------------------------------------------- #
+# Structure of a conditions-of-contract file, and the project's order of priority
+# --------------------------------------------------------------------------- #
+@router.post("/contracts/{document_id}/structure/propose")
+async def propose_contract_structure(
+    document_id: str,
+    service: ContractStructureService = Depends(get_contract_structure_service),
+    contract_service: ContractService = Depends(get_contract_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Read the stored page text and keep a proposed section map. Changes no clause."""
+    scope = await _held_contract_document(document_id, contract_service, current_user, selection)
+    try:
+        return await service.propose(current_user, **scope)
+    except ContractStructureError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+
+@router.get("/contracts/{document_id}/structure")
+async def get_contract_structure(
+    document_id: str,
+    service: ContractStructureService = Depends(get_contract_structure_service),
+    contract_service: ContractService = Depends(get_contract_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """The stored section map, the Special Conditions items and the clause counts."""
+    scope = await _held_contract_document(document_id, contract_service, current_user, selection)
+    return await service.get(
+        current_user, document_id=scope["document_id"], org_id=scope["org_id"], project_id=scope["project_id"]
+    )
+
+
+@router.post("/contracts/{document_id}/structure/confirm")
+async def confirm_contract_structure(
+    document_id: str,
+    payload: StructureConfirmRequest,
+    service: ContractStructureService = Depends(get_contract_structure_service),
+    contract_service: ContractService = Depends(get_contract_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """A Super Admin confirms how the file divides; clause records receive their section."""
+    scope = await _held_contract_document(document_id, contract_service, current_user, selection)
+    try:
+        return await service.confirm(
+            current_user,
+            **scope,
+            reason=payload.reason,
+            sections=None if payload.sections is None else [s.model_dump() for s in payload.sections],
+        )
+    except ContractStructureNotFound as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except ContractStructureError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+
+@router.post("/contracts/{document_id}/structure/rebuild-general-conditions")
+async def rebuild_general_conditions_clauses(
+    document_id: str,
+    payload: GeneralConditionsRebuildRequest,
+    service: ContractStructureService = Depends(get_contract_structure_service),
+    contract_service: ContractService = Depends(get_contract_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """A Super Admin has the General Conditions clause records rebuilt from the
+    page layout of the stored PDF. Earlier records are retired, not deleted;
+    nothing is authorised for AI."""
+    scope = await _held_contract_document(document_id, contract_service, current_user, selection)
+    try:
+        return await service.rebuild_general_conditions(current_user, **scope, reason=payload.reason)
+    except ContractStructureNotFound as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    except ContractStructureError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+
+@router.post("/contract-structure/items/verify")
+async def verify_special_condition_item(
+    payload: StructureItemVerifyRequest,
+    service: ContractStructureService = Depends(get_contract_structure_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """A Super Admin confirms or corrects what one Special Conditions item does."""
+    selection.require_selection()
+    try:
+        return await service.verify_item(
+            current_user,
+            modification_id=payload.modification_id,
+            reason=payload.reason,
+            effect=payload.effect,
+            base_clause_no=payload.base_clause_no,
+            verified=payload.verified,
+            selection=selection,
+        )
+    except ContractStructureNotFound:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Special Conditions item not found")
+    except ContractStructureError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+
+@router.get("/contract-structure/precedence-profile")
+async def get_precedence_profile(
+    contract_id: str = "primary",
+    service: ContractStructureService = Depends(get_contract_structure_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """The selected project's order of priority and discipline rules, if recorded."""
+    project_id = selection.require_selection()
+    profile = await service.get_profile(
+        current_user, org_id=str(selection.organization_id or ""), project_id=project_id, contract_id=contract_id
+    )
+    return {"profile": profile}
+
+
+@router.put("/contract-structure/precedence-profile")
+async def put_precedence_profile(
+    payload: PrecedenceProfileRequest,
+    service: ContractStructureService = Depends(get_contract_structure_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """A Super Admin records the selected project's order of priority, as its contract states it."""
+    project_id = selection.require_selection()
+    try:
+        return await service.put_profile(
+            current_user,
+            org_id=str(selection.organization_id or ""),
+            project_id=project_id,
+            contract_id=payload.contract_id,
+            source_reference=payload.source_reference,
+            entries=[entry.model_dump() for entry in payload.entries],
+            discrepancy_rule=payload.discrepancy_rule,
+            discipline_rules=[rule.model_dump() for rule in payload.discipline_rules],
+            confirmed=payload.confirmed,
+            reason=payload.reason,
+        )
+    except ContractStructureError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
