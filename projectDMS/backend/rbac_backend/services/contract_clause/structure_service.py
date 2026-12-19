@@ -158,6 +158,66 @@ def modification_from_record(record: Dict[str, Any], base_clause_no: Optional[st
     )
 
 
+#: The seven ways a reviewer classifies a Special Conditions provision, and the
+#: effect each has when the amended clause is worked out (see precedence.py).
+AMENDMENT_CLASSIFICATIONS: Dict[str, str] = {
+    "supplement": ModificationEffect.SUPPLEMENTS.value,
+    "partial_modification": ModificationEffect.PARTIALLY_MODIFIES.value,
+    "full_substitution": ModificationEffect.SUBSTITUTES.value,
+    "deletion": ModificationEffect.DELETES.value,
+    "new_independent_provision": ModificationEffect.ADDITIONAL.value,
+    "clarification": ModificationEffect.READ_WITH.value,
+    # The reviewer cannot say without a contractual reading: stays unverified.
+    "applicability_requires_review": ModificationEffect.UNSTATED.value,
+}
+#: What the reader's own reading suggests, for a person to confirm or change.
+#: An item the reader read as replacing a clause is proposed as a full
+#: substitution only because the reader found words saying so; it is still
+#: a proposal, and the express words must be given to verify it.
+PROPOSED_CLASSIFICATION: Dict[str, Optional[str]] = {
+    ModificationEffect.SUPPLEMENTS.value: "supplement",
+    ModificationEffect.PARTIALLY_MODIFIES.value: "partial_modification",
+    ModificationEffect.SUBSTITUTES.value: "full_substitution",
+    ModificationEffect.DELETES.value: "deletion",
+    ModificationEffect.ADDITIONAL.value: "new_independent_provision",
+    ModificationEffect.READ_WITH.value: "clarification",
+    ModificationEffect.DISAPPLIES.value: "applicability_requires_review",
+    ModificationEffect.UNSTATED.value: "applicability_requires_review",
+    ModificationEffect.PREAMBLE.value: None,
+    ModificationEffect.NOT_USED.value: None,
+}
+#: A whole clause is replaced or removed only where the Special Conditions say so.
+WHOLE_CLAUSE_CLASSIFICATIONS = ("full_substitution", "deletion")
+TARGET_SCOPES = ("clause", "sub_clause", "paragraph", "sentence", "sub_item", "table", "other")
+ITEM_REVISIONS = "contract_clause_revisions"
+
+
+def _squash(text: Optional[str]) -> str:
+    import re
+
+    return re.sub(r"\s+", " ", text or "").strip().lower()
+
+
+def clean_targets(targets: Optional[Iterable[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    """The exact General Conditions clause, paragraph or sentence an item touches."""
+    cleaned: List[Dict[str, Any]] = []
+    for raw in targets or []:
+        number = str(raw.get("base_clause_no") or "").strip()
+        if not number:
+            raise ContractStructureError("Every target names a General Conditions clause")
+        scope = str(raw.get("scope") or "clause").strip()
+        if scope not in TARGET_SCOPES:
+            raise ContractStructureError(f"unknown target scope {scope!r}")
+        locator = str(raw.get("locator") or "").strip()[:300]
+        affected = str(raw.get("affected_text") or "").strip()[:4000]
+        if scope != "clause" and not (locator or affected):
+            raise ContractStructureError(
+                f"Say which {scope.replace('_', ' ')} of clause {number} is affected, or quote its wording"
+            )
+        cleaned.append({"base_clause_no": number[:40], "scope": scope, "locator": locator, "affected_text": affected})
+    return cleaned
+
+
 class ContractStructureService:
     STRUCTURES = "contract_document_structures"
     MODIFICATIONS = "contract_clause_modifications"
@@ -259,6 +319,8 @@ class ContractStructureService:
                         "text": item.text,
                         "page_start": item.page_start,
                         "page_end": item.page_end,
+                        "amendment_classification": None,
+                        "proposed_classification": PROPOSED_CLASSIFICATION.get(item.effect.value),
                         "verified": False,
                         "verified_by": None,
                         "verified_at": None,
@@ -372,13 +434,27 @@ class ContractStructureService:
         }
         gaps: Dict[str, List[int]] = {}
         items = self._item_records(document_id, scope, confirmed, pages, now, gaps)
-        for item in items:
+        kept_ids: set = set()
+        for index, item in enumerate(items):
             before = earlier.get(item["modification_id"])
+            if before and before.get("corrected_by_person"):
+                # A person corrected this item against the printed page: their
+                # record stands whole, whatever the reader makes of the text now.
+                items[index] = {key: value for key, value in before.items() if key != "_id"}
+                kept_ids.add(item["modification_id"])
+                continue
             if before and before.get("verified") and before.get("text") == item["text"]:
                 for key in ("verified", "verified_by", "verified_at", "verification_reason", "effect",
-                            "effect_phrase", "base_clause_no", "created_at"):
+                            "effect_phrase", "base_clause_no", "created_at", "amendment_classification",
+                            "targets", "express_basis", "disciplines", "effective_text", "record_revision",
+                            "verified_label", "effect_set_by_person"):
                     if key in before:
                         item[key] = before[key]
+        # An item a person added because the reader did not find it is kept.
+        present = {item["modification_id"] for item in items}
+        for modification_id, before in earlier.items():
+            if modification_id not in present and before.get("origin") == "added_by_person":
+                items.append({key: value for key, value in before.items() if key != "_id"})
         await self.db[self.MODIFICATIONS].delete_many({"document_id": document_id})
         if items:
             await self.db[self.MODIFICATIONS].insert_many([dict(item) for item in items])
@@ -517,6 +593,15 @@ class ContractStructureService:
                           ModificationEffect.NOT_USED.value)
         if verified and final_effect not in no_base_needed and not final_base:
             raise ContractStructureError("Name the General Conditions clause this item concerns")
+        whole = (ModificationEffect.SUBSTITUTES.value, ModificationEffect.DELETES.value)
+        phrase = updates.get("effect_phrase", item.get("effect_phrase")) or item.get("express_basis")
+        if verified and final_effect in whole and not phrase:
+            # Never assumed: a whole clause is replaced or deleted only where
+            # the Special Conditions say so, in words that can be pointed to.
+            raise ContractStructureError(
+                "The document's words for replacing or deleting the whole clause are not recorded; "
+                "classify this provision and quote them"
+            )
         now = datetime.utcnow()
         updates.update(
             verified=bool(verified),
@@ -525,12 +610,296 @@ class ContractStructureService:
             verification_reason=reason,
             updated_at=now,
         )
-        await self.db[self.MODIFICATIONS].update_one({"modification_id": modification_id}, {"$set": updates})
+        if "effect" in updates and updates["effect"] != item.get("effect"):
+            # The older statement of effect is kept in step with the classification.
+            updates["amendment_classification"] = PROPOSED_CLASSIFICATION.get(updates["effect"])
+        updates.pop("updated_at", None)
+        merged = await self._write_item(item, action="verified" if verified else "verification_withdrawn",
+                                        reason=reason, current_user=current_user, updates=updates,
+                                        expected_revision=None, now=now)
+        updates = {key: merged[key] for key in merged if merged.get(key) != item.get(key)}
         after = {key: updates.get(key, item.get(key)) for key in
                  ("special_conditions_part", "item_no", "base_clause_no", "effect", "verified")}
         await self._audit("contract_structure.item_verified", current_user, scope,
                           "contract_clause_modification", modification_id, reason, after)
         return self._public({**item, **updates}) or {}
+
+    # ------------------------------------------------------------------ #
+    # Special Conditions items: classification, correction, history
+    # ------------------------------------------------------------------ #
+    async def _held_item(self, current_user, modification_id: str, selection: Any,
+                         permissions: Sequence[str]) -> Dict[str, Any]:
+        item = await self.db[self.MODIFICATIONS].find_one({"modification_id": modification_id})
+        if not item:
+            raise ContractStructureNotFound(modification_id)
+        if selection is not None:
+            await selection.require_record(
+                {"organization_id": str(item.get("org_id") or ""), "project_id": str(item.get("project_id") or "")}
+            )
+        for permission in permissions:
+            await self._authorize(current_user, permission, str(item.get("org_id") or ""),
+                                  str(item.get("project_id") or ""))
+        return item
+
+    async def _write_item(self, item: Dict[str, Any], *, action: str, reason: str, current_user,
+                          updates: Dict[str, Any], expected_revision: Optional[int], now: datetime,
+                          correction: bool = False) -> Dict[str, Any]:
+        """One guarded write to an item and its history row. A stale write changes nothing."""
+        from .correction_service import ClauseCorrectionService, ClauseRevisionConflict, _actor_label
+
+        await ClauseCorrectionService(self.db).ensure_indexes()
+        modification_id = str(item["modification_id"])
+        current = int(item.get("record_revision") or 0)
+        if expected_revision is not None and int(expected_revision) != current:
+            raise ClauseRevisionConflict(modification_id, current)
+        fields = {key: value for key, value in updates.items() if item.get(key) != value}
+        if correction:
+            fields["corrected_by_person"] = True
+            if "original_extraction" not in item:
+                fields["original_extraction"] = {
+                    key: item.get(key) for key in ("item_no", "base_clause_no", "title", "text", "page_start",
+                                                   "page_end", "effect", "effect_phrase", "special_conditions_part")
+                }
+                fields["original_extraction"]["captured_at"] = now
+        fields["record_revision"] = current + 1
+        fields["updated_at"] = now
+        guard = {"modification_id": modification_id,
+                 "record_revision": current if current else {"$in": [None, 0]}}
+        result = await self.db[self.MODIFICATIONS].update_one(guard, {"$set": fields})
+        if not getattr(result, "matched_count", 0):
+            latest = await self.db[self.MODIFICATIONS].find_one({"modification_id": modification_id})
+            raise ClauseRevisionConflict(modification_id, int((latest or {}).get("record_revision") or 0))
+        keys = [key for key in fields if key not in ("updated_at", "original_extraction")]
+        await self.db[ITEM_REVISIONS].insert_one({
+            "resource_type": "scc_item",
+            "resource_id": modification_id,
+            "revision": current + 1,
+            "org_id": item.get("org_id"),
+            "project_id": item.get("project_id"),
+            "contract_id": item.get("contract_id"),
+            "document_id": item.get("document_id"),
+            "action": action,
+            "material": bool(correction),
+            "reason": reason,
+            "actor_id": getattr(current_user, "id", None),
+            "actor_label": _actor_label(current_user),
+            "at": now,
+            "before": {key: item.get(key) for key in keys},
+            "after": {key: fields[key] for key in keys},
+        })
+        return {**item, **fields}
+
+    async def classify_item(self, current_user, *, modification_id: str, classification: str, reason: str,
+                            targets: Optional[List[Dict[str, Any]]] = None, express_basis: Optional[str] = None,
+                            disciplines: Optional[List[str]] = None, effective_text: Optional[str] = None,
+                            verified: bool = True, expected_revision: Optional[int] = None,
+                            selection: Any = None) -> Dict[str, Any]:
+        """A Super Admin states what a Special Conditions provision does, and to what.
+
+        A whole clause is recorded as replaced or deleted only when the words
+        of the item that say so are given and are found in the item. Each
+        part's item is its own record: nothing here joins Part 1 with Part 2.
+        """
+        reason = self._reason(reason)
+        if classification not in AMENDMENT_CLASSIFICATIONS:
+            raise ContractStructureError(f"unknown amendment classification {classification!r}")
+        item = await self._held_item(current_user, modification_id, selection, [Permissions.CONTRACT_CLAUSE_CREATE])
+        self._require_superadmin(current_user, "classify a Special Conditions provision")
+        cleaned = clean_targets(targets)
+        basis = (express_basis or "").strip()[:1000]
+        needs_review = classification == "applicability_requires_review"
+        if classification == "new_independent_provision":
+            if cleaned:
+                raise ContractStructureError(
+                    "A new independent provision amends no General Conditions clause; "
+                    "list related clauses on the clause record instead"
+                )
+        elif not cleaned and not needs_review:
+            raise ContractStructureError("Name the General Conditions clause this provision affects")
+        if classification in WHOLE_CLAUSE_CLASSIFICATIONS:
+            if any(target["scope"] != "clause" for target in cleaned):
+                raise ContractStructureError(
+                    "A provision that replaces or deletes part of a clause is a partial modification, "
+                    "not a full substitution or deletion"
+                )
+            if not basis:
+                raise ContractStructureError(
+                    "Quote the words of the Special Conditions that expressly replace or delete the whole clause"
+                )
+            if _squash(basis) not in _squash(str(item.get("text") or "") + " " + str(item.get("title") or "")):
+                raise ContractStructureError(
+                    "Those words are not in this provision as stored; quote it exactly, or correct its wording first"
+                )
+        now = datetime.utcnow()
+        actor_id = getattr(current_user, "id", None)
+        is_verified = bool(verified) and not needs_review
+        from .correction_service import _actor_label
+
+        updates: Dict[str, Any] = {
+            "amendment_classification": classification,
+            "effect": AMENDMENT_CLASSIFICATIONS[classification],
+            "effect_set_by_person": True,
+            "targets": cleaned,
+            "base_clause_no": cleaned[0]["base_clause_no"] if cleaned else None,
+            "further_effects": [
+                {"base_clause_no": target["base_clause_no"], "effect": AMENDMENT_CLASSIFICATIONS[classification],
+                 "effect_phrase": target["locator"]}
+                for target in cleaned[1:]
+            ],
+            "express_basis": basis,
+            "requires_contractual_review": needs_review,
+            "verified": is_verified,
+            "verified_by": actor_id if is_verified else None,
+            "verified_at": now if is_verified else None,
+            "verified_label": _actor_label(current_user) if is_verified else None,
+            "verification_reason": reason,
+            "classified_by": actor_id,
+            "classified_at": now,
+        }
+        if basis:
+            updates["effect_phrase"] = basis
+        if disciplines is not None:
+            updates["disciplines"] = [d for d in dict.fromkeys(str(x).strip().lower() for x in disciplines) if d]
+        if effective_text is not None:
+            wording = effective_text.strip()[:20000]
+            updates["effective_text"] = wording or None
+            updates["effective_text_recorded_by"] = actor_id if wording else None
+            updates["effective_text_recorded_at"] = now if wording else None
+        after = await self._write_item(item, action="classified", reason=reason, current_user=current_user,
+                                       updates=updates, expected_revision=expected_revision, now=now)
+        scope = {key: str(item.get(key) or "") for key in ("org_id", "project_id", "contract_id")}
+        await self._audit("contract_structure.item_classified", current_user, scope,
+                          "contract_clause_modification", modification_id, reason,
+                          {key: after.get(key) for key in ("special_conditions_part", "item_no", "base_clause_no",
+                                                            "amendment_classification", "targets", "verified",
+                                                            "requires_contractual_review", "record_revision")})
+        return self._public(after) or {}
+
+    async def correct_item(self, current_user, *, modification_id: str, changes: Dict[str, Any], reason: str,
+                           expected_revision: Optional[int] = None, selection: Any = None) -> Dict[str, Any]:
+        """Correct the stored wording, heading, number or pages of one item.
+
+        The correction withdraws the item's verification: what was verified
+        was the earlier reading. What the reader extracted is kept.
+        """
+        reason = self._reason(reason)
+        item = await self._held_item(current_user, modification_id, selection,
+                                     [Permissions.CONTRACT_CLAUSE_CREATE, Permissions.CONTRACT_UPDATE])
+        allowed = {"text", "title", "item_no", "page_start", "page_end"}
+        if set(changes) - allowed:
+            raise ContractStructureError(f"cannot correct {sorted(set(changes) - allowed)}")
+        updates: Dict[str, Any] = {}
+        if "text" in changes:
+            text = str(changes["text"] or "").replace("\r\n", "\n").strip()
+            if not text:
+                raise ContractStructureError("A provision cannot be left without wording")
+            updates["text"] = text
+        if "title" in changes:
+            updates["title"] = str(changes["title"] or "").strip()[:300]
+        if "item_no" in changes:
+            number = str(changes["item_no"] or "").strip()
+            if not number:
+                raise ContractStructureError("An item needs its number")
+            clash = await self.db[self.MODIFICATIONS].find_one({
+                "document_id": item.get("document_id"),
+                "special_conditions_part": item.get("special_conditions_part"),
+                "item_no": number, "modification_id": {"$ne": modification_id},
+            })
+            if clash:
+                raise ContractStructureError(f"This part already has an item {number}")
+            updates["item_no"] = number
+        if "page_start" in changes or "page_end" in changes:
+            try:
+                start = int(changes.get("page_start", item.get("page_start")) or 0)
+                end = int(changes.get("page_end", item.get("page_end")) or start)
+            except (TypeError, ValueError):
+                raise ContractStructureError("Pages are whole numbers") from None
+            if start < 1 or end < start:
+                raise ContractStructureError(f"Pages {start}-{end} are not a page range")
+            updates.update(page_start=start, page_end=end)
+        if not any(item.get(key) != value for key, value in updates.items()):
+            raise ContractStructureError("Nothing was changed")
+        updates.update(verified=False, verified_by=None, verified_at=None, verified_label=None)
+        now = datetime.utcnow()
+        after = await self._write_item(item, action="corrected", reason=reason, current_user=current_user,
+                                       updates=updates, expected_revision=expected_revision, now=now,
+                                       correction=True)
+        scope = {key: str(item.get(key) or "") for key in ("org_id", "project_id", "contract_id")}
+        await self._audit("contract_structure.item_corrected", current_user, scope,
+                          "contract_clause_modification", modification_id, reason,
+                          {"item_no": after.get("item_no"), "special_conditions_part": after.get("special_conditions_part"),
+                           "fields": sorted(key for key in updates if not key.startswith("verified")),
+                           "record_revision": after.get("record_revision")})
+        return self._public(after) or {}
+
+    async def add_item(self, current_user, *, document_id: str, org_id: str, project_id: str, contract_id: str,
+                       special_conditions_part: Optional[str], item_no: str, title: str, text: str,
+                       page_start: int, page_end: Optional[int], reason: str) -> Dict[str, Any]:
+        """Record a Special Conditions item the reader did not find, as printed."""
+        reason = self._reason(reason)
+        for permission in (Permissions.CONTRACT_CLAUSE_CREATE, Permissions.CONTRACT_UPDATE):
+            await self._authorize(current_user, permission, org_id, project_id)
+        structure = await self.db[self.STRUCTURES].find_one({"document_id": document_id})
+        if not structure or structure.get("status") != "confirmed":
+            raise ContractStructureError("Confirm the document's structure first")
+        part = str(special_conditions_part or "").strip() or None
+        number = str(item_no or "").strip()
+        wording = str(text or "").replace("\r\n", "\n").strip()
+        if not number or not wording:
+            raise ContractStructureError("An item needs its number and its wording, as printed")
+        section = next(
+            (s for s in structure.get("sections") or []
+             if s.get("kind") == SectionKind.SPECIAL_CONDITIONS.value and (s.get("part") or None) == part),
+            None,
+        )
+        if section is None:
+            raise ContractStructureError("The confirmed structure has no such part of the Special Conditions")
+        start, end = int(page_start), int(page_end or page_start)
+        if not (section["page_start"] <= start <= end <= section["page_end"]):
+            raise ContractStructureError(
+                f"Pages {start}-{end} are outside that part (pages {section['page_start']}-{section['page_end']})"
+            )
+        modification_id = f"{document_id}:scc:{part or 'none'}:{number}"
+        if await self.db[self.MODIFICATIONS].find_one({"modification_id": modification_id}):
+            raise ContractStructureError(f"This part already has an item {number}; correct that one")
+        now = datetime.utcnow()
+        from .correction_service import ClauseCorrectionService, _actor_label
+
+        await ClauseCorrectionService(self.db).ensure_indexes()
+        actor_id = getattr(current_user, "id", None)
+        record = {
+            "modification_id": modification_id, "document_id": document_id, "org_id": org_id,
+            "project_id": project_id, "contract_id": contract_id, "special_conditions_part": part,
+            "part_scope": section.get("part_scope"), "item_no": number, "base_clause_no": None,
+            "title": str(title or "").strip()[:300], "effect": ModificationEffect.UNSTATED.value,
+            "effect_phrase": "", "further_effects": [], "text": wording, "page_start": start, "page_end": end,
+            "amendment_classification": None, "proposed_classification": None, "verified": False,
+            "verified_by": None, "verified_at": None, "origin": "added_by_person", "corrected_by_person": True,
+            "record_revision": 1, "created_by": actor_id, "created_at": now, "updated_at": now,
+        }
+        await self.db[self.MODIFICATIONS].insert_one(dict(record))
+        await self.db[ITEM_REVISIONS].insert_one({
+            "resource_type": "scc_item", "resource_id": modification_id, "revision": 1, "org_id": org_id,
+            "project_id": project_id, "contract_id": contract_id, "document_id": document_id, "action": "added",
+            "material": True, "reason": reason, "actor_id": actor_id, "actor_label": _actor_label(current_user),
+            "at": now, "before": {},
+            "after": {key: record[key] for key in ("item_no", "title", "text", "page_start", "page_end",
+                                                    "special_conditions_part")},
+        })
+        await self._audit("contract_structure.item_added", current_user,
+                          {"org_id": org_id, "project_id": project_id, "contract_id": contract_id},
+                          "contract_clause_modification", modification_id, reason,
+                          {"item_no": number, "special_conditions_part": part, "page_start": start, "page_end": end})
+        return self._public(record) or {}
+
+    async def item_history(self, current_user, *, modification_id: str, selection: Any = None) -> List[Dict[str, Any]]:
+        await self._held_item(current_user, modification_id, selection, [Permissions.CONTRACT_CLAUSE_READ])
+        from .correction_service import public
+
+        rows = [public(row) async for row in self.db[ITEM_REVISIONS].find(
+            {"resource_type": "scc_item", "resource_id": modification_id})]
+        rows.sort(key=lambda row: int((row or {}).get("revision") or 0), reverse=True)
+        return [row for row in rows if row]
 
     # ------------------------------------------------------------------ #
     # Project configuration: order of priority and discipline rules
@@ -647,7 +1016,14 @@ async def apply_sections_to_clauses(db: Any, document_id: str, sections: Sequenc
     clauses = db[ContractStructureService.CLAUSES]
     counts: Dict[str, int] = {}
     withdrawn = 0
-    async for row in clauses.find({"document_id": document_id}, {"page_start": 1, "is_authorised_for_ai": 1}):
+    projection = {"page_start": 1, "is_authorised_for_ai": 1, "classification_set_by_person": 1,
+                  "contract_section": 1}
+    async for row in clauses.find({"document_id": document_id}, projection):
+        if row.get("classification_set_by_person"):
+            # A person classified this record on the review screen: it stands.
+            key = str(row.get("contract_section") or SectionKind.UNCLASSIFIED.value)
+            counts[key] = counts.get(key, 0) + 1
+            continue
         fields = clause_section_fields(section_for_page(sections, row.get("page_start")))
         update: Dict[str, Any] = {**fields, "updated_at": now}
         if fields["excluded_from_ai"] and row.get("is_authorised_for_ai"):
@@ -781,14 +1157,22 @@ async def load_modifications(db: Any, org_id: str, project_id: str, clause_numbe
             if number in numbers and number != row.get("base_clause_no"):
                 # The body names another clause: reported for that clause with
                 # the effect read beside the reference, never as verified for it.
+                stated = bool(row.get("targets"))
                 found.setdefault(number, []).append(
                     {**row, "base_clause_no": number, "effect": further.get("effect"),
-                     "effect_phrase": further.get("effect_phrase"), "named_in_body": True, "verified": False}
+                     "effect_phrase": further.get("effect_phrase"), "named_in_body": not stated,
+                     # A target a reviewer stated carries that review; one the
+                     # reader met in the body is never verified for that clause.
+                     "verified": bool(row.get("verified")) if stated else False}
                 )
     return found
 
 
 __all__ = [
+    "AMENDMENT_CLASSIFICATIONS",
+    "PROPOSED_CLASSIFICATION",
+    "TARGET_SCOPES",
+    "clean_targets",
     "ContractStructureError",
     "ContractStructureNotFound",
     "ContractStructureService",
