@@ -181,11 +181,11 @@ docker compose -f docker-compose.prod.yml -f docker-compose.mongo-replicaset.yml
 after the day's set normally arrives:
 
 ```cron
-30 8 * * * cd /opt/contraclaim-dms/projectDMS && COMPOSE_FILES="-f docker-compose.prod.yml -f docker-compose.mongo-replicaset.yml" ./scripts/clamav_daily_freshness.sh >> /var/log/contraclaim-clamav-freshness.log 2>&1
+30 8 * * * cd /opt/contraclaim-dms/projectDMS && COMPOSE_FILES="-f docker-compose.prod.yml -f docker-compose.mongo-replicaset.yml" ./scripts/clamav_daily_freshness.sh >> /var/log/contraclaim/clamav-freshness.log 2>&1
 ```
 
 It appends one line to that log, writes its record to
-`/var/lib/contraclaim/clamav-freshness.record` (whole or not at all), and on any result
+`/var/log/contraclaim/clamav-freshness.record` (whole or not at all), and on any result
 other than OK writes one syslog line, tag `contraclaim-clamav`, priority `daemon.err`.
 `python scripts/clamav_monitor_status.py` reads the record: OK, WARN, or FAIL when the
 record is missing, unreadable, older than 26 h, or records a failure. A monitor that has

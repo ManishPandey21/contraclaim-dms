@@ -158,7 +158,7 @@ The antivirus signature freshness monitor runs from the same host cron, once a
 day (`docs/CLAMAV_SIGNATURE_FRESHNESS.md`, section 4):
 
 ```cron
-30 8 * * * cd /opt/contraclaim-dms/projectDMS && COMPOSE_FILES="-f docker-compose.prod.yml -f docker-compose.mongo-replicaset.yml" ./scripts/clamav_daily_freshness.sh >> /var/log/contraclaim-clamav-freshness.log 2>&1
+30 8 * * * cd /opt/contraclaim-dms/projectDMS && COMPOSE_FILES="-f docker-compose.prod.yml -f docker-compose.mongo-replicaset.yml" ./scripts/clamav_daily_freshness.sh >> /var/log/contraclaim/clamav-freshness.log 2>&1
 ```
 
 Use an S3 lifecycle rule for offsite retention, for example transition to cold

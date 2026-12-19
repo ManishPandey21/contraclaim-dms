@@ -191,7 +191,7 @@ sends one recovery message when it returns to `ok`. Within the hour only a worse
 state alerts again, so a state that flips between runs does not alert every 15
 minutes; a second failure inside that hour is therefore reported when the hour
 ends. An alert or recovery message that could not be delivered is sent again on
-the next run. Its state is kept in `/var/lib/contraclaim-email-health`, which
+the next run. Its state is kept in `/var/log/contraclaim-email-health`, which
 systemd creates for the service's own user (`StateDirectory=`).
 
 Measured on production (2026-12-02, read-only): one run takes 3.1 s and 46 MB
@@ -235,4 +235,4 @@ sudo systemctl start contraclaim-email-health.service && journalctl -t contracla
 
 Remove: `sudo systemctl disable --now contraclaim-email-health.timer` and
 delete the two unit files, `/etc/contraclaim/email-health.env` and
-`/var/lib/contraclaim-email-health`.
+`/var/log/contraclaim-email-health`.

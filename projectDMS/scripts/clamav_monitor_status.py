@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 EXIT_OK, EXIT_FAIL, EXIT_USAGE, EXIT_WARN = 0, 1, 2, 3
-DEFAULT_RECORD = "/var/lib/contraclaim/clamav-freshness.record"
+DEFAULT_RECORD = "/var/log/contraclaim/clamav-freshness.record"
 #: The monitor runs daily; two hours of slack for a late cron.
 DEFAULT_MAX_AGE_HOURS = 26.0
 FUTURE_SKEW_HOURS = 1.0

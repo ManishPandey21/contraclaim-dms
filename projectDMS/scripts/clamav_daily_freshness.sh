@@ -19,13 +19,15 @@
 # failure, never as a pass and never as nothing.
 #
 # Cron (after the day's set normally arrives, 07:57 UTC):
-#   30 8 * * * cd /opt/contraclaim-dms/projectDMS && COMPOSE_FILES="-f docker-compose.prod.yml -f docker-compose.mongo-replicaset.yml" ./scripts/clamav_daily_freshness.sh >> /var/log/contraclaim-clamav-freshness.log 2>&1
+#   30 8 * * * cd /opt/contraclaim-dms/projectDMS && COMPOSE_FILES="-f docker-compose.prod.yml -f docker-compose.mongo-replicaset.yml" ./scripts/clamav_daily_freshness.sh >> /var/log/contraclaim/clamav-freshness.log 2>&1
 set -uo pipefail
 
 ROOT_DIR=${ROOT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
 ENV_FILE=${ENV_FILE:-"$ROOT_DIR/.env"}
 COMPOSE_FILES=${COMPOSE_FILES:-"-f docker-compose.prod.yml"}
-CLAMAV_MONITOR_DIR=${CLAMAV_MONITOR_DIR:-/var/lib/contraclaim}
+# Beside the backup logs: on the production host that folder exists and belongs
+# to the user the backup cron runs as, so the monitor needs no root.
+CLAMAV_MONITOR_DIR=${CLAMAV_MONITOR_DIR:-/var/log/contraclaim}
 RECORD="$CLAMAV_MONITOR_DIR/clamav-freshness.record"
 
 cd "$ROOT_DIR" || exit 1
