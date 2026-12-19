@@ -322,6 +322,11 @@ export interface ClauseRow {
   table_title?: string | null;
   table_type?: string | null;
   table_rows?: Array<Record<string, unknown>> | null;
+  /** Set once a Super Admin has confirmed the document's structure. */
+  contract_section?: string | null;
+  special_conditions_part?: string | null;
+  section_label?: string | null;
+  excluded_from_ai?: boolean | null;
 }
 
 export async function listDocumentClauses(
@@ -345,6 +350,120 @@ export interface ClauseDocumentAuthorisation {
   clauses_authorised_now: number;
   clauses_authorised: number;
   clauses_not_current: number;
+  clauses_excluded?: number;
+  structure_confirmed?: boolean;
+}
+
+// --- Structure of a conditions-of-contract file ---------------------------
+
+export type ContractSectionKind =
+  | "cover"
+  | "contents"
+  | "general_conditions"
+  | "special_conditions"
+  | "schedule"
+  | "unclassified";
+
+export interface ContractSection {
+  kind: ContractSectionKind;
+  page_start: number;
+  page_end: number;
+  heading?: string | null;
+  part?: string | null;
+  part_scope?: string | null;
+  parent_kind?: string | null;
+  parent_part?: string | null;
+  label?: string | null;
+}
+
+export interface SpecialConditionItem {
+  modification_id: string;
+  special_conditions_part?: string | null;
+  part_scope?: string | null;
+  item_no: string;
+  base_clause_no?: string | null;
+  title?: string | null;
+  effect: string;
+  effect_phrase?: string | null;
+  text?: string | null;
+  page_start?: number | null;
+  page_end?: number | null;
+  verified?: boolean;
+}
+
+export interface ContractStructure {
+  status: "proposed" | "confirmed";
+  page_count: number;
+  sections: ContractSection[];
+  item_numbers_not_found?: Record<string, number[]>;
+  proposed_items?: Array<Omit<SpecialConditionItem, "modification_id">>;
+  confirmed_at?: string | null;
+  confirmation_reason?: string | null;
+}
+
+export interface ContractStructureView {
+  document_id: string;
+  structure: ContractStructure | null;
+  special_condition_items: SpecialConditionItem[];
+  clause_records_by_section: Record<string, number>;
+}
+
+export async function getContractStructure(documentId: string): Promise<ContractStructureView> {
+  const { data } = await api.get(`/contracts/${documentId}/structure`);
+  return data;
+}
+
+/** Read the stored page text and keep a proposal. Changes no clause record. */
+export async function proposeContractStructure(documentId: string): Promise<ContractStructure> {
+  const { data } = await api.post(`/contracts/${documentId}/structure/propose`);
+  return data;
+}
+
+/** Super Admin: confirm the section map, as proposed or as corrected here. */
+export async function confirmContractStructure(
+  documentId: string,
+  reason: string,
+  sections?: ContractSection[],
+): Promise<Record<string, unknown>> {
+  const { data } = await api.post(`/contracts/${documentId}/structure/confirm`, { reason, sections });
+  return data;
+}
+
+/** Super Admin: confirm or correct what one Special Conditions item does. */
+export async function verifySpecialConditionItem(payload: {
+  modification_id: string;
+  reason: string;
+  effect?: string;
+  base_clause_no?: string;
+  verified?: boolean;
+}): Promise<SpecialConditionItem> {
+  const { data } = await api.post(`/contract-structure/items/verify`, payload);
+  return data;
+}
+
+export interface PrecedenceProfile {
+  contract_id: string;
+  source_reference: string;
+  entries: Array<{ label: string; name: string; document_classes: string[] }>;
+  discrepancy_rule?: string;
+  discipline_rules: Array<{ discipline: string; special_conditions_part: string; description?: string }>;
+  confirmed: boolean;
+  revision?: number;
+}
+
+export async function getPrecedenceProfile(contractId = "primary"): Promise<PrecedenceProfile | null> {
+  const { data } = await api.get(`/contract-structure/precedence-profile`, {
+    params: { contract_id: contractId },
+  });
+  return data.profile ?? null;
+}
+
+/** Super Admin: record the selected project's order of priority as its contract states it. */
+export async function savePrecedenceProfile(
+  profile: PrecedenceProfile & { reason: string },
+): Promise<PrecedenceProfile> {
+  const { data } = await api.put(`/contract-structure/precedence-profile`, profile);
+  return data;
 }
 
 /** Authorise every current clause of one contract document for AI use (Super Admin). */

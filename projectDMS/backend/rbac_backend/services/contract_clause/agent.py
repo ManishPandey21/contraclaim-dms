@@ -503,7 +503,14 @@ class ClauseChunkingAgent:
         cleaned_text, page_index = self._assemble_pages(pages)
         clauses = self._detect_clauses(cleaned_text, page_index)
         tables = self.detect_tables(pages) + self.detect_boq_tables(pages)
-        return await self.process(current_user, scope, clauses, tables, total_pages=len(pages))
+        summary = await self.process(current_user, scope, clauses, tables, total_pages=len(pages))
+        # Re-indexing writes clause records afresh. A structure a person has
+        # confirmed for this document still holds, so its sections are put
+        # back on the records rather than left to a later, forgotten step.
+        from .structure_service import reapply_confirmed_structure
+
+        await reapply_confirmed_structure(self.db, scope.document_id)
+        return summary
 
     @staticmethod
     def detect_boq_tables(pages: List[Dict[str, Any]]) -> List[DetectedTable]:

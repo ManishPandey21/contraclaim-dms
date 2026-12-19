@@ -1,0 +1,533 @@
+"""A conditions-of-contract file is divided, and its division confirmed, on the record.
+
+One uploaded file binds the General Conditions, the parts of the Special
+Conditions and their schedules. Real HTTP, real JWT, real Mongo and the real
+policy chain; no dependency is overridden. What it pins:
+
+* a proposal is stored and changes no clause record;
+* only a Super Admin confirms it, with a reason; then every clause record of
+  that document carries its section and part, cover and contents lines are
+  shut out of AI use and lose any authorisation, and nothing of another
+  document changes;
+* a corrected section map can be confirmed instead of the proposal, and a map
+  that places a page twice is refused;
+* each Special Conditions item is its own record with its wording and pages,
+  unverified until a Super Admin verifies it; an item that does not say what it
+  does cannot be verified without a person stating the effect;
+* a document whose structure is proposed but not confirmed cannot be
+  authorised for AI as a whole; once confirmed, contents lines stay out;
+* a project's order of priority is recorded per project, keeps the contract's
+  own markers with their gaps, refuses a class placed twice, and is refused
+  to anyone but a Super Admin;
+* the clause check then reports each part's amendment separately, names an
+  unverified reading, states the recorded order of priority and asks for
+  review; a re-index keeps the confirmed sections;
+* drafting is offered a verified item as its own source, per part, and is
+  warned by name about an unverified one; a contents line cannot be marked
+  verified.
+
+Opt-in: set ``LETTER_BENCH_PILOT_MONGODB_URI`` to a disposable replica set.
+Every test creates and drops its own database.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import time
+import uuid
+from contextlib import asynccontextmanager
+from datetime import datetime
+from typing import Any, AsyncIterator, Dict, List, Optional
+
+import httpx
+import jwt
+import pytest
+from bson import ObjectId
+from fastapi import FastAPI
+from motor.motor_asyncio import AsyncIOMotorClient
+
+MONGODB_URI_ENV = "LETTER_BENCH_PILOT_MONGODB_URI"
+pytestmark = pytest.mark.integration
+
+ORG, OTHER_ORG = "org-structure-a", "org-structure-b"
+PROJECT, OTHER_PROJECT = "proj-structure-a1", "proj-structure-b1"
+DOC, OTHER_DOC = str(ObjectId()), str(ObjectId())
+REASON = "Checked against the printed volume, page by page"
+CLIENT_ROLE = ObjectId()
+
+# A small bound volume in the shape of a real one: cover, GCC divider, GCC
+# contents, GCC text, a divider and text for each of two parts, a schedule.
+PAGES: Dict[int, str] = {
+    1: "METRO RAIL CORPORATION\nTENDER DOCUMENTS\nVOLUME 2\nGENERAL CONDITIONS OF CONTRACT\n"
+       "SPECIAL CONDITIONS OF CONTRACT (SCC)\nPart 1: for Civil works\nPart 2: for E&M works",
+    2: "TENDER DOCUMENTS\nVOLUME 2\nGENERAL CONDITIONS OF CONTRACT",
+    3: "CONTENTS\n1 Definitions ........ 1\n1.5 Priority of Documents ........ 1\n8.5 Liquidated Damages ........ 2\n"
+       "9.1 Taking Over ........ 2\n17.7 Conciliation ........ 2",
+    4: "GENERAL CONDITIONS OF CONTRACT\n1 DEFINITIONS\nPriority of 1.5 The documents forming the Contract are to be taken as "
+       "mutually explanatory.\nDocuments",
+    5: "returned as specified in the\nSpecial Conditions of Contract.\nLiquidated 8.5 If the Contractor fails to complete, "
+       "he shall pay liquidated damages.\nTaking Over 9.1 The Works shall be taken over when completed.\n"
+       "Conciliation 17.7 Disputes shall first be referred to conciliation.",
+    6: "TENDER DOCUMENTS\nVOLUME 2\nSPECIAL CONDITIONS OF CONTRACT (SCC)\nPart 1: for Civil works (including Tunnel,\n"
+       "Underground Stations etc.)",
+    7: "Special Conditions of Contract (SCC)\n1. Preamble SCC is to be read in conjunction with GCC.\n"
+       "2. Clause 8.5 Liquidated Damages for Delay\nFirst paragraph of Clause 8.5 of GCC is replaced by the following:\n"
+       "The Contractor shall pay 0.05 percent per day.\n"
+       "3. Clause 9.1 Taking Over Certificate\nFollowing is added in the last of Clause 9.1 of GCC\nA joint survey is required.\n"
+       "4. Clause 14.1 Indemnity\nThe Contractor shall indemnify the Employer against all third party claims.",
+    8: "Schedule 1\nCONTRACT AGREEMENT\n(refer Sub Clause 1.4 of GCC)",
+    9: "TENDER DOCUMENTS\nVOLUME 2\nSPECIAL CONDITIONS OF CONTRACT (SCC)\nPart 2: for E&M works",
+    10: "Special Conditions of Contract (SCC)\n1. Sub-Clause 8.5 Liquidated Damages\nGCC clause is replaced with\n"
+        "The Contractor shall pay 0.1 percent per week.\n"
+        "2. Sub-Clause 17.7 Conciliation Procedure\nGCC clause 17.7 stands deleted.",
+}
+# (clause number, page it starts on)
+CLAUSE_ROWS = [("1", 3), ("1.5", 3), ("8.5", 3), ("1.5", 4), ("8.5", 5), ("9.1", 5), ("17.7", 5),
+               ("8.5", 7), ("9.1", 7), ("14.1", 7), ("1.4", 8), ("8.5", 10), ("17.7", 10)]
+
+
+def _uri() -> str:
+    uri = os.getenv(MONGODB_URI_ENV)
+    if not uri:
+        pytest.skip(f"set {MONGODB_URI_ENV} to a disposable MongoDB replica set")
+    return uri
+
+
+def _document(document_id: str, **extra: Any) -> Dict[str, Any]:
+    return {"_id": ObjectId(document_id), "organization_id": ORG, "project_id": PROJECT, "uploadType": "contract",
+            "subject": "Volume 2", "processing_status": "metadata_extracted", "contract_id": "ct-1", **extra}
+
+
+def _clause(document_id: str, number: str, page: int, **extra: Any) -> Dict[str, Any]:
+    return {"clause_uid": f"{document_id}-{number}-p{page}", "org_id": ORG, "project_id": PROJECT,
+            "contract_id": "ct-1", "document_id": document_id, "clause_no": number,
+            "clause_title": f"Clause {number}", "page_start": page, "page_end": page,
+            "cleaned_text": f"Wording of clause {number} on liquidated damages for delay in completion.",
+            "is_current": True, "is_authorised_for_ai": False, "quality_status": "incomplete_metadata",
+            "human_review_required": True, **extra}
+
+
+async def _seed(db: Any) -> None:
+    from rbac_backend.services.data_initialization import initialize_permissions, initialize_roles
+
+    await initialize_permissions(db)
+    await initialize_roles(db)
+    now = datetime.utcnow()
+    await db.roles.insert_one(
+        {"_id": CLIENT_ROLE, "name": "Clause Editor", "scope": "organization", "is_active": True,
+         "is_system": False, "created_at": now, "updated_at": now,
+         "permissions": ["dms.document.view", "dms.contract.read", "dms.contract.update",
+                         "dms.contract.clause.read", "dms.contract.clause.create",
+                         "dms.ai.contract_processing.run", "dms.contract.master.manage"]})
+    await db.organizations.insert_many([{"_id": ORG, "name": "A"}, {"_id": OTHER_ORG, "name": "B"}])
+    await db.projects.insert_many([
+        {"_id": PROJECT, "name": "A1", "organization_id": ORG},
+        {"_id": OTHER_PROJECT, "name": "B1", "organization_id": OTHER_ORG},
+    ])
+    await db.subscriptions.insert_many([
+        {"_id": f"sub-{org}", "organization_id": org, "project_id": None, "package_id": None, "status": "active",
+         "billing_status": "active", "plan_code": "claims_commercial_desk", "updated_at": now}
+        for org in (ORG, OTHER_ORG)
+    ])
+    await db.users.insert_many([
+        {"_id": "user-superadmin", "email": "superadmin@example.com", "username": "superadmin", "disabled": False,
+         "account_type": "client_user", "roles": ["superadmin"], "organization_id": None, "organizations": [],
+         "projects": []},
+        {"_id": "user-client", "email": "client@example.com", "username": "client", "disabled": False,
+         "account_type": "client_user", "roles": [str(CLIENT_ROLE), "admin"], "organization_id": ORG,
+         "organizations": [ORG], "projects": [PROJECT]},
+    ])
+    await db.documents.insert_many([_document(DOC), _document(OTHER_DOC)])
+    await db.contract_ocr_pages.insert_many(
+        [{"document_id": DOC, "page_number": number, "cleaned_text": text} for number, text in PAGES.items()]
+    )
+    await db.contract_clauses.insert_many(
+        [_clause(DOC, number, page) for number, page in CLAUSE_ROWS] + [_clause(OTHER_DOC, "8.5", 3)]
+    )
+
+
+def _token(name: str) -> str:
+    from rbac_backend.core.config import settings
+
+    now = int(time.time())
+    return jwt.encode({"sub": f"{name}@example.com", "type": "access", "iat": now, "exp": now + 3600},
+                      settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+
+
+class Env:
+    def __init__(self, db: Any, client: httpx.AsyncClient) -> None:
+        self.db, self._client = db, client
+
+    async def call(self, method: str, path: str, name: Optional[str] = "superadmin", *, json: Any = None,
+                   org: str = ORG, project: str = PROJECT, params: Any = None) -> httpx.Response:
+        headers = {"X-Org-Id": org, "X-Proj-Id": project}
+        if name:
+            headers["Authorization"] = f"Bearer {_token(name)}"
+        return await self._client.request(method, f"/api{path}", headers=headers, json=json, params=params)
+
+    async def sections_of_rows(self, document_id: str = DOC) -> List[tuple]:
+        rows = self.db.contract_clauses.find({"document_id": document_id})
+        return sorted([(r["clause_no"], r["page_start"], r.get("contract_section"), r.get("special_conditions_part"),
+                        bool(r.get("excluded_from_ai"))) async for r in rows], key=lambda r: (r[1], r[0]))
+
+
+@asynccontextmanager
+async def _env(monkeypatch) -> AsyncIterator[Env]:
+    from rbac_backend import dependencies as dependencies_module
+    from rbac_backend.core import database as database_module
+    from rbac_backend.routers import contract_clauses
+
+    mongo = AsyncIOMotorClient(_uri(), serverSelectionTimeoutMS=5_000)
+    name = f"contract_structure_{uuid.uuid4().hex[:12]}"
+    db = mongo[name]
+    saved = (database_module.client, database_module.database)
+    database_module.client, database_module.database = mongo, db
+    monkeypatch.setattr(dependencies_module, "_notification_service", None, raising=False)
+    monkeypatch.setattr(dependencies_module, "_email_service", None, raising=False)
+    app = FastAPI()
+    app.include_router(contract_clauses.router, prefix="/api")
+    assert not app.dependency_overrides
+    try:
+        await _seed(db)
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            yield Env(db, client)
+    finally:
+        database_module.client, database_module.database = saved
+        await mongo.drop_database(name)
+        mongo.close()
+
+
+def _run(scenario) -> Any:
+    return asyncio.run(scenario())
+
+
+EXPECTED_SECTIONS = [
+    ("cover", None, 1, 1), ("cover", None, 2, 2), ("contents", None, 3, 3), ("general_conditions", None, 4, 5),
+    ("cover", None, 6, 6), ("special_conditions", "1", 7, 7), ("schedule", None, 8, 8), ("cover", None, 9, 9),
+    ("special_conditions", "2", 10, 10),
+]
+PROFILE = {
+    "contract_id": "primary",
+    "source_reference": "GCC Sub-Clause 1.5, Volume 2, page 4",
+    "entries": [
+        {"label": "(a)", "name": "Contract Agreement", "document_classes": []},
+        {"label": "(b)", "name": "Letter of Acceptance", "document_classes": []},
+        {"label": "(g)", "name": "Instructions to Tenderers", "document_classes": []},
+        {"label": "(k)", "name": "Special Conditions of Contract", "document_classes": ["special_conditions"]},
+        {"label": "(l)", "name": "General Conditions of Contract", "document_classes": ["general_conditions"]},
+    ],
+    "discrepancy_rule": "The documents are mutually explanatory; the Engineer clarifies an ambiguity.",
+    "discipline_rules": [
+        {"discipline": "civil", "special_conditions_part": "1", "description": "civil works"},
+        {"discipline": "e&m", "special_conditions_part": "2", "description": "E&M works"},
+    ],
+    "confirmed": True,
+    "reason": REASON,
+}
+
+
+def test_a_proposal_is_stored_and_changes_no_clause_record(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            response = await env.call("POST", f"/contracts/{DOC}/structure/propose")
+            assert response.status_code == 200, response.text
+            body = response.json()
+            assert body["status"] == "proposed" and body["page_count"] == 10
+            assert [(s["kind"], s["part"], s["page_start"], s["page_end"]) for s in body["sections"]] == EXPECTED_SECTIONS
+            assert body["sections"][4]["part_scope"] == "for Civil works (including Tunnel, Underground Stations etc.)"
+            assert [(i["special_conditions_part"], i["item_no"], i["base_clause_no"], i["effect"])
+                    for i in body["proposed_items"]] == [
+                ("1", "1", None, "preamble"), ("1", "2", "8.5", "partially_modifies"),
+                ("1", "3", "9.1", "supplements"), ("1", "4", "14.1", "unstated"),
+                ("2", "1", "8.5", "substitutes"), ("2", "2", "17.7", "deletes"),
+            ]
+            assert all(row[2] is None and not row[4] for row in await env.sections_of_rows())
+            assert await env.db.contract_clause_modifications.count_documents({}) == 0
+
+            # Proposed, not confirmed: the document cannot be authorised as a whole.
+            refused = await env.call("POST", f"/contracts/{DOC}/clauses/authorise", json={"reason": REASON})
+            assert refused.status_code == 409 and "not confirmed" in refused.json()["detail"]
+            assert await env.db.contract_clauses.count_documents({"is_authorised_for_ai": True}) == 0
+
+    _run(scenario)
+
+
+def test_only_a_super_admin_confirms_and_the_clause_records_then_carry_their_section(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await env.db.contract_clauses.update_one(
+                {"document_id": DOC, "clause_no": "1.5", "page_start": 3}, {"$set": {"is_authorised_for_ai": True}})
+            assert (await env.call("POST", f"/contracts/{DOC}/structure/propose")).status_code == 200
+
+            for name in ("client", None):
+                refused = await env.call("POST", f"/contracts/{DOC}/structure/confirm", name, json={"reason": REASON})
+                assert refused.status_code in (401, 403, 409), refused.text
+            assert (await env.call("POST", f"/contracts/{DOC}/structure/confirm", json={"reason": "short"})
+                    ).status_code == 422
+            assert (await env.call("POST", f"/contracts/{DOC}/structure/confirm", json={"reason": REASON},
+                                   org=OTHER_ORG, project=OTHER_PROJECT)).status_code in (403, 404)
+            assert all(row[2] is None for row in await env.sections_of_rows())
+
+            response = await env.call("POST", f"/contracts/{DOC}/structure/confirm", json={"reason": REASON})
+            assert response.status_code == 200, response.text
+            body = response.json()
+            assert body["clause_records_by_section"] == {
+                "contents": 3, "general_conditions": 4, "special_conditions": 5, "schedule": 1}
+            assert body["clause_records_excluded_from_ai"] == 3 and body["authorisations_withdrawn"] == 1
+            assert body["special_condition_items"] == 6 and body["special_condition_items_unverified"] == 6
+            assert body["item_numbers_not_found"] == {"1": [], "2": []}
+
+            assert await env.sections_of_rows() == [
+                ("1", 3, "contents", None, True), ("1.5", 3, "contents", None, True), ("8.5", 3, "contents", None, True),
+                ("1.5", 4, "general_conditions", None, False), ("17.7", 5, "general_conditions", None, False),
+                ("8.5", 5, "general_conditions", None, False), ("9.1", 5, "general_conditions", None, False),
+                ("14.1", 7, "special_conditions", "1", False), ("8.5", 7, "special_conditions", "1", False),
+                ("9.1", 7, "special_conditions", "1", False), ("1.4", 8, "schedule", "1", False),
+                ("17.7", 10, "special_conditions", "2", False), ("8.5", 10, "special_conditions", "2", False),
+            ]
+            assert all(row[2] is None for row in await env.sections_of_rows(OTHER_DOC))
+            event = await env.db.audit_events.find_one({"action": "contract_structure.confirmed"})
+            assert event and event["actor_id"] == "user-superadmin" and event["reason"] == REASON
+
+            # Now the document can be authorised, and contents lines stay out.
+            done = await env.call("POST", f"/contracts/{DOC}/clauses/authorise", json={"reason": REASON})
+            assert done.status_code == 200, done.text
+            assert done.json()["clauses_excluded"] == 3 and done.json()["clauses_authorised"] == 10
+            assert await env.db.contract_clauses.count_documents(
+                {"document_id": DOC, "excluded_from_ai": True, "is_authorised_for_ai": True}) == 0
+
+            # A second proposal does not silently replace a confirmed structure.
+            again = await env.call("POST", f"/contracts/{DOC}/structure/propose")
+            assert again.status_code == 409
+
+    _run(scenario)
+
+
+def test_a_corrected_map_is_confirmed_and_a_page_placed_twice_is_refused(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            twice = [{"kind": "general_conditions", "page_start": 1, "page_end": 6},
+                     {"kind": "special_conditions", "part": "1", "page_start": 6, "page_end": 10}]
+            refused = await env.call("POST", f"/contracts/{DOC}/structure/confirm",
+                                     json={"reason": REASON, "sections": twice})
+            assert refused.status_code == 409 and "two sections" in refused.json()["detail"]
+            beyond = [{"kind": "general_conditions", "page_start": 1, "page_end": 40}]
+            assert (await env.call("POST", f"/contracts/{DOC}/structure/confirm",
+                                   json={"reason": REASON, "sections": beyond})).status_code == 409
+            unknown = [{"kind": "annexure", "page_start": 1, "page_end": 2}]
+            assert (await env.call("POST", f"/contracts/{DOC}/structure/confirm",
+                                   json={"reason": REASON, "sections": unknown})).status_code == 409
+            assert all(row[2] is None for row in await env.sections_of_rows())
+
+            corrected = [{"kind": "contents", "page_start": 1, "page_end": 3},
+                         {"kind": "general_conditions", "page_start": 4, "page_end": 5},
+                         {"kind": "special_conditions", "part": "1", "part_scope": "civil works",
+                          "page_start": 7, "page_end": 8}]
+            response = await env.call("POST", f"/contracts/{DOC}/structure/confirm",
+                                      json={"reason": REASON, "sections": corrected})
+            assert response.status_code == 200, response.text
+            rows = {(r[0], r[1]): r for r in await env.sections_of_rows()}
+            assert rows[("1.4", 8)][2:4] == ("special_conditions", "1")
+            # Pages 9 and 10 are in no section: unclassified, not guessed.
+            assert rows[("8.5", 10)][2:4] == ("unclassified", None)
+            stored = (await env.call("GET", f"/contracts/{DOC}/structure")).json()
+            assert stored["structure"]["status"] == "confirmed" and len(stored["structure"]["sections"]) == 3
+            assert {i["special_conditions_part"] for i in stored["special_condition_items"]} == {"1"}
+
+    _run(scenario)
+
+
+def test_an_item_is_evidence_only_once_a_super_admin_has_verified_its_reading(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await env.call("POST", f"/contracts/{DOC}/structure/propose")
+            assert (await env.call("POST", f"/contracts/{DOC}/structure/confirm", json={"reason": REASON})
+                    ).status_code == 200
+            item = await env.db.contract_clause_modifications.find_one(
+                {"special_conditions_part": "1", "base_clause_no": "8.5"})
+            assert item["verified"] is False and item["page_start"] == 7
+            assert "0.05 percent per day" in item["text"]
+            assert item["effect_phrase"] == "First paragraph of Clause 8.5 of GCC is replaced by the following:"
+
+            body = {"modification_id": item["modification_id"], "reason": REASON}
+            assert (await env.call("POST", "/contract-structure/items/verify", "client", json=body)
+                    ).status_code in (403, 409)
+            assert (await env.call("POST", "/contract-structure/items/verify", json=body,
+                                   org=OTHER_ORG, project=OTHER_PROJECT)).status_code in (403, 404)
+            done = await env.call("POST", "/contract-structure/items/verify", json=body)
+            assert done.status_code == 200, done.text
+            assert done.json()["verified"] is True and done.json()["verified_by"] == "user-superadmin"
+
+            # Item 4 gives wording and no word for what it does to Clause 14.1.
+            unstated = await env.db.contract_clause_modifications.find_one({"base_clause_no": "14.1"})
+            body = {"modification_id": unstated["modification_id"], "reason": REASON}
+            refused = await env.call("POST", "/contract-structure/items/verify", json=body)
+            assert refused.status_code == 409 and "does not say" in refused.json()["detail"]
+            assert (await env.call("POST", "/contract-structure/items/verify", json={**body, "effect": "rewrites"})
+                    ).status_code == 409
+            stated = await env.call("POST", "/contract-structure/items/verify", json={**body, "effect": "supplements"})
+            assert stated.status_code == 200 and stated.json()["effect_set_by_person"] is True
+            assert (await env.call("POST", "/contract-structure/items/verify",
+                                   json={"modification_id": "no-such-item", "reason": REASON})).status_code == 404
+
+            # Confirming again keeps a verification whose item is unchanged.
+            assert (await env.call("POST", f"/contracts/{DOC}/structure/confirm", json={"reason": REASON})
+                    ).status_code == 200
+            kept = await env.db.contract_clause_modifications.find_one({"modification_id": item["modification_id"]})
+            assert kept["verified"] is True
+            assert await env.db.contract_clause_modifications.count_documents({"verified": True}) == 2
+
+    _run(scenario)
+
+
+def test_the_order_of_priority_is_recorded_per_project_as_the_contract_states_it(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            assert (await env.call("GET", "/contract-structure/precedence-profile")).json() == {"profile": None}
+            assert (await env.call("PUT", "/contract-structure/precedence-profile", "client", json=PROFILE)
+                    ).status_code in (403, 409)
+            assert (await env.call("PUT", "/contract-structure/precedence-profile", None, json=PROFILE)
+                    ).status_code == 401
+            placed_twice = {**PROFILE, "entries": [
+                {"label": "(k)", "name": "SCC", "document_classes": ["special_conditions"]},
+                {"label": "(l)", "name": "GCC", "document_classes": ["special_conditions"]}]}
+            refused = await env.call("PUT", "/contract-structure/precedence-profile", json=placed_twice)
+            assert refused.status_code == 409 and "placed twice" in refused.json()["detail"]
+            two_rules = {**PROFILE, "discipline_rules": [
+                {"discipline": "civil", "special_conditions_part": "1"},
+                {"discipline": "Civil", "special_conditions_part": "2"}]}
+            assert (await env.call("PUT", "/contract-structure/precedence-profile", json=two_rules)).status_code == 409
+            assert await env.db.contract_precedence_profiles.count_documents({}) == 0
+
+            saved = await env.call("PUT", "/contract-structure/precedence-profile", json=PROFILE)
+            assert saved.status_code == 200, saved.text
+            profile = (await env.call("GET", "/contract-structure/precedence-profile")).json()["profile"]
+            assert [e["label"] for e in profile["entries"]] == ["(a)", "(b)", "(g)", "(k)", "(l)"]
+            assert profile["confirmed"] is True and profile["confirmed_by"] == "user-superadmin"
+            assert profile["revision"] == 1 and profile["project_id"] == PROJECT
+            # Another project has none: the order is this project's, not a rule for all.
+            assert await env.db.contract_precedence_profiles.count_documents({"project_id": OTHER_PROJECT}) == 0
+            event = await env.db.audit_events.find_one({"action": "contract_structure.precedence_profile_saved"})
+            assert event and event["after"]["entries"] == ["(a)", "(b)", "(g)", "(k)", "(l)"]
+
+    _run(scenario)
+
+
+def test_the_clause_check_reports_each_part_separately_and_asks_for_review(monkeypatch) -> None:
+    from rbac_backend.models.letter_drafting import CitedClauseEvaluation, IncomingLetterAnalysis
+    from rbac_backend.services.letter_drafting.clause_checker import ClauseCheckingAgent
+
+    async def check(env: Env, *numbers: str) -> Dict[str, Any]:
+        analysis = IncomingLetterAnalysis(
+            subject="Liquidated damages for delay", main_request="Levy of liquidated damages for delay in completion",
+            cited_clause_evaluations=[CitedClauseEvaluation(clause_number=n) for n in numbers])
+        result = await ClauseCheckingAgent(env.db).enrich(analysis, ORG, PROJECT)
+        return {e.clause_number: e for e in result.cited_clause_evaluations}
+
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await env.call("POST", f"/contracts/{DOC}/structure/propose")
+            # Proposed only: nothing of the proposal reaches the clause check.
+            await env.db.contract_clauses.update_many({"document_id": DOC}, {"$set": {"is_authorised_for_ai": True}})
+            before = (await check(env, "GCC 8.5"))["GCC 8.5"]
+            assert before.special_conditions == []
+
+            await env.call("POST", f"/contracts/{DOC}/structure/confirm", json={"reason": REASON})
+            await env.db.contract_clauses.update_many(
+                {"document_id": DOC, "excluded_from_ai": {"$ne": True}}, {"$set": {"is_authorised_for_ai": True}})
+            part1 = await env.db.contract_clause_modifications.find_one(
+                {"special_conditions_part": "1", "base_clause_no": "8.5"})
+            await env.call("POST", "/contract-structure/items/verify",
+                           json={"modification_id": part1["modification_id"], "reason": REASON})
+
+            found = await check(env, "GCC 8.5", "17.7", "1.5")
+            ld = found["GCC 8.5"]
+            assert ld.exists_in_contract is True and ld.legal_or_commercial_review_required is True
+            # The quote is the General Conditions wording, not a contents line.
+            assert [(e["part"], e["status"], e["base_text_applies"]) for e in ld.special_conditions] == [
+                ("1", "partially_modified", True), ("2", "substituted", False)]
+            assert ld.special_conditions[0]["items"][0]["verified"] is True
+            assert ld.special_conditions[1]["items"][0]["verified"] is False
+            assert "item 1 has not been verified" in ld.special_conditions[1]["review_reasons"]
+            assert "0.05 percent per day" in ld.special_conditions[0]["items"][0]["wording"]
+            assert "0.1 percent per week" in ld.special_conditions[1]["items"][0]["wording"]
+            comment = ld.drafter_comment or ""
+            assert "SCC Part 1" in comment and "SCC Part 2" in comment and "not verified" in comment
+            assert "no order of priority is configured" in comment
+
+            deleted = found["17.7"]
+            assert [(e["part"], e["status"]) for e in deleted.special_conditions] == [("2", "deleted")]
+            assert found["1.5"].special_conditions == [] and found["1.5"].exists_in_contract is True
+
+            assert (await env.call("PUT", "/contract-structure/precedence-profile", json=PROFILE)).status_code == 200
+            ld = (await check(env, "GCC 8.5"))["GCC 8.5"]
+            assert ("Order of priority (GCC Sub-Clause 1.5, Volume 2, page 4): (k) Special Conditions of Contract "
+                    "rank above (l) General Conditions of Contract.") in (ld.drafter_comment or "")
+            assert [e["part_scope"] for e in ld.special_conditions] == ["civil works", "E&M works"]
+
+    _run(scenario)
+
+
+def test_a_reindex_keeps_the_sections_a_person_confirmed(monkeypatch) -> None:
+    from rbac_backend.services.contract_clause.structure_service import reapply_confirmed_structure
+
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            assert await reapply_confirmed_structure(env.db, DOC) is None
+            await env.call("POST", f"/contracts/{DOC}/structure/propose")
+            assert await reapply_confirmed_structure(env.db, DOC) is None  # a proposal is not applied
+            await env.call("POST", f"/contracts/{DOC}/structure/confirm", json={"reason": REASON})
+            # A re-index writes records afresh, without sections.
+            await env.db.contract_clauses.update_many(
+                {"document_id": DOC}, {"$unset": {"contract_section": "", "special_conditions_part": "",
+                                                  "excluded_from_ai": ""}})
+            counts = await reapply_confirmed_structure(env.db, DOC)
+            assert counts == {"contents": 3, "general_conditions": 4, "special_conditions": 5, "schedule": 1}
+            assert await env.db.contract_clauses.count_documents({"document_id": DOC, "excluded_from_ai": True}) == 3
+
+    _run(scenario)
+
+
+def test_drafting_gets_verified_items_per_part_and_a_warning_for_the_rest(monkeypatch) -> None:
+    from rbac_backend.services.letter_drafting.context import DraftContextBuilder
+
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await env.call("POST", f"/contracts/{DOC}/structure/propose")
+            await env.call("POST", f"/contracts/{DOC}/structure/confirm", json={"reason": REASON})
+            builder = DraftContextBuilder.__new__(DraftContextBuilder)
+            builder.db = env.db
+
+            warnings: List[str] = []
+            sources = await builder._special_condition_sources(["8.5", "1.5"], ORG, PROJECT, [DOC], warnings)
+            assert sources == []  # nothing verified yet: nothing is evidence
+            assert len(warnings) == 2 and all("has not been verified" in w and "Clause 8.5" in w for w in warnings)
+            assert {w.split(" item")[0] for w in warnings} == {"SCC Part 1", "SCC Part 2"}
+
+            for part in ("1", "2"):
+                item = await env.db.contract_clause_modifications.find_one(
+                    {"special_conditions_part": part, "base_clause_no": "8.5"})
+                done = await env.call("POST", "/contract-structure/items/verify",
+                                      json={"modification_id": item["modification_id"], "reason": REASON})
+                assert done.status_code == 200, done.text
+            warnings = []
+            sources = await builder._special_condition_sources(["8.5"], ORG, PROJECT, [DOC], warnings)
+            assert [(s.metadata["special_conditions_part"], s.metadata["effect"], s.page_numbers) for s in sources] == [
+                ("1", "partially_modifies", [7]), ("2", "substitutes", [10])]
+            assert "0.05 percent per day" in sources[0].text and "0.1 percent per week" in sources[1].text
+            assert sources[0].label.startswith("SCC Part 1 (for Civil works")
+            # Two parts amend the clause: kept apart, and the drafter is told so.
+            assert len(warnings) == 1 and "evaluate each part separately" in warnings[0]
+
+            # A document outside the eligible set contributes nothing.
+            assert await builder._special_condition_sources(["8.5"], ORG, PROJECT, [OTHER_DOC], []) == []
+
+            # A contents line is not a provision and cannot be marked verified.
+            contents_row = await env.db.contract_clauses.find_one({"document_id": DOC, "page_start": 3})
+            refused = await env.call("PATCH", f"/contracts/clauses/{contents_row['clause_uid']}",
+                                     json={"mark_verified": True})
+            assert refused.status_code == 409 and "not a provision" in refused.json()["detail"]
+
+    _run(scenario)

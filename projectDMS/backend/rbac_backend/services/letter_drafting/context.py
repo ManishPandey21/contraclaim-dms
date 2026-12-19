@@ -333,7 +333,9 @@ class DraftContextBuilder:
                     "document_id": {"$in": eligible},
                 }
             ).limit(60)
-            records = [doc async for doc in cursor]
+            # A cover or contents line of a file whose structure is confirmed
+            # is not a provision, whatever its authorisation flag says.
+            records = [doc async for doc in cursor if not doc.get("excluded_from_ai")]
         except Exception as exc:
             warnings.append(f"Clause record retrieval skipped: {exc}")
             return []
@@ -380,9 +382,105 @@ class DraftContextBuilder:
                     metadata={
                         "clause_uid": record.get("clause_uid"),
                         "document_type": record.get("document_type"),
+                        "contract_section": record.get("contract_section"),
+                        "special_conditions_part": record.get("special_conditions_part"),
                         "structured": True,
                     },
                 )
+            )
+        sources.extend(
+            await self._special_condition_sources(
+                [str(s.clause_number) for s in sources if s.clause_number],
+                org_id,
+                project_id,
+                eligible,
+                warnings,
+            )
+        )
+        return sources
+
+    async def _special_condition_sources(
+        self,
+        clause_numbers: List[str],
+        org_id: str,
+        project_id: str,
+        eligible: List[str],
+        warnings: List[str],
+    ) -> List[SourceEvidence]:
+        """The Special Conditions items that touch the clauses just selected.
+
+        A General Conditions clause is not offered to the drafter without the
+        items that amend it. Each part's item is its own source, with its own
+        wording and pages: two parts amending one clause are never joined, and
+        neither is placed above the other. Only an item a person has verified
+        is evidence; an unverified one is named in a warning so that it is
+        checked by hand rather than silently left out.
+        """
+        from ..contract_clause.structure_service import load_modifications
+
+        if not clause_numbers:
+            return []
+        try:
+            found = await load_modifications(
+                self.db, org_id, project_id, clause_numbers, document_ids=eligible
+            )
+        except Exception as exc:
+            warnings.append(f"Special Conditions for the selected clauses could not be read: {exc}")
+            return []
+        sources: List[SourceEvidence] = []
+        seen: set = set()
+        for number, items in found.items():
+            for item in items:
+                part = item.get("special_conditions_part")
+                name = f"SCC Part {part}" if part else "Special Conditions"
+                ref = f"{name} item {item.get('item_no')} (page {item.get('page_start')})"
+                if not item.get("verified"):
+                    warnings.append(
+                        f"{ref} touches Clause {number} but its reading has not been verified; "
+                        "check the Special Conditions wording by hand before relying on Clause "
+                        f"{number}."
+                    )
+                    continue
+                key = str(item.get("modification_id"))
+                if key in seen:
+                    continue
+                seen.add(key)
+                effect = str(item.get("effect") or "").replace("_", " ")
+                scope = f" ({item['part_scope']})" if item.get("part_scope") else ""
+                text = condense_text(item.get("text"), 1000)
+                pages = [p for p in [item.get("page_start"), item.get("page_end")] if p]
+                sources.append(
+                    SourceEvidence(
+                        source_id=f"special_condition:{key}",
+                        source_type="contract_clause",
+                        allowed_use="clause",
+                        organization_id=org_id,
+                        project_id=project_id,
+                        label=f"{name}{scope} item {item.get('item_no')}: {effect} GCC Clause {number}",
+                        text=text,
+                        snippet=condense_text(text, 300),
+                        document_id=str(item.get("document_id") or "") or None,
+                        clause_number=number,
+                        clause_title=item.get("title"),
+                        page_numbers=sorted(set(int(p) for p in pages)),
+                        score=1.0,
+                        metadata={
+                            "modification_id": key,
+                            "contract_section": "special_conditions",
+                            "special_conditions_part": part,
+                            "part_scope": item.get("part_scope"),
+                            "effect": item.get("effect"),
+                            "effect_phrase": item.get("effect_phrase"),
+                            "modifies_clause": number,
+                            "structured": True,
+                        },
+                    )
+                )
+        if len({s.metadata.get("special_conditions_part") for s in sources}) > 1:
+            warnings.append(
+                "More than one part of the Special Conditions amends the selected clauses. "
+                "Apply the part that governs the work concerned; where the matter concerns "
+                "both, evaluate each part separately and refer any conflict for contractual review."
             )
         return sources
 

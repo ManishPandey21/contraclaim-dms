@@ -33,6 +33,7 @@ _ROW_FIELDS = (
     "is_superseded", "superseded_by_clause_id", "is_authorised_for_ai",
     "embedding_status", "human_review_required", "manually_edited",
     "verified_by", "linked_clause_no", "table_title", "table_type", "table_rows",
+    "contract_section", "special_conditions_part", "section_label", "excluded_from_ai",
 )
 
 
@@ -100,6 +101,11 @@ class ClauseIndexService:
         if clause_title is not None:
             updates["clause_title"] = clause_title
         if mark_verified:
+            if clause.get("excluded_from_ai"):
+                raise ClauseAuthorisationError(
+                    "This line is on a cover or contents page of the document; it is not a provision "
+                    "and cannot be authorised for AI use"
+                )
             updates.update(
                 quality_status="validated",
                 human_review_required=False,
@@ -152,12 +158,29 @@ class ClauseIndexService:
                 "This document is held, quarantined or deleted; its clauses cannot be authorised for AI use"
             )
 
+        # A file whose division into General and Special Conditions has been
+        # read but not confirmed is not authorised as a whole: its clause
+        # records do not yet say which conditions they belong to.
+        structure = await self.db["contract_document_structures"].find_one({"document_id": document_id})
+        if structure and structure.get("status") != "confirmed":
+            raise ClauseAuthorisationError(
+                "This document's structure (General Conditions, Special Conditions, schedules) is proposed "
+                "but not confirmed; confirm it before authorising its clauses for AI use"
+            )
+
         scope = {"document_id": document_id, "org_id": org_id, "project_id": project_id}
         collection = self.db[self.COLLECTION]
         total = await collection.count_documents(scope)
         if not total:
             raise ClauseAuthorisationError("This document has no clause records; run clause indexing first")
-        pending = {**scope, "is_current": True, "is_authorised_for_ai": {"$ne": True}}
+        # Cover and contents lines are not provisions; a confirmed structure
+        # marks them and they are never authorised.
+        pending = {
+            **scope,
+            "is_current": True,
+            "is_authorised_for_ai": {"$ne": True},
+            "excluded_from_ai": {"$ne": True},
+        }
         now = datetime.utcnow()
         actor_id = getattr(current_user, "id", None)
         result = await collection.update_many(
@@ -183,6 +206,8 @@ class ClauseIndexService:
                 {**scope, "is_current": True, "is_authorised_for_ai": True}
             ),
             "clauses_not_current": await collection.count_documents({**scope, "is_current": {"$ne": True}}),
+            "clauses_excluded": await collection.count_documents({**scope, "excluded_from_ai": True}),
+            "structure_confirmed": bool(structure),
         }
         await AuditEventService(self.db).emit(
             action="contract_clause.document_authorised_for_ai",
