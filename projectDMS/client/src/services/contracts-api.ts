@@ -327,6 +327,14 @@ export interface ClauseRow {
   special_conditions_part?: string | null;
   section_label?: string | null;
   excluded_from_ai?: boolean | null;
+  /** Set where the General Conditions were rebuilt from the page layout of the PDF. */
+  text_reader?: string | null;
+  margin_title?: string | null;
+  heading_only?: boolean | null;
+  /** The reader could not settle where this clause starts; a person checks and verifies it. */
+  start_needs_review?: boolean | null;
+  starts_mid_paragraph?: boolean | null;
+  lines_taken_from_above?: number | null;
 }
 
 export async function listDocumentClauses(
@@ -351,6 +359,7 @@ export interface ClauseDocumentAuthorisation {
   clauses_authorised: number;
   clauses_not_current: number;
   clauses_excluded?: number;
+  clauses_awaiting_start_check?: number;
   structure_confirmed?: boolean;
 }
 
@@ -399,6 +408,26 @@ export interface ContractStructure {
   proposed_items?: Array<Omit<SpecialConditionItem, "modification_id">>;
   confirmed_at?: string | null;
   confirmation_reason?: string | null;
+  general_conditions_rebuild?: {
+    reader: string;
+    rebuilt_at?: string | null;
+    clauses_read: number;
+    clauses_needing_start_review: number;
+  } | null;
+}
+
+export interface GeneralConditionsRebuildSummary {
+  reader: string;
+  pages: number[][];
+  clauses_read: number;
+  records: Record<string, number>;
+  earlier_records_retired: number;
+  earlier_records_kept_human_reviewed: number;
+  clauses_needing_start_review: number;
+  clauses_starting_mid_paragraph: string[];
+  clauses_with_lines_taken_from_above: string[];
+  heading_only_clauses: string[];
+  unplaced_words_by_page: Record<string, string[]>;
 }
 
 export interface ContractStructureView {
@@ -426,6 +455,19 @@ export async function confirmContractStructure(
   sections?: ContractSection[],
 ): Promise<Record<string, unknown>> {
   const { data } = await api.post(`/contracts/${documentId}/structure/confirm`, { reason, sections });
+  return data;
+}
+
+/**
+ * Super Admin: rebuild the General Conditions clause records from the page
+ * layout of the stored PDF. Earlier records are retired, not deleted, and
+ * nothing is authorised for AI.
+ */
+export async function rebuildGeneralConditions(
+  documentId: string,
+  reason: string,
+): Promise<GeneralConditionsRebuildSummary> {
+  const { data } = await api.post(`/contracts/${documentId}/structure/rebuild-general-conditions`, { reason });
   return data;
 }
 

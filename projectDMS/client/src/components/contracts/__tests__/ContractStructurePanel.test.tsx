@@ -9,6 +9,7 @@ const api = vi.hoisted(() => ({
   confirmContractStructure: vi.fn(),
   verifySpecialConditionItem: vi.fn(),
   savePrecedenceProfile: vi.fn(),
+  rebuildGeneralConditions: vi.fn(),
 }));
 
 vi.mock("@/services/contracts-api", () => api);
@@ -99,6 +100,41 @@ describe("ContractStructurePanel", () => {
     render(<ContractStructurePanel documentId="doc" />);
     expect(await screen.findByText("Verified")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Verify" })).toBeNull();
+  });
+
+  it("rebuilds the General Conditions only with a reason and lists the clauses to check", async () => {
+    api.getContractStructure.mockResolvedValue(view("confirmed"));
+    api.rebuildGeneralConditions.mockResolvedValue({
+      clauses_read: 348,
+      records: 348,
+      pages: [[7, 95]],
+      earlier_records_retired: 207,
+      earlier_records_kept_human_reviewed: 0,
+      clauses_needing_start_review: 3,
+      clauses_starting_mid_paragraph: ["11.3.1", "13.2.6"],
+      clauses_with_lines_taken_from_above: ["11.3"],
+      heading_only_clauses: 17,
+      unplaced_words_by_page: {},
+    });
+    render(<ContractStructurePanel documentId="doc" />);
+    const rebuild = (await screen.findByRole("button", {
+      name: "Rebuild General Conditions from the PDF",
+    })) as HTMLButtonElement;
+    expect(rebuild.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Reason for this decision"), { target: { value: REASON } });
+    fireEvent.click(rebuild);
+    await waitFor(() => expect(api.rebuildGeneralConditions).toHaveBeenCalledWith("doc", REASON));
+    const result = await screen.findByTestId("gcc-rebuild-result");
+    expect(result.textContent).toContain("348 clauses read on pages 7 to 95");
+    expect(result.textContent).toContain("11.3.1, 13.2.6");
+    expect(result.textContent).toContain("11.3.");
+  });
+
+  it("does not offer the rebuild before the structure is confirmed", async () => {
+    api.getContractStructure.mockResolvedValue(view("proposed"));
+    render(<ContractStructurePanel documentId="doc" />);
+    await screen.findByRole("button", { name: "Confirm structure" });
+    expect(screen.queryByTestId("gcc-rebuild")).toBeNull();
   });
 
   it("saves the order of priority with the contract's own markers, gaps kept", async () => {

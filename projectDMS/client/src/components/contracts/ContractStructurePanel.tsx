@@ -5,6 +5,8 @@ import { toast } from "sonner";
 import { Loader2, Plus, Trash2 } from "lucide-react";
 import {
   confirmContractStructure,
+  rebuildGeneralConditions,
+  type GeneralConditionsRebuildSummary,
   getContractStructure,
   getPrecedenceProfile,
   proposeContractStructure,
@@ -63,6 +65,7 @@ const ContractStructurePanel: React.FC<Props> = ({ documentId, onOpenPage, onCha
   const [rulesText, setRulesText] = useState("");
   const [discrepancyRule, setDiscrepancyRule] = useState("");
   const [profileConfirmed, setProfileConfirmed] = useState(false);
+  const [rebuilt, setRebuilt] = useState<GeneralConditionsRebuildSummary | null>(null);
 
   const reasonOk = reason.trim().length >= MIN_REASON;
 
@@ -111,6 +114,12 @@ const ContractStructurePanel: React.FC<Props> = ({ documentId, onOpenPage, onCha
   const onConfirm = () =>
     run("confirm", "Structure confirmed", async () => {
       await confirmContractStructure(documentId, reason.trim(), sections);
+      onChanged?.();
+    });
+
+  const onRebuild = () =>
+    run("rebuild", "General Conditions clause records rebuilt", async () => {
+      setRebuilt(await rebuildGeneralConditions(documentId, reason.trim()));
       onChanged?.();
     });
 
@@ -300,6 +309,59 @@ const ContractStructurePanel: React.FC<Props> = ({ documentId, onOpenPage, onCha
               been filled in for {missing.length === 1 ? "it" : "them"}.
             </p>
           ))}
+        </div>
+      )}
+
+      {structure?.status === "confirmed" && structure.sections.some((s) => s.kind === "general_conditions") && (
+        <div className="space-y-2 rounded-md border p-3 text-sm" data-testid="gcc-rebuild">
+          <p className="font-medium">General Conditions clause text</p>
+          <p className="text-muted-foreground">
+            Where the General Conditions are printed with titles in the margin, the clause records can be rebuilt
+            from the page layout of the PDF, so that margin titles stay out of the wording. Earlier records of
+            those pages are retired, not deleted. Nothing is authorised for AI by this step. The reason above is
+            recorded.
+          </p>
+          {structure.general_conditions_rebuild && !rebuilt && (
+            <p>
+              Rebuilt earlier: {structure.general_conditions_rebuild.clauses_read} clauses,{" "}
+              {structure.general_conditions_rebuild.clauses_needing_start_review} needing a check of where they
+              start.
+            </p>
+          )}
+          <Button size="sm" variant="outline" disabled={!reasonOk || busy !== null} onClick={onRebuild}>
+            {busy === "rebuild" ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+            Rebuild General Conditions from the PDF
+          </Button>
+          {rebuilt && (
+            <div className="space-y-1" data-testid="gcc-rebuild-result">
+              <p>
+                {rebuilt.clauses_read} clauses read on pages{" "}
+                {rebuilt.pages.map(([from, to]) => `${from} to ${to}`).join(", ")}.{" "}
+                {rebuilt.earlier_records_retired} earlier records retired
+                {rebuilt.earlier_records_kept_human_reviewed
+                  ? `, ${rebuilt.earlier_records_kept_human_reviewed} kept because a person had reviewed them`
+                  : ""}
+                .
+              </p>
+              {rebuilt.clauses_starting_mid_paragraph.length > 0 && (
+                <p className="text-amber-700">
+                  The page does not settle where these clauses start; check them against the printed page:{" "}
+                  {rebuilt.clauses_starting_mid_paragraph.join(", ")}.
+                </p>
+              )}
+              {rebuilt.clauses_with_lines_taken_from_above.length > 0 && (
+                <p className="text-amber-700">
+                  The number is printed below the first line of these clauses; their start was taken from the
+                  lines above and should be checked: {rebuilt.clauses_with_lines_taken_from_above.join(", ")}.
+                </p>
+              )}
+              {Object.keys(rebuilt.unplaced_words_by_page).length > 0 && (
+                <p className="text-amber-700">
+                  Words that could not be placed on page {Object.keys(rebuilt.unplaced_words_by_page).join(", ")}.
+                </p>
+              )}
+            </div>
+          )}
         </div>
       )}
 

@@ -51,6 +51,18 @@ describe("ClauseIndexTab: authorise a document for AI", () => {
     expect(await screen.findByText(/2 clause records, 1 authorised/)).toBeTruthy();
   });
 
+  it("marks a clause whose start a person must check", async () => {
+    api.listDocumentClauses.mockResolvedValue({
+      document_id: "doc-1",
+      count: 2,
+      clauses: [clause("8.1", false), { ...clause("11.3", false), start_needs_review: true, starts_mid_paragraph: true }],
+    });
+    render(<ClauseIndexTab documentId="doc-1" />);
+    const marks = await screen.findAllByText("Check where it starts");
+    expect(marks).toHaveLength(1);
+    expect(marks[0].getAttribute("title")).toMatch(/inside a running paragraph/);
+  });
+
   it("sends nothing until a reason of ten characters is given", async () => {
     render(<ClauseIndexTab documentId="doc-1" />);
     fireEvent.click(await screen.findByRole("button", { name: /Authorise document for AI/ }));

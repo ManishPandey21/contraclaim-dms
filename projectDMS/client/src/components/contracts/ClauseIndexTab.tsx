@@ -157,7 +157,11 @@ const ClauseIndexTab: React.FC<Props> = ({ documentId, onOpenPage }) => {
     authoriseDocumentClauses(documentId, reason)
       .then((result) => {
         toast.success("Document authorised for AI use", {
-          description: `${result.clauses_authorised} of ${result.clauses_total} clauses are now authorised.`,
+          description:
+            `${result.clauses_authorised} of ${result.clauses_total} clauses are now authorised.` +
+            (result.clauses_awaiting_start_check
+              ? ` ${result.clauses_awaiting_start_check} were left out: check where each starts and verify it by itself.`
+              : ""),
         });
         setAuthoriseReason(null);
         return load();
@@ -362,6 +366,18 @@ const ClauseIndexTab: React.FC<Props> = ({ documentId, onOpenPage }) => {
                         : "Validated"
                       : "Needs review"}
                   </Badge>
+                  {row.start_needs_review ? (
+                    <div
+                      className="mt-1 text-xs text-amber-700"
+                      title={
+                        row.starts_mid_paragraph
+                          ? "In the PDF this clause number stands inside a running paragraph. Compare the wording with the page before verifying."
+                          : "The first lines of this clause were taken from above its number in the PDF. Compare the wording with the page before verifying."
+                      }
+                    >
+                      Check where it starts
+                    </div>
+                  ) : null}
                 </TableCell>
                 <TableCell>
                   <div className="flex items-center justify-end gap-1">

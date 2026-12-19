@@ -531,3 +531,221 @@ def test_drafting_gets_verified_items_per_part_and_a_warning_for_the_rest(monkey
             assert refused.status_code == 409 and "not a provision" in refused.json()["detail"]
 
     _run(scenario)
+
+
+# --------------------------------------------------------------------------- #
+# General Conditions rebuilt from the page layout of the stored PDF
+# --------------------------------------------------------------------------- #
+def _margin_pdf(path: str) -> None:
+    """A ten-page PDF whose pages 4 and 5 are printed like real General
+    Conditions: a running header, bold margin titles, bold numbers, wording."""
+    from reportlab.pdfgen import canvas
+
+    pdf = canvas.Canvas(path, pagesize=(595.22, 842))
+
+    def header() -> None:
+        pdf.setFont("Helvetica", 9)
+        for i in range(4):
+            pdf.drawString(64.9, 812 - 11 * i, "KNPCC-00 Design and Construction of a Tunnel and four stations")
+
+    def line(y: float, wording: str = "", number: str = "", title: str = "", bold_wording: bool = False) -> None:
+        if title:
+            pdf.setFont("Helvetica-Bold", 10)
+            pdf.drawString(62.2, y, title)
+        if number:
+            pdf.setFont("Helvetica-Bold", 10)
+            pdf.drawString(150.7, y, number)
+        if wording:
+            pdf.setFont("Helvetica-Bold" if bold_wording else "Helvetica", 10)
+            pdf.drawString(196.2, y, wording)
+
+    for _ in range(3):
+        pdf.setFont("Helvetica", 10)
+        pdf.drawString(200, 600, "front matter")
+        pdf.showPage()
+    header()
+    line(750, "DEFINITIONS", number="1", bold_wording=True)
+    line(724, "The documents forming the Contract are to be taken as", number="1.5", title="Priority of")
+    line(710, "mutually explanatory of one another. If there is an", title="Documents")
+    line(696, "ambiguity the Engineer shall issue a clarification.")
+    line(670, "The priority of the documents shall be as stated in")
+    line(656, "the Contract Agreement and its attachments,")
+    pdf.showPage()
+    header()
+    line(750, "returned as specified in the")
+    line(736, "Special Conditions of Contract.")
+    line(710, "If the Contractor fails to complete within the Time for", number="8.5", title="Liquidated")
+    line(696, "Completion, he shall pay liquidated damages for the delay.", title="Damages")
+    line(670, "The Works shall be taken over by the Employer when they", number="9.1", title="Taking Over")
+    line(656, "have been completed in accordance with the Contract.")
+    line(630, "Disputes shall first be referred to conciliation before", number="17.7", title="Conciliation")
+    line(616, "any reference to arbitration is made by either Party.")
+    pdf.showPage()
+    for _ in range(5):
+        pdf.setFont("Helvetica", 10)
+        pdf.drawString(200, 600, "later pages")
+        pdf.showPage()
+    pdf.save()
+
+
+def test_general_conditions_are_rebuilt_from_the_page_layout_only_on_a_super_admins_word(
+    monkeypatch, tmp_path
+) -> None:
+    pytest.importorskip("reportlab")
+    pytest.importorskip("pdfplumber")
+    pdf_path = str(tmp_path / "volume-2.pdf")
+    _margin_pdf(pdf_path)
+    url = f"/contracts/{DOC}/structure/rebuild-general-conditions"
+
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await env.db.documents.update_one(
+                {"_id": ObjectId(DOC)}, {"$set": {"filepath_local": pdf_path, "filename": "volume-2.pdf"}})
+            # A person verified one General Conditions record: it is theirs.
+            await env.db.contract_clauses.update_one(
+                {"document_id": DOC, "clause_no": "9.1", "page_start": 5},
+                {"$set": {"verified_by": "user-superadmin", "manually_edited": True}})
+
+            await env.call("POST", f"/contracts/{DOC}/structure/propose")
+            early = await env.call("POST", url, json={"reason": REASON})
+            assert early.status_code == 409 and "Confirm" in early.text  # proposed is not confirmed
+            assert (await env.call("POST", f"/contracts/{DOC}/structure/confirm", json={"reason": REASON})
+                    ).status_code == 200
+            before = await env.db.contract_clauses.count_documents({"document_id": DOC})
+
+            for name in ("client", None):
+                refused = await env.call("POST", url, name, json={"reason": REASON})
+                assert refused.status_code in (401, 403, 409), refused.text
+            assert (await env.call("POST", url, json={"reason": "short"})).status_code == 422
+            assert await env.db.contract_clauses.count_documents({"document_id": DOC}) == before
+            assert await env.db.contract_clauses.count_documents({"text_reader": "margin_layout"}) == 0
+
+            response = await env.call("POST", url, json={"reason": REASON})
+            assert response.status_code == 200, response.text
+            body = response.json()
+            assert body["reader"] == "margin_layout" and body["pages"] == [[4, 5]]
+            assert body["clauses_read"] == 5
+            assert body["records"]["inserted"] == 5 and body["records"]["kept_human_reviewed"] == 0
+            # Earlier flat-text records of pages 4-5: three retired, the verified one kept.
+            assert body["earlier_records_retired"] == 3 and body["earlier_records_kept_human_reviewed"] == 1
+            assert body["unplaced_words_by_page"] == {}
+
+            new = {row["clause_no"]: row async for row in env.db.contract_clauses.find(
+                {"document_id": DOC, "text_reader": "margin_layout"})}
+            assert sorted(new) == ["1", "1.5", "17.7", "8.5", "9.1"]
+            priority = new["1.5"]
+            assert priority["clause_title"] == "Priority of Documents"
+            assert priority["margin_title"] == "Priority of Documents"
+            assert priority["cleaned_text"].startswith("The documents forming the Contract are to be taken as\nmutually")
+            assert "Priority of" not in priority["cleaned_text"] and "Documents" not in priority["cleaned_text"]
+            # The wording runs over the page; the running header is not in it.
+            assert priority["cleaned_text"].endswith("returned as specified in the\nSpecial Conditions of Contract.")
+            assert (priority["page_start"], priority["page_end"]) == (4, 5)
+            assert "KNPCC-00" not in priority["cleaned_text"]
+            assert new["8.5"]["clause_title"] == "Liquidated Damages"
+            assert new["1"]["clause_title"] == "DEFINITIONS"
+            for row in new.values():
+                assert row["contract_section"] == "general_conditions" and row["is_current"] is True
+                assert row["is_authorised_for_ai"] is False and row["excluded_from_ai"] is False
+
+            retired = [row async for row in env.db.contract_clauses.find({"retired_by_reader": "margin_layout"})]
+            assert sorted((r["clause_no"], r["page_start"]) for r in retired) == [("1.5", 4), ("17.7", 5), ("8.5", 5)]
+            assert all(r["is_current"] is False and r["is_authorised_for_ai"] is False for r in retired)
+            kept = await env.db.contract_clauses.find_one({"clause_uid": f"{DOC}-9.1-p5"})
+            assert kept["is_current"] is True and "retired_by_reader" not in kept
+            # Contents, Special Conditions and schedule records, and another document, are untouched.
+            assert await env.db.contract_clauses.count_documents(
+                {"document_id": DOC, "page_start": {"$nin": [4, 5]}, "is_current": True}) == 9
+            assert await env.db.contract_clauses.count_documents(
+                {"document_id": OTHER_DOC, "is_current": True, "text_reader": {"$exists": False}}) == 1
+
+            event = await env.db.audit_events.find_one({"action": "contract_structure.general_conditions_rebuilt"})
+            assert event and event["actor_id"] == "user-superadmin" and event["reason"] == REASON
+            structure = await env.db.contract_document_structures.find_one({"document_id": DOC})
+            assert structure["general_conditions_rebuild"]["reader"] == "margin_layout"
+
+            # A later re-index leaves these pages to the rebuild, and the
+            # rebuild run again after it changes nothing.
+            from rbac_backend.services.contract_clause.agent import ClauseChunkingAgent
+            from rbac_backend.services.contract_clause.structure_service import (
+                rebuilt_general_conditions_ranges,
+                rerun_general_conditions_rebuild,
+            )
+
+            assert await rebuilt_general_conditions_ranges(env.db, DOC) == [(4, 5)]
+            assert await rebuilt_general_conditions_ranges(env.db, OTHER_DOC) == []
+            agent = ClauseChunkingAgent(env.db)
+            document = await env.db.documents.find_one({"_id": ObjectId(DOC)})
+            rerun = await rerun_general_conditions_rebuild(
+                env.db, agent, document, agent.scope_for_document(document, DOC))
+            assert rerun and rerun["records"]["unchanged"] == 5 and rerun["earlier_records_retired"] == 0
+            other = await env.db.documents.find_one({"_id": ObjectId(OTHER_DOC)})
+            assert await rerun_general_conditions_rebuild(
+                env.db, agent, other, agent.scope_for_document(other, OTHER_DOC)) is None
+
+            # A person authorises the document; a second rebuild of unchanged
+            # pages then changes no wording and leaves the authorisation.
+            # A clause whose start the reader could not settle is not
+            # authorised with the document; a person verifies it by itself.
+            doubtful = await env.db.contract_clauses.find_one(
+                {"document_id": DOC, "text_reader": "margin_layout", "clause_no": "17.7"})
+            await env.db.contract_clauses.update_one(
+                {"clause_uid": doubtful["clause_uid"]}, {"$set": {"start_needs_review": True}})
+            done = await env.call("POST", f"/contracts/{DOC}/clauses/authorise", json={"reason": REASON})
+            assert done.status_code == 200, done.text
+            assert done.json()["clauses_awaiting_start_check"] == 1
+            held = await env.db.contract_clauses.find_one({"clause_uid": doubtful["clause_uid"]})
+            assert held["is_authorised_for_ai"] is False and held["start_needs_review"] is True
+            listed = await env.call("GET", f"/contracts/{DOC}/clauses")
+            assert [r["clause_no"] for r in listed.json()["clauses"] if r.get("start_needs_review")] == ["17.7"]
+            checked = await env.call(
+                "PATCH", f"/contracts/clauses/{doubtful['clause_uid']}", json={"mark_verified": True})
+            assert checked.status_code == 200, checked.text
+            held = await env.db.contract_clauses.find_one({"clause_uid": doubtful["clause_uid"]})
+            assert held["is_authorised_for_ai"] is True and held["start_needs_review"] is False
+            assert held["start_reviewed_by"] == "user-superadmin"
+            again = await env.call("POST", url, json={"reason": REASON})
+            assert again.status_code == 200, again.text
+            assert again.json()["records"]["unchanged"] == 5 and again.json()["earlier_records_retired"] == 0
+            assert await env.db.contract_clauses.count_documents(
+                {"document_id": DOC, "text_reader": "margin_layout", "is_authorised_for_ai": True}) == 5
+            assert await env.db.contract_clauses.count_documents(
+                {"document_id": DOC, "retired_by_reader": "margin_layout", "is_authorised_for_ai": True}) == 0
+
+    _run(scenario)
+
+
+def test_a_file_without_a_text_layer_or_without_margin_titles_is_left_as_it_is(monkeypatch, tmp_path) -> None:
+    pytest.importorskip("reportlab")
+    from reportlab.pdfgen import canvas
+
+    plain = str(tmp_path / "plain.pdf")
+    pdf = canvas.Canvas(plain, pagesize=(595.22, 842))
+    for _ in range(10):
+        pdf.setFont("Helvetica", 10)
+        for i in range(6):
+            pdf.drawString(72, 760 - 14 * i, "8.5 An ordinary paragraph page without any margin column.")
+        pdf.showPage()
+    pdf.save()
+    url = f"/contracts/{DOC}/structure/rebuild-general-conditions"
+
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await env.call("POST", f"/contracts/{DOC}/structure/propose")
+            await env.call("POST", f"/contracts/{DOC}/structure/confirm", json={"reason": REASON})
+            snapshot = [row async for row in env.db.contract_clauses.find({"document_id": DOC}).sort("clause_uid", 1)]
+
+            missing = await env.call("POST", url, json={"reason": REASON})
+            assert missing.status_code == 409 and "not available" in missing.text
+
+            await env.db.documents.update_one(
+                {"_id": ObjectId(DOC)}, {"$set": {"filepath_local": plain, "filename": "plain.pdf"}})
+            refused = await env.call("POST", url, json={"reason": REASON})
+            assert refused.status_code == 409, refused.text
+
+            after = [row async for row in env.db.contract_clauses.find({"document_id": DOC}).sort("clause_uid", 1)]
+            assert after == snapshot
+            assert await env.db.audit_events.count_documents(
+                {"action": "contract_structure.general_conditions_rebuilt"}) == 0
+
+    _run(scenario)

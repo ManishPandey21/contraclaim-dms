@@ -34,6 +34,8 @@ _ROW_FIELDS = (
     "embedding_status", "human_review_required", "manually_edited",
     "verified_by", "linked_clause_no", "table_title", "table_type", "table_rows",
     "contract_section", "special_conditions_part", "section_label", "excluded_from_ai",
+    "text_reader", "margin_title", "heading_only", "start_needs_review",
+    "starts_mid_paragraph", "lines_taken_from_above",
 )
 
 
@@ -113,6 +115,14 @@ class ClauseIndexService:
                 verified_by=getattr(current_user, "id", None),
                 verified_at=now,
             )
+            if clause.get("start_needs_review"):
+                # The person verifying this record has looked at where the
+                # clause starts; the record keeps what the reader found.
+                updates.update(
+                    start_needs_review=False,
+                    start_reviewed_by=getattr(current_user, "id", None),
+                    start_reviewed_at=now,
+                )
         if is_superseded is not None:
             updates["is_superseded"] = is_superseded
             updates["is_current"] = not is_superseded
@@ -174,12 +184,15 @@ class ClauseIndexService:
         if not total:
             raise ClauseAuthorisationError("This document has no clause records; run clause indexing first")
         # Cover and contents lines are not provisions; a confirmed structure
-        # marks them and they are never authorised.
+        # marks them and they are never authorised. A clause whose start the
+        # page-layout reader could not settle is left for a person to verify
+        # one by one: authorising the document does not vouch for its wording.
         pending = {
             **scope,
             "is_current": True,
             "is_authorised_for_ai": {"$ne": True},
             "excluded_from_ai": {"$ne": True},
+            "start_needs_review": {"$ne": True},
         }
         now = datetime.utcnow()
         actor_id = getattr(current_user, "id", None)
@@ -207,6 +220,9 @@ class ClauseIndexService:
             ),
             "clauses_not_current": await collection.count_documents({**scope, "is_current": {"$ne": True}}),
             "clauses_excluded": await collection.count_documents({**scope, "excluded_from_ai": True}),
+            "clauses_awaiting_start_check": await collection.count_documents(
+                {**scope, "is_current": True, "start_needs_review": True}
+            ),
             "structure_confirmed": bool(structure),
         }
         await AuditEventService(self.db).emit(
