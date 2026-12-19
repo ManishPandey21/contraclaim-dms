@@ -270,6 +270,25 @@ approvals:
     expires_on: "2026-12-31"
     evidence: "This record has effect only through the owner's own merge of it on the release branch; it was merged by the owner."
 
+  # The contract structure release (#163 and #164) adds one line to the CI
+  # must-run step: the contract structure suite that runs against real
+  # MongoDB. This record lets that one file reach release/contraclaim-rc1
+  # through the next release pull request. The baseline is the release this
+  # branch's pointer names; the pointers for the two releases of 18 December
+  # (e6098048 and 1584b5f7) are not recorded yet. Expires 2026-12-31.
+  - id: gov-2026-12-19-contract-structure-release-rc1
+    kind: governance_change
+    scope:
+      paths:
+        - .github/workflows/ci.yml
+    reason: "Add the contract structure suite of #163 to the must-run CI step, in the contract structure release."
+    baseline_sha: a7aa6c454ce887355f5dca8e5f95c814434f6265
+    reviewed_change: "#163 and #164, through the release pull request into release/contraclaim-rc1 that follows this record"
+    approved_by: ManishPandey21
+    approved_on: "2026-12-19"
+    expires_on: "2026-12-31"
+    evidence: "This record has effect only through the owner's own merge of it on the release branch; it was merged by the owner."
+
 # One entry per production release tag: who brings the release back to main,
 # through which PR, and whether that is done. Status:
 #   open      no backport yet
