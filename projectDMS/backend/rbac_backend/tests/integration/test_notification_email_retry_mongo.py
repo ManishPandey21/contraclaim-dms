@@ -141,6 +141,7 @@ async def _notification(
 ) -> Notification:
     """An overdue key-date reminder, stored the way the key-date scan emits it."""
     now = datetime.utcnow()
+    key_date = now - timedelta(days=15)
     milestone = ObjectId()
     await db.key_date_milestones.insert_one(
         {
@@ -148,7 +149,7 @@ async def _notification(
             "title": title,
             "organization_id": ORG,
             "project_id": PROJECT,
-            "current_approved_key_date": now - timedelta(days=5),
+            "current_approved_key_date": key_date,
             "actual_achievement_date": None,
         }
     )
@@ -164,7 +165,7 @@ async def _notification(
         recipients=recipients,
         message="A contract key date has passed and is not achieved.",
         priority="urgent",
-        dedupe_key=f"keydate:{milestone}:overdue:{now.date().isoformat()}",
+        dedupe_key=f"keydate:{milestone}:T+15:{key_date.date().isoformat()}",
         created_at=now,
     )
     # Stored the way NotificationService.emit stores it: Mongo assigns an ObjectId _id.
