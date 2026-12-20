@@ -14,6 +14,7 @@ vi.mock("@/services/contracts-api", () => ({
   regenerateClauseEmbedding: vi.fn(),
   splitClause: vi.fn(),
   mergeClauses: vi.fn(),
+  addMissingClause: vi.fn(),
   runClauseIndexing: vi.fn(),
 }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
