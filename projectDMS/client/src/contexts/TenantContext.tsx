@@ -18,6 +18,20 @@ import { setActiveScope } from "@/services/active-scope";
 const ORGANIZATION_STORAGE_KEY = "org_id";
 const PROJECT_STORAGE_KEY = "proj_id";
 
+/**
+ * Navbar-only sentinels for the two synthetic options offered to the global
+ * roles. They are dropdown values, never ids: they are not persisted, not sent
+ * to the backend and not exposed as `selectedOrganizationId` /
+ * `selectedProjectId`. "All" is the absence of a selection, which the backend
+ * already answers for these roles (no `X-Org-Id` / `X-Proj-Id`: lists span the
+ * principal's entitlement, record-level operations ask for a project).
+ */
+export const ALL_ORGS = "ALL_ORGS";
+export const ALL_PROJECTS = "ALL_PROJECTS";
+
+/** The roles that may select "All Organisations" / "All Projects". */
+const ALL_SCOPE_ROLES = ["superadmin", "superuser"];
+
 type TenantContextValue = {
   organizations: Organization[];
   projects: Project[];
@@ -27,6 +41,12 @@ type TenantContextValue = {
   selectedProjectId: string;
   canSwitchOrganization: boolean;
   canSwitchProject: boolean;
+  /** True for the global roles: the navbar offers the two "All" options. */
+  canSelectAllScope: boolean;
+  /** The organisation dropdown's value: an organisation id, or `ALL_ORGS`. */
+  organizationSelectValue: string;
+  /** The project dropdown's value: a project id, or `ALL_PROJECTS`. */
+  projectSelectValue: string;
   loading: boolean;
   error: string | null;
   selectOrganization: (organizationId: string) => void;
@@ -79,6 +99,7 @@ export function TenantProvider({ children }: React.PropsWithChildren) {
         const persistedOrganizationId = storedValue(ORGANIZATION_STORAGE_KEY);
         const persistedProjectId = storedValue(PROJECT_STORAGE_KEY);
         const isSystemAdmin = nextRoles.includes("superadmin");
+        const mayViewAll = nextRoles.some((role) => ALL_SCOPE_ROLES.includes(role));
 
         const organizationIds = new Set(
           availableOrganizations.map((organization) => String(organization._id)),
@@ -87,13 +108,19 @@ export function TenantProvider({ children }: React.PropsWithChildren) {
           availableProjects.map((project) => [String(project._id), project]),
         );
 
-        const organizationId =
-          (isSystemAdmin && organizationIds.has(persistedOrganizationId)
+        // A global role starts on "All Organisations" / "All Projects" (login
+        // clears the persisted keys) and afterwards keeps whatever it picked:
+        // a persisted organisation, and within it a persisted project or all.
+        const organizationId = mayViewAll
+          ? organizationIds.has(persistedOrganizationId)
             ? persistedOrganizationId
-            : "") ||
-          (organizationIds.has(profileOrganizationId) ? profileOrganizationId : "") ||
-          (organizationIds.has(persistedOrganizationId) ? persistedOrganizationId : "") ||
-          String(availableOrganizations[0]?._id || "");
+            : ""
+          : (isSystemAdmin && organizationIds.has(persistedOrganizationId)
+              ? persistedOrganizationId
+              : "") ||
+            (organizationIds.has(profileOrganizationId) ? profileOrganizationId : "") ||
+            (organizationIds.has(persistedOrganizationId) ? persistedOrganizationId : "") ||
+            String(availableOrganizations[0]?._id || "");
 
         const projectsInOrganization = availableProjects.filter(
           (project) => String(project.organization_id) === organizationId,
@@ -109,7 +136,9 @@ export function TenantProvider({ children }: React.PropsWithChildren) {
         );
         const projectId = persistedProjectIsValid
           ? persistedProjectId
-          : String(assignedProject?._id || projectsInOrganization[0]?._id || "");
+          : mayViewAll
+            ? ""
+            : String(assignedProject?._id || projectsInOrganization[0]?._id || "");
 
         setRoles(nextRoles);
         setOrganizations(availableOrganizations);
@@ -132,15 +161,25 @@ export function TenantProvider({ children }: React.PropsWithChildren) {
     };
   }, []);
 
+  const canSelectAllScope = roles.some((role) => ALL_SCOPE_ROLES.includes(role));
+
   useEffect(() => {
-    if (!selectedOrganizationId) return;
+    if (!selectedOrganizationId) {
+      // "All Organisations": nothing is persisted, so pages that seed their own
+      // filters from these keys start unfiltered too.
+      if (canSelectAllScope && !loading) {
+        window.localStorage.removeItem(ORGANIZATION_STORAGE_KEY);
+        window.localStorage.removeItem(PROJECT_STORAGE_KEY);
+      }
+      return;
+    }
     window.localStorage.setItem(ORGANIZATION_STORAGE_KEY, selectedOrganizationId);
     if (selectedProjectId) {
       window.localStorage.setItem(PROJECT_STORAGE_KEY, selectedProjectId);
     } else {
       window.localStorage.removeItem(PROJECT_STORAGE_KEY);
     }
-  }, [selectedOrganizationId, selectedProjectId]);
+  }, [canSelectAllScope, loading, selectedOrganizationId, selectedProjectId]);
 
   const projectsForSelectedOrganization = useMemo(
     () =>
@@ -151,17 +190,35 @@ export function TenantProvider({ children }: React.PropsWithChildren) {
     [projects, selectedOrganizationId],
   );
 
-  const canSwitchOrganization = roles.includes("superadmin") && organizations.length > 1;
+  // A global role can always switch: "All" is itself a second option.
+  const canSwitchOrganization =
+    canSelectAllScope || (roles.includes("superadmin") && organizations.length > 1);
   const canSwitchProject =
-    roles.some((role) => ["superadmin", "orgadmin", "orguser"].includes(role)) &&
-    projectsForSelectedOrganization.length > 1;
+    canSelectAllScope ||
+    (roles.some((role) => ["superadmin", "orgadmin", "orguser"].includes(role)) &&
+      projectsForSelectedOrganization.length > 1);
 
   const selectOrganization = useCallback(
     (organizationId: string) => {
-      if (!canSwitchOrganization || organizationId === selectedOrganizationId) return;
-      const firstProject = projects.find(
-        (project) => String(project.organization_id) === organizationId,
-      );
+      if (!canSwitchOrganization) return;
+      if (organizationId === ALL_ORGS) {
+        if (!canSelectAllScope || !selectedOrganizationId) return;
+        window.localStorage.removeItem(ORGANIZATION_STORAGE_KEY);
+        window.localStorage.removeItem(PROJECT_STORAGE_KEY);
+        // Synchronously, before the routed page remounts and fetches.
+        setActiveScope({ organizationId: "", projectId: "" });
+        setSelectedOrganizationId("");
+        setSelectedProjectId("");
+        return;
+      }
+      if (organizationId === selectedOrganizationId) return;
+      if (!organizations.some((organization) => String(organization._id) === organizationId)) {
+        return;
+      }
+      // A global role lands on "All Projects" of the organisation it picks.
+      const firstProject = canSelectAllScope
+        ? undefined
+        : projects.find((project) => String(project.organization_id) === organizationId);
       const firstProjectId = String(firstProject?._id || "");
       window.localStorage.setItem(ORGANIZATION_STORAGE_KEY, organizationId);
       if (firstProjectId) {
@@ -174,12 +231,26 @@ export function TenantProvider({ children }: React.PropsWithChildren) {
       setSelectedOrganizationId(organizationId);
       setSelectedProjectId(firstProjectId);
     },
-    [canSwitchOrganization, projects, selectedOrganizationId],
+    [canSelectAllScope, canSwitchOrganization, organizations, projects, selectedOrganizationId],
   );
 
   const selectProject = useCallback(
     (projectId: string) => {
-      if (!canSwitchProject || projectId === selectedProjectId) return;
+      if (!canSwitchProject) return;
+      if (projectId === ALL_PROJECTS) {
+        if (!canSelectAllScope || !selectedProjectId) return;
+        window.localStorage.removeItem(PROJECT_STORAGE_KEY);
+        // Synchronously, before the routed page remounts and fetches.
+        setActiveScope({ organizationId: selectedOrganizationId, projectId: "" });
+        setSelectedProjectId("");
+        window.dispatchEvent(
+          new CustomEvent("tenant-context-changed", {
+            detail: { organizationId: selectedOrganizationId, projectId: "" },
+          }),
+        );
+        return;
+      }
+      if (projectId === selectedProjectId) return;
       const project = projectsForSelectedOrganization.find(
         (candidate) => String(candidate._id) === projectId,
       );
@@ -199,6 +270,7 @@ export function TenantProvider({ children }: React.PropsWithChildren) {
       );
     },
     [
+      canSelectAllScope,
       canSwitchProject,
       projectsForSelectedOrganization,
       selectedOrganizationId,
@@ -222,12 +294,18 @@ export function TenantProvider({ children }: React.PropsWithChildren) {
       selectedProjectId,
       canSwitchOrganization,
       canSwitchProject,
+      canSelectAllScope,
+      organizationSelectValue:
+        canSelectAllScope && !selectedOrganizationId ? ALL_ORGS : selectedOrganizationId,
+      projectSelectValue:
+        canSelectAllScope && !selectedProjectId ? ALL_PROJECTS : selectedProjectId,
       loading,
       error,
       selectOrganization,
       selectProject,
     }),
     [
+      canSelectAllScope,
       canSwitchOrganization,
       canSwitchProject,
       error,
