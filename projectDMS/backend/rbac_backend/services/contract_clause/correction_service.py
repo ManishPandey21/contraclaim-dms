@@ -1109,7 +1109,7 @@ class ClauseCorrectionService:
                     "page_end": item.get("page_end"), "record_revision": int(item.get("record_revision") or 0),
                     "text": self._text_of(item)}
 
-        previous = siblings[position - 1] if position not in (None, 0) else None
+        previous = siblings[position - 1] if position is not None and position > 0 else None
         following = siblings[position + 1] if position is not None and position + 1 < len(siblings) else None
 
         # Amendments: what each part of the Special Conditions does to this number.

@@ -938,7 +938,7 @@ class ContractStructureService:
 
         actor_id = getattr(current_user, "id", None)
         scope = {key: str(item.get(key) or "") for key in ("org_id", "project_id", "contract_id")}
-        record = {
+        record: Dict[str, Any] = {
             "modification_id": new_id, "document_id": document_id, **scope, "special_conditions_part": part,
             "part_scope": item.get("part_scope"), "item_no": number, "base_clause_no": None,
             "title": str(new_title or "").strip()[:300], "effect": ModificationEffect.UNSTATED.value,

@@ -638,7 +638,9 @@ class RetrievalService:
             return []
         return await self._current_clause_hits(hits)
 
-    async def _current_clause_hits(self, hits: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    async def _current_clause_hits(
+        self, hits: List[Dict[str, Any]]
+    ) -> List[Dict[str, Any]]:
         """Keep only hits whose clause record still stands as the vector says.
 
         A vector carries a copy of the record's flags and wording from the
@@ -663,12 +665,16 @@ class RetrievalService:
             cursor = self.db.contract_clauses.find({"clause_uid": {"$in": ids}})
             records = {str(doc.get("clause_uid")): doc async for doc in cursor}
         except Exception as exc:
-            logger.warning("clause hit recheck failed (%s); returning no clause hits", exc)
+            logger.warning(
+                "clause hit recheck failed (%s); returning no clause hits", exc
+            )
             return []
         kept: List[Dict[str, Any]] = []
         for hit in hits:
             payload = hit.get("payload") or {}
-            record = records.get(str(payload.get("clause_id") or payload.get("chunk_id") or ""))
+            record = records.get(
+                str(payload.get("clause_id") or payload.get("chunk_id") or "")
+            )
             if record is None:
                 continue
             if (
@@ -689,7 +695,10 @@ class RetrievalService:
                 continue
             kept.append(hit)
         if len(kept) != len(hits):
-            logger.info("clause search: %d stale or withdrawn hit(s) dropped", len(hits) - len(kept))
+            logger.info(
+                "clause search: %d stale or withdrawn hit(s) dropped",
+                len(hits) - len(kept),
+            )
         return kept
 
     async def _search_contract_mongo(
