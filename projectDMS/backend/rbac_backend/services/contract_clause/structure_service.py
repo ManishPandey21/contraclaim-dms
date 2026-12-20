@@ -212,7 +212,7 @@ def clean_targets(targets: Optional[Iterable[Dict[str, Any]]]) -> List[Dict[str,
         affected = str(raw.get("affected_text") or "").strip()[:4000]
         if scope != "clause" and not (locator or affected):
             raise ContractStructureError(
-                f"Say which {scope.replace('_', ' ')} of clause {number} is affected, or quote its wording"
+                f"Say which {scope.replace('_', ' ')} of the clause is affected, or quote its wording"
             )
         cleaned.append({"base_clause_no": number[:40], "scope": scope, "locator": locator, "affected_text": affected})
     return cleaned
