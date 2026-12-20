@@ -9,11 +9,11 @@
 # closed. Hashes come from the server's release manifests; no credential or
 # server access is needed to verify them in CI.
 current:
-  release_tag: prod-approval-controls-2026-12-17
-  release_sha: a7aa6c454ce887355f5dca8e5f95c814434f6265
-  manifest_sha256: 635007174572b0d2f731ce60d46d867e6d7b888d33ed9203bd4169ee297d2410
-  receipt_sha256: 2570a20037b905e9e3fbd011fa7804af9fac7cdb28d1ad032c08303b257b9ca5
-  promoted_at: "2026-12-17T23:04:15+05:30"
+  release_tag: prod-contract-structure-2026-12-19
+  release_sha: 38bb9f0b3536d64a956c46f70d54d361100877fd
+  manifest_sha256: 6fd8abb358c345bbaa60d97e6b4d963d383d4a69ae14d067b7ceef5bc1d7ab5a
+  receipt_sha256: d6e5475025168894dc2d178a8ff568be2a642bbef4881ed1da32cdd8697c72f8
+  promoted_at: "2026-12-19T12:32:43+05:30"
 history:
   - event: promote
     release_tag: prod-letterbench-2026-11-29
@@ -39,3 +39,15 @@ history:
     release_tag: prod-approval-controls-2026-12-17
     release_sha: a7aa6c454ce887355f5dca8e5f95c814434f6265
     at: "2026-12-17T23:04:15+05:30"
+  - event: promote
+    release_tag: prod-staff-access-2026-12-18
+    release_sha: e6098048e328e7520ffcb7eafb049de029683db8
+    at: "2026-12-18T12:10:32+05:30"
+  - event: promote
+    release_tag: prod-clause-grounding-2026-12-18
+    release_sha: 1584b5f78ef09c8c2074b20fac57d43debce5b43
+    at: "2026-12-18T22:45:28+05:30"
+  - event: promote
+    release_tag: prod-contract-structure-2026-12-19
+    release_sha: 38bb9f0b3536d64a956c46f70d54d361100877fd
+    at: "2026-12-19T12:32:43+05:30"

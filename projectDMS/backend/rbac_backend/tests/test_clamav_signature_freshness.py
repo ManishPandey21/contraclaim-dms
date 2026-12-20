@@ -179,8 +179,25 @@ def test_an_incoherent_policy_is_refused(checker, warn: float, maximum: float) -
         checker.AgePolicy(warn_hours=warn, max_age_hours=maximum)
 
 
-def test_the_default_policy_is_24_and_48(checker) -> None:
-    assert checker.AgePolicy() == checker.AgePolicy(warn_hours=24, max_age_hours=48)
+def test_the_default_policy_is_27_and_48(checker) -> None:
+    assert checker.AgePolicy() == checker.AgePolicy(warn_hours=27, max_age_hours=48)
+
+
+@pytest.mark.parametrize(
+    "age_hours,expected",
+    [
+        (24.05, "OK"),  # production, 2026-12-19 12:01 IST: yesterday's set, today's not yet published
+        (25.5, "OK"),  # the oldest a healthy daemon's set gets: built 06:28 UTC, installed at the 07:57 check
+        (27.0, "OK"),
+        (27.01, "WARN"),  # past the daily cycle: an update was missed
+        (48.01, "FAIL"),
+    ],
+)
+def test_the_default_warning_is_past_the_daily_publication_cycle(checker, age_hours: float, expected: str) -> None:
+    """One set a day, installed up to 1.5 h after it is built: a healthy
+    daemon is 24 to 25.5 h stale for part of every day, and must not warn."""
+    version = checker.ClamdVersion("1.4.6", 28215, NOW - timedelta(hours=age_hours))
+    assert checker.evaluate_age(version, now=NOW, policy=checker.AgePolicy()).status == expected
 
 
 def test_the_maximum_is_configurable(checker, policy) -> None:
