@@ -356,6 +356,52 @@ Rules the code keeps, each pinned by `test_contract_structure_mongo.py`:
 - A cover or contents line is not a provision: it cannot be authorised by the
   document action or by "mark verified".
 
+**Correcting and reviewing clause records.** The uploaded PDF is never
+changed. A clause record and a Special Conditions item each keep what the
+reader first extracted (`original_extraction`), the corrected wording, and one
+history row per change in `contract_clause_revisions` (who, when, why, before
+and after). Every route holds the record to the navbar selection, takes a
+reason of ten characters or more, and (for a change) the revision the caller
+read: a write made on an older revision is refused with 409 and changes
+nothing. *Correct* means `dms.contract.clause.create` **and**
+`dms.contract.update` in the record's scope; *review* means
+`dms.contract.clause.create` **and** a Super Admin.
+
+| Route | Needs | Effect |
+|---|---|---|
+| `GET /contracts/clauses/{uid}/review` | `dms.contract.clause.read` | The record beside its source pages (stored page text), first extraction, neighbours, the Special Conditions provisions that affect it (one answer per part), the project's order of priority, and its history. |
+| `GET /contracts/clauses/{uid}/history` | `dms.contract.clause.read` | Every recorded change, newest first. |
+| `GET /contracts/{id}/clauses/review-summary` | `dms.contract.clause.read` | Counts per review state for one document. |
+| `GET /contracts/{id}/page-text` | `dms.contract.clause.read` | Stored text of named pages, for comparison. |
+| `POST /contracts/clauses/{uid}/corrections` | correct | Wording, number, title, pages, document type, section and part, disciplines; related clauses and a note on a misprint in the source (these two change no wording and leave the review standing). |
+| `PATCH /contracts/clauses/{uid}` | correct (title); review (verify, supersede) | The earlier quick actions, now recorded through the same service. |
+| `POST /contracts/clauses/{uid}/split`, `POST /contracts/clauses/merge`, `POST /contracts/clauses/boundary` | correct | Divide a record, join records, or move wording across the boundary between neighbours. No word is added or dropped; no record is deleted (a merged record is retired with `merged_into`). |
+| `POST /contracts/{id}/clauses` | correct | Add a clause the reader missed, as printed (`origin: added_by_person`). |
+| `POST /contracts/clauses/{uid}/review` | review | `verify`, `authorise`, `verify_and_authorise`, `require_correction`, `withhold`, `release`, `supersede`, `restore`. |
+| `POST /contract-structure/items/correct`, `POST /contract-structure/items/split`, `POST /contracts/{id}/structure/items` | correct | Correct an item's stored wording, heading, number or pages; divide an item that holds more than one provision; add an item the reader missed. |
+| `POST /contract-structure/items/classify` | review | States what the provision does (supplement or addition, partial modification, full substitution, deletion, new independent provision, clarification, applicability requiring contractual review) and the exact clause, paragraph or sentence affected. |
+| `GET /contract-structure/items/history` | `dms.contract.clause.read` | History of one item. |
+
+Rules the code keeps, each pinned by `test_contract_clause_correction_mongo.py`:
+
+- A material correction (wording, number, title, pages, classification,
+  split, merge, boundary) withdraws the record's verification and its AI
+  authorisation in the same write, removes it from the clause index, and
+  leaves it `corrected_awaiting_verification` until a Super Admin reviews the
+  corrected version. Authorising a whole document skips such records.
+- Clause search drops a vector hit whose record is no longer current,
+  authorised, or of the same wording (checksum), so a stale index entry
+  cannot return superseded text.
+- A whole clause is recorded as replaced or deleted only when the words of
+  the Special Conditions that say so are quoted and are found in the item;
+  anything less is a partial modification. Part 1 and Part 2 provisions are
+  separate records and are never joined.
+- A record a person corrected or added is not overwritten by a re-index or by
+  confirming the structure again.
+- Not covered: the page-chunk evidence projection of Contract Master
+  (`document_vectors`) is built from stored page text and does not take up a
+  clause correction.
+
 ## Removed / forbidden
 
 These were removed in the Week-1 consolidation and are blocked by a pre-commit hook

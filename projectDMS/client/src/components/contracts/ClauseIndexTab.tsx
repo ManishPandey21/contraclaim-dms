@@ -13,13 +13,13 @@ import { toast } from "sonner";
 import {
   Loader2,
   ExternalLink,
-  Pencil,
+  FilePenLine,
   CheckCircle2,
   Ban,
   RefreshCw,
   RotateCw,
-  Scissors,
   GitMerge,
+  Plus,
   Play,
   ShieldCheck,
   ListTree,
@@ -28,22 +28,28 @@ import {
   listDocumentClauses,
   updateClause,
   regenerateClauseEmbedding,
-  splitClause,
   mergeClauses,
+  addMissingClause,
   runClauseIndexing,
   authoriseDocumentClauses,
   type ClauseRow,
 } from "@/services/contracts-api";
 import { extractErrorMessage } from "@/lib/error-logger";
 import ContractStructurePanel from "./ContractStructurePanel";
+import ClauseReviewPanel from "./ClauseReviewPanel";
 import { sectionLabel } from "./contract-structure-format";
+import { MIN_REASON, REVIEW_STATE_LABEL, REVIEW_STATE_VARIANT } from "./clause-review-format";
 
 interface Props {
   documentId: string;
   onOpenPage?: (page: number) => void;
+  /** The stored PDF as the viewer loaded it, shown beside a clause under review. */
+  pdfUrl?: string | null;
 }
 
-const ClauseIndexTab: React.FC<Props> = ({ documentId, onOpenPage }) => {
+const EMPTY_NEW_CLAUSE = { clause_no: "", clause_title: "", page_start: "", text: "", reason: "" };
+
+const ClauseIndexTab: React.FC<Props> = ({ documentId, onOpenPage, pdfUrl }) => {
   const [clauses, setClauses] = useState<ClauseRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -53,6 +59,10 @@ const ClauseIndexTab: React.FC<Props> = ({ documentId, onOpenPage }) => {
   const [authorising, setAuthorising] = useState(false);
   const [authoriseReason, setAuthoriseReason] = useState<string | null>(null);
   const [showStructure, setShowStructure] = useState(false);
+  const [reviewing, setReviewing] = useState<string | null>(null);
+  const [stateFilter, setStateFilter] = useState<string>("");
+  const [mergeReason, setMergeReason] = useState<string | null>(null);
+  const [newClause, setNewClause] = useState<typeof EMPTY_NEW_CLAUSE | null>(null);
 
   const load = useCallback(async () => {
     if (!documentId) return;
@@ -71,6 +81,7 @@ const ClauseIndexTab: React.FC<Props> = ({ documentId, onOpenPage }) => {
   useEffect(() => {
     void load();
     setSelected(new Set());
+    setReviewing(null);
   }, [load]);
 
   const applyRow = (row: ClauseRow) =>
@@ -91,22 +102,24 @@ const ClauseIndexTab: React.FC<Props> = ({ documentId, onOpenPage }) => {
     [],
   );
 
-  const onEditTitle = (row: ClauseRow) => {
-    const next = window.prompt("Edit clause title", row.clause_title || "");
-    if (next === null || next === row.clause_title) return;
-    void runAction(row.clause_uid, "Title updated", async () => {
-      applyRow(await updateClause(row.clause_uid, { clause_title: next }));
-    });
-  };
-
   const onVerify = (row: ClauseRow) =>
     void runAction(row.clause_uid, "Marked verified", async () => {
-      applyRow(await updateClause(row.clause_uid, { mark_verified: true }));
+      applyRow(
+        await updateClause(row.clause_uid, {
+          mark_verified: true,
+          expected_revision: row.record_revision ?? 0,
+        }),
+      );
     });
 
   const onSupersede = (row: ClauseRow) =>
     void runAction(row.clause_uid, row.is_superseded ? "Restored as current" : "Marked superseded", async () => {
-      applyRow(await updateClause(row.clause_uid, { is_superseded: !row.is_superseded }));
+      applyRow(
+        await updateClause(row.clause_uid, {
+          is_superseded: !row.is_superseded,
+          expected_revision: row.record_revision ?? 0,
+        }),
+      );
     });
 
   const onRegenerate = (row: ClauseRow) =>
@@ -114,23 +127,37 @@ const ClauseIndexTab: React.FC<Props> = ({ documentId, onOpenPage }) => {
       applyRow(await regenerateClauseEmbedding(row.clause_uid));
     });
 
-  const onSplit = (row: ClauseRow) => {
-    const raw = window.prompt("Split at character offset", "");
-    const at = Number(raw);
-    if (!raw || !Number.isFinite(at) || at <= 0) return;
-    void runAction(row.clause_uid, "Clause split", async () => {
-      await splitClause(row.clause_uid, at);
+  /** In reading order: the first keeps the merged wording, the others are retired. */
+  const onMerge = () => {
+    const rows = clauses.filter((c) => selected.has(c.clause_uid));
+    const reason = (mergeReason || "").trim();
+    if (rows.length < 2 || reason.length < MIN_REASON) return;
+    void runAction("merge", "Clauses merged; the merged clause awaits verification", async () => {
+      await mergeClauses({
+        clause_uids: rows.map((row) => row.clause_uid),
+        reason,
+        expected_revisions: Object.fromEntries(rows.map((row) => [row.clause_uid, row.record_revision ?? 0])),
+      });
+      setSelected(new Set());
+      setMergeReason(null);
       await load();
     });
   };
 
-  const onMerge = () => {
-    const uids = [...selected];
-    if (uids.length < 2) return;
-    void runAction("merge", "Clauses merged", async () => {
-      await mergeClauses(uids);
-      setSelected(new Set());
+  const onAddClause = () => {
+    if (!newClause) return;
+    const page = Number(newClause.page_start);
+    void runAction("add", "Clause added; it awaits verification", async () => {
+      const added = await addMissingClause(documentId, {
+        clause_no: newClause.clause_no.trim() || undefined,
+        clause_title: newClause.clause_title.trim() || undefined,
+        text: newClause.text,
+        page_start: page,
+        reason: newClause.reason.trim(),
+      });
+      setNewClause(null);
       await load();
+      setReviewing(added.clause_uid);
     });
   };
 
@@ -199,6 +226,19 @@ const ClauseIndexTab: React.FC<Props> = ({ documentId, onOpenPage }) => {
       </div>
     );
   }
+  if (reviewing) {
+    return (
+      <ClauseReviewPanel
+        clauseUid={reviewing}
+        pdfUrl={pdfUrl}
+        onClose={() => {
+          setReviewing(null);
+          void load();
+        }}
+        onOpenClause={(uid) => setReviewing(uid)}
+      />
+    );
+  }
   if (!clauses.length) {
     return (
       <div className="flex flex-col items-center gap-3 p-8 text-center">
@@ -226,8 +266,35 @@ const ClauseIndexTab: React.FC<Props> = ({ documentId, onOpenPage }) => {
           for AI
         </p>
         <div className="flex items-center gap-2">
-          <Button size="sm" variant="outline" className="gap-2" disabled={selected.size < 2} onClick={onMerge}>
+          <select
+            aria-label="Show clauses by review state"
+            className="h-9 rounded-md border px-2 text-sm"
+            value={stateFilter}
+            onChange={(event) => setStateFilter(event.target.value)}
+          >
+            <option value="">All review states</option>
+            {Object.entries(REVIEW_STATE_LABEL).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label} ({clauses.filter((c) => c.review_state === value).length})
+              </option>
+            ))}
+          </select>
+          <Button
+            size="sm"
+            variant="outline"
+            className="gap-2"
+            disabled={selected.size < 2}
+            onClick={() => setMergeReason((current) => (current === null ? "" : null))}
+          >
             <GitMerge className="h-4 w-4" /> Merge selected ({selected.size})
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            className="gap-2"
+            onClick={() => setNewClause((current) => (current ? null : { ...EMPTY_NEW_CLAUSE }))}
+          >
+            <Plus className="h-4 w-4" /> Add missing clause
           </Button>
           <Button size="sm" variant="outline" className="gap-2" onClick={() => void load()}>
             <RotateCw className="h-4 w-4" /> Refresh
@@ -254,6 +321,100 @@ const ClauseIndexTab: React.FC<Props> = ({ documentId, onOpenPage }) => {
           </Button>
         </div>
       </div>
+      {mergeReason !== null && (
+        <div className="space-y-2 rounded-md border p-3">
+          <p className="text-sm">
+            The selected records are joined in page order into the first one. The others are retired, not deleted,
+            and the merged clause goes back to verification.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              aria-label="Reason for merging"
+              className="h-9 min-w-[18rem] flex-1 rounded-md border px-3 text-sm"
+              placeholder="Reason, for example: one clause printed across two pages"
+              maxLength={500}
+              value={mergeReason}
+              onChange={(event) => setMergeReason(event.target.value)}
+            />
+            <Button
+              size="sm"
+              onClick={onMerge}
+              disabled={busy !== null || selected.size < 2 || mergeReason.trim().length < MIN_REASON}
+            >
+              Merge
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => setMergeReason(null)}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      )}
+      {newClause && (
+        <div className="space-y-2 rounded-md border p-3">
+          <p className="text-sm">
+            Add a clause the reader missed, exactly as printed. It is recorded as added by you and must be verified
+            before it can be authorised for AI use.
+          </p>
+          <div className="grid gap-2 md:grid-cols-3">
+            <input
+              aria-label="New clause number"
+              className="h-9 rounded-md border px-3 text-sm"
+              placeholder="Clause number"
+              value={newClause.clause_no}
+              onChange={(event) => setNewClause({ ...newClause, clause_no: event.target.value })}
+            />
+            <input
+              aria-label="New clause title"
+              className="h-9 rounded-md border px-3 text-sm"
+              placeholder="Title"
+              value={newClause.clause_title}
+              onChange={(event) => setNewClause({ ...newClause, clause_title: event.target.value })}
+            />
+            <input
+              aria-label="New clause page"
+              type="number"
+              min={1}
+              className="h-9 rounded-md border px-3 text-sm"
+              placeholder="PDF page it starts on"
+              value={newClause.page_start}
+              onChange={(event) => setNewClause({ ...newClause, page_start: event.target.value })}
+            />
+          </div>
+          <textarea
+            aria-label="New clause wording"
+            className="min-h-[6rem] w-full rounded-md border p-2 text-sm"
+            placeholder="Wording, as printed"
+            value={newClause.text}
+            onChange={(event) => setNewClause({ ...newClause, text: event.target.value })}
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              aria-label="Reason for adding the clause"
+              className="h-9 min-w-[18rem] flex-1 rounded-md border px-3 text-sm"
+              placeholder="Reason (at least 10 characters)"
+              maxLength={500}
+              value={newClause.reason}
+              onChange={(event) => setNewClause({ ...newClause, reason: event.target.value })}
+            />
+            <Button
+              size="sm"
+              onClick={onAddClause}
+              disabled={
+                busy !== null ||
+                !newClause.text.trim() ||
+                !(Number(newClause.page_start) >= 1) ||
+                !(newClause.clause_no.trim() || newClause.clause_title.trim()) ||
+                newClause.reason.trim().length < MIN_REASON
+              }
+            >
+              Add clause
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => setNewClause(null)}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      )}
       {showStructure && (
         <ContractStructurePanel documentId={documentId} onOpenPage={onOpenPage} onChanged={() => void load()} />
       )}
@@ -305,7 +466,9 @@ const ClauseIndexTab: React.FC<Props> = ({ documentId, onOpenPage }) => {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {clauses.map((row) => (
+            {clauses
+              .filter((row) => !stateFilter || row.review_state === stateFilter)
+              .map((row) => (
               <TableRow key={row.clause_uid} className={row.is_superseded ? "opacity-60" : ""}>
                 <TableCell>
                   <input
@@ -359,13 +522,19 @@ const ClauseIndexTab: React.FC<Props> = ({ documentId, onOpenPage }) => {
                 </TableCell>
                 <TableCell className="text-xs">{row.embedding_status || "—"}</TableCell>
                 <TableCell>
-                  <Badge variant={row.quality_status === "validated" ? "success" : "warning"}>
-                    {row.quality_status === "validated"
-                      ? row.verified_by
-                        ? "Verified"
-                        : "Validated"
-                      : "Needs review"}
-                  </Badge>
+                  {row.review_state ? (
+                    <Badge variant={REVIEW_STATE_VARIANT[row.review_state]}>
+                      {REVIEW_STATE_LABEL[row.review_state]}
+                    </Badge>
+                  ) : (
+                    <Badge variant={row.quality_status === "validated" ? "success" : "warning"}>
+                      {row.quality_status === "validated"
+                        ? row.verified_by
+                          ? "Verified"
+                          : "Validated"
+                        : "Needs review"}
+                    </Badge>
+                  )}
                   {row.start_needs_review ? (
                     <div
                       className="mt-1 text-xs text-amber-700"
@@ -386,8 +555,8 @@ const ClauseIndexTab: React.FC<Props> = ({ documentId, onOpenPage }) => {
                         <ExternalLink className="h-3.5 w-3.5" />
                       </IconBtn>
                     ) : null}
-                    <IconBtn title="Edit title" onClick={() => onEditTitle(row)}>
-                      <Pencil className="h-3.5 w-3.5" />
+                    <IconBtn title="Review and correct" onClick={() => setReviewing(row.clause_uid)}>
+                      <FilePenLine className="h-3.5 w-3.5" />
                     </IconBtn>
                     <IconBtn title="Mark verified" onClick={() => onVerify(row)} disabled={busy === row.clause_uid}>
                       <CheckCircle2 className="h-3.5 w-3.5" />
@@ -401,9 +570,6 @@ const ClauseIndexTab: React.FC<Props> = ({ documentId, onOpenPage }) => {
                     </IconBtn>
                     <IconBtn title="Regenerate embedding" onClick={() => onRegenerate(row)} disabled={busy === row.clause_uid}>
                       <RefreshCw className="h-3.5 w-3.5" />
-                    </IconBtn>
-                    <IconBtn title="Split clause" onClick={() => onSplit(row)} disabled={busy === row.clause_uid}>
-                      <Scissors className="h-3.5 w-3.5" />
                     </IconBtn>
                   </div>
                 </TableCell>

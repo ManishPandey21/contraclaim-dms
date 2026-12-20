@@ -387,6 +387,13 @@ _ITEM_RE = re.compile(
     rf"^\s*(\d{{1,3}})\.\s+{_CLAUSE_WORD}\s+({_CLAUSE_NO})\s*(.*)$",
     re.IGNORECASE,
 )
+# A heading printed without the full stop after its number ("26 Clause 11.2.1").
+# Taken as a heading only where it carries the very next item number, so a
+# body line that happens to begin with a number is left as wording.
+_ITEM_NO_STOP_RE = re.compile(
+    rf"^\s*(\d{{1,3}})\s+{_CLAUSE_WORD}\s+({_CLAUSE_NO})\s*(.*)$",
+    re.IGNORECASE,
+)
 _ADDITIONAL_RE = re.compile(
     r"^\s*(\d{1,3})\.\s+additional\s+clause\b\s*(.*)$", re.IGNORECASE
 )
@@ -522,6 +529,10 @@ def parse_special_condition_items(
     expected: int | None = None
     for index, (page_no, line) in enumerate(lines):
         item = _ITEM_RE.match(line)
+        if not item and expected is not None:
+            unstopped = _ITEM_NO_STOP_RE.match(line)
+            if unstopped and int(unstopped.group(1)) == expected:
+                item = unstopped
         additional = None if item else _ADDITIONAL_RE.match(line)
         preamble = None if item or additional else _PREAMBLE_RE.match(line)
         not_used = None if item or additional or preamble else _NOT_USED_ITEM_RE.match(line)

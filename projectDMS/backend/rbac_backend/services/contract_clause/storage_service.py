@@ -359,6 +359,13 @@ class ClauseStorageService:
         collection = self.db[self.COLLECTION]
         now = datetime.utcnow()
         existing = await collection.find_one({"clause_uid": record.clause_uid})
+        if existing and existing.get("correction_locked") and not force_reset:
+            # A person corrected this record on the review screen (wording,
+            # number, boundary, classification) or retired it in a merge. A
+            # reader running again must not put its own reading back: the
+            # record, its history and its review state are left exactly as
+            # they are. What the reader extracted is kept on the record.
+            return "preserved"
 
         doc = record.to_mongo()
         doc.pop("created_at", None)  # created_at is set once, on insert

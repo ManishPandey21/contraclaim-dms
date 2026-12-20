@@ -1,5 +1,5 @@
-"""Phase 4 tests for the Clause Index service: list, edit title, verify,
-supersede, regenerate embedding, merge, split, and scope authorization.
+"""Phase 4 tests for the Clause Index service: list, regenerate embedding,
+and scope authorization.
 """
 
 from __future__ import annotations
@@ -10,8 +10,6 @@ from fastapi import HTTPException
 from rbac_backend.core.permissions import Permissions
 from rbac_backend.services.contract_clause import (
     ClauseIndexService,
-    ClauseMergeError,
-    ClauseNotFoundError,
     ClauseStorageService,
 )
 
@@ -120,53 +118,9 @@ async def test_list_requires_clause_read_permission():
         await svc.list_clauses(_User(), document_id="doc-1", org_id="org-A", project_id="proj-A")
 
 
-# --------------------------------------------------------------------------- #
-# Edit title / verify / supersede
-# --------------------------------------------------------------------------- #
-@pytest.mark.asyncio
-async def test_edit_title_and_verify():
-    db = FakeDB()
-    rec = _seed(db, confidence="low")  # starts needs_review
-    svc = ClauseIndexService(db, policy_service=AllowPolicy())
-
-    updated = await svc.update_clause(_User(), rec.clause_uid, clause_title="Time for Completion", mark_verified=True)
-    assert updated["clause_title"] == "Time for Completion"
-    stored = db[ClauseIndexService.COLLECTION].docs[rec.clause_uid]
-    assert stored["quality_status"] == "validated"
-    assert stored["human_review_required"] is False
-    assert stored["is_authorised_for_ai"] is True
-    assert stored["verified_by"] == "user-1"
-    assert stored["manually_edited"] is True
-
-
-@pytest.mark.asyncio
-async def test_mark_superseded_clears_current():
-    db = FakeDB()
-    rec = _seed(db)
-    svc = ClauseIndexService(db, policy_service=AllowPolicy())
-    await svc.update_clause(_User(), rec.clause_uid, is_superseded=True, superseded_by_clause_id="uid-new")
-    stored = db[ClauseIndexService.COLLECTION].docs[rec.clause_uid]
-    assert stored["is_superseded"] is True
-    assert stored["is_current"] is False
-    assert stored["superseded_by_clause_id"] == "uid-new"
-
-
-@pytest.mark.asyncio
-async def test_update_uses_clause_create_permission_and_scope():
-    db = FakeDB()
-    rec = _seed(db)
-    policy = AllowPolicy()
-    svc = ClauseIndexService(db, policy_service=policy)
-    await svc.update_clause(_User(), rec.clause_uid, clause_title="x")
-    assert policy.calls[0]["permission"] == Permissions.CONTRACT_CLAUSE_CREATE
-    assert policy.calls[0]["organization_id"] == "org-A"
-
-
-@pytest.mark.asyncio
-async def test_update_missing_clause_raises():
-    svc = ClauseIndexService(FakeDB(), policy_service=AllowPolicy())
-    with pytest.raises(ClauseNotFoundError):
-        await svc.update_clause(_User(), "nope", clause_title="x")
+# Editing a title, marking verified, superseding, merging and splitting are
+# corrections and review decisions with a revision history. They are pinned
+# over real Mongo in tests/integration/test_contract_clause_correction_mongo.py.
 
 
 # --------------------------------------------------------------------------- #
@@ -185,56 +139,3 @@ async def test_regenerate_embedding_resets_status():
     assert stored["embedding_status"] == "pending"
     assert stored["qdrant_point_id"] is None
     assert policy.calls[0]["permission"] == Permissions.AI_CONTRACT_PROCESSING_RUN
-
-
-# --------------------------------------------------------------------------- #
-# Merge / split
-# --------------------------------------------------------------------------- #
-@pytest.mark.asyncio
-async def test_merge_combines_and_deletes_others():
-    db = FakeDB()
-    a = _seed(db, clause_no="8.4", text="Part A")
-    b = _seed(db, clause_no="8.4", text="Part B", chunk_part=2, chunk_index=1)
-    assert a.clause_uid != b.clause_uid
-    svc = ClauseIndexService(db, policy_service=AllowPolicy())
-
-    merged = await svc.merge_clauses(_User(), [a.clause_uid, b.clause_uid])
-    docs = db[ClauseIndexService.COLLECTION].docs
-    assert b.clause_uid not in docs           # second deleted
-    assert a.clause_uid in docs               # first kept
-    assert "Part A" in docs[a.clause_uid]["text"] and "Part B" in docs[a.clause_uid]["text"]
-    assert docs[a.clause_uid]["embedding_status"] == "pending"
-    assert merged["chunk_total"] == 1
-
-
-@pytest.mark.asyncio
-async def test_merge_rejects_cross_document():
-    db = FakeDB()
-    a = _seed(db, clause_no="8.4")
-    b = _seed(db, clause_no="8.4", document_id="doc-2")
-    svc = ClauseIndexService(db, policy_service=AllowPolicy())
-    with pytest.raises(ClauseMergeError):
-        await svc.merge_clauses(_User(), [a.clause_uid, b.clause_uid])
-
-
-@pytest.mark.asyncio
-async def test_split_produces_two_parts():
-    db = FakeDB()
-    rec = _seed(db, clause_no="8.4", text="First half. Second half.")
-    svc = ClauseIndexService(db, policy_service=AllowPolicy())
-
-    parts = await svc.split_clause(_User(), rec.clause_uid, split_at=12)
-    assert len(parts) == 2
-    assert parts[0]["chunk_part"] == 1 and parts[1]["chunk_part"] == 2
-    docs = db[ClauseIndexService.COLLECTION].docs
-    assert f"{rec.clause_uid}:split:2" in docs
-    assert docs[rec.clause_uid]["embedding_status"] == "pending"
-
-
-@pytest.mark.asyncio
-async def test_split_out_of_range_rejected():
-    db = FakeDB()
-    rec = _seed(db, text="short")
-    svc = ClauseIndexService(db, policy_service=AllowPolicy())
-    with pytest.raises(ClauseMergeError):
-        await svc.split_clause(_User(), rec.clause_uid, split_at=999)

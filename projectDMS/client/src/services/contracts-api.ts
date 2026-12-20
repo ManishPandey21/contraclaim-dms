@@ -335,7 +335,31 @@ export interface ClauseRow {
   start_needs_review?: boolean | null;
   starts_mid_paragraph?: boolean | null;
   lines_taken_from_above?: number | null;
+  /** Review screen: one state per record, and the revision a write must name. */
+  review_state?: ClauseReviewState;
+  record_revision?: number | null;
+  content_revision?: number | null;
+  correction_pending_review?: boolean | null;
+  correction_required?: boolean | null;
+  withheld_from_ai?: boolean | null;
+  verified_at?: string | null;
+  disciplines?: string[] | null;
+  origin?: string | null;
+  merged_into?: string | null;
+  split_from?: string | null;
+  search_index_state?: string | null;
+  last_corrected_by?: string | null;
+  last_corrected_at?: string | null;
 }
+
+export type ClauseReviewState =
+  | "extracted_unverified"
+  | "correction_required"
+  | "corrected_awaiting_verification"
+  | "verified"
+  | "approved_for_ai"
+  | "withheld_from_ai"
+  | "superseded_or_deleted";
 
 export async function listDocumentClauses(
   documentId: string,
@@ -385,7 +409,40 @@ export interface ContractSection {
   label?: string | null;
 }
 
+export type AmendmentClassification =
+  | "supplement"
+  | "partial_modification"
+  | "full_substitution"
+  | "deletion"
+  | "new_independent_provision"
+  | "clarification"
+  | "applicability_requires_review";
+
+export interface AmendmentTarget {
+  base_clause_no: string;
+  scope: "clause" | "sub_clause" | "paragraph" | "sentence" | "sub_item" | "table" | "other";
+  locator?: string;
+  affected_text?: string;
+}
+
 export interface SpecialConditionItem {
+  /** What a reviewer said this provision does; null until someone has. */
+  amendment_classification?: AmendmentClassification | null;
+  /** What the reader's own reading suggests, for a person to confirm or change. */
+  proposed_classification?: AmendmentClassification | null;
+  targets?: AmendmentTarget[] | null;
+  express_basis?: string | null;
+  disciplines?: string[] | null;
+  effective_text?: string | null;
+  source_note?: string | null;
+  split_from?: string | null;
+  requires_contractual_review?: boolean | null;
+  record_revision?: number | null;
+  verified_label?: string | null;
+  verified_at?: string | null;
+  corrected_by_person?: boolean | null;
+  origin?: string | null;
+  original_extraction?: Record<string, unknown> | null;
   modification_id: string;
   special_conditions_part?: string | null;
   part_scope?: string | null;
@@ -524,6 +581,8 @@ export async function updateClause(
     mark_verified?: boolean;
     is_superseded?: boolean;
     superseded_by_clause_id?: string;
+    reason?: string;
+    expected_revision?: number;
   },
 ): Promise<ClauseRow> {
   const { data } = await api.patch(`/contracts/clauses/${clauseUid}`, patch);
@@ -535,14 +594,264 @@ export async function regenerateClauseEmbedding(clauseUid: string): Promise<Clau
   return data as ClauseRow;
 }
 
-export async function splitClause(clauseUid: string, splitAt: number): Promise<{ parts: ClauseRow[] }> {
-  const { data } = await api.post(`/contracts/clauses/${clauseUid}/split`, { split_at: splitAt });
+// --- Clause correction and review -----------------------------------------
+// The stored PDF is never changed. Every write names the revision of the
+// record it was made against (409 when someone else changed it meanwhile).
+
+export interface ClauseRecord extends ClauseRow {
+  text?: string | null;
+  cleaned_text?: string | null;
+  related_clause_nos?: string[] | null;
+  /** A misprint in the contract itself: kept as printed, noted here. */
+  source_note?: string | null;
+  document_id?: string;
+}
+
+export interface ClauseRevisionEntry {
+  revision: number;
+  action: string;
+  material: boolean;
+  reason: string;
+  actor_id?: string | null;
+  actor_label?: string | null;
+  at: string;
+  before: Record<string, unknown>;
+  after: Record<string, unknown>;
+  review_state_after?: ClauseReviewState;
+}
+
+export interface ClauseNeighbour {
+  clause_uid: string;
+  clause_no?: string | null;
+  clause_title?: string | null;
+  page_start?: number | null;
+  page_end?: number | null;
+  record_revision: number;
+  text: string;
+}
+
+export interface EffectiveByPart {
+  special_conditions_part: string | null;
+  disciplines?: string[];
+  status: string;
+  general_conditions_wording_applies?: boolean;
+  review_reasons: string[];
+  items: string[];
+  effective_wording?: string | null;
+}
+
+export interface ClauseReviewView {
+  clause: ClauseRecord;
+  review_state: ClauseReviewState;
+  original_extraction: (Record<string, unknown> & { text?: string | null }) | null;
+  document: { document_id: string; title?: string | null; filename?: string | null; page_count: number };
+  source_pages: Array<{ page_number: number; text: string }>;
+  previous_clause: ClauseNeighbour | null;
+  next_clause: ClauseNeighbour | null;
+  amendments: SpecialConditionItem[];
+  effective_by_part: EffectiveByPart[];
+  precedence: {
+    profile: PrecedenceProfile | null;
+    problem: string | null;
+    this_clause_stands_at: { rank: number; label: string; name: string } | null;
+  };
+  discipline_rules: Array<{ discipline: string; special_conditions_part: string; description?: string }>;
+  history: ClauseRevisionEntry[];
+  permissions: { can_correct: boolean; can_review: boolean };
+}
+
+export async function getClauseReview(clauseUid: string): Promise<ClauseReviewView> {
+  const { data } = await api.get(`/contracts/clauses/${clauseUid}/review`);
   return data;
 }
 
-export async function mergeClauses(clauseUids: string[]): Promise<ClauseRow> {
-  const { data } = await api.post(`/contracts/clauses/merge`, { clause_uids: clauseUids });
-  return data as ClauseRow;
+export interface ClauseCorrection {
+  reason: string;
+  expected_revision: number;
+  text?: string;
+  clause_no?: string;
+  clause_title?: string;
+  page_start?: number;
+  page_end?: number;
+  document_type?: string;
+  contract_section?: string;
+  special_conditions_part?: string;
+  disciplines?: string[];
+  related_clause_nos?: string[];
+  source_note?: string;
+}
+
+/** Correct one clause. A material correction returns it to verification. */
+export async function correctClause(clauseUid: string, correction: ClauseCorrection): Promise<ClauseRecord> {
+  const { data } = await api.post(`/contracts/clauses/${clauseUid}/corrections`, correction);
+  return data;
+}
+
+export type ClauseReviewDecision =
+  | "verify"
+  | "authorise"
+  | "verify_and_authorise"
+  | "require_correction"
+  | "withhold"
+  | "release"
+  | "supersede"
+  | "restore";
+
+/** Super Admin: a recorded decision on one clause. */
+export async function reviewClause(
+  clauseUid: string,
+  payload: { decision: ClauseReviewDecision; reason: string; expected_revision: number },
+): Promise<ClauseRecord> {
+  const { data } = await api.post(`/contracts/clauses/${clauseUid}/review`, payload);
+  return data;
+}
+
+export async function splitClause(
+  clauseUid: string,
+  payload: {
+    split_at: number;
+    reason: string;
+    expected_revision: number;
+    second_clause_no?: string;
+    second_clause_title?: string;
+    second_page_start?: number;
+  },
+): Promise<{ parts: ClauseRecord[] }> {
+  const { data } = await api.post(`/contracts/clauses/${clauseUid}/split`, payload);
+  return data;
+}
+
+/** The first keeps the merged wording; the others are retired, not deleted. */
+export async function mergeClauses(payload: {
+  clause_uids: string[];
+  reason: string;
+  expected_revisions?: Record<string, number>;
+  separator?: "paragraph" | "line" | "space";
+}): Promise<ClauseRecord> {
+  const { data } = await api.post(`/contracts/clauses/merge`, payload);
+  return data;
+}
+
+/** Move wording across the boundary between two clauses; no word is added or lost. */
+export async function moveClauseBoundary(payload: {
+  source_uid: string;
+  target_uid: string;
+  take: "end" | "start";
+  split_at: number;
+  reason: string;
+  expected_revisions: Record<string, number>;
+}): Promise<{ clauses: ClauseRecord[] }> {
+  const { data } = await api.post(`/contracts/clauses/boundary`, payload);
+  return data;
+}
+
+/** Record a clause the readers missed, as read on the page. */
+export async function addMissingClause(
+  documentId: string,
+  payload: {
+    clause_no?: string;
+    clause_title?: string;
+    text: string;
+    page_start: number;
+    page_end?: number;
+    contract_section?: string;
+    special_conditions_part?: string;
+    reason: string;
+  },
+): Promise<ClauseRecord> {
+  const { data } = await api.post(`/contracts/${documentId}/clauses`, payload);
+  return data;
+}
+
+export interface ClauseReviewSummary {
+  document_id: string;
+  total: number;
+  by_state: Record<ClauseReviewState, number>;
+  by_section: Record<string, Record<ClauseReviewState, number>>;
+}
+
+export async function getClauseReviewSummary(documentId: string): Promise<ClauseReviewSummary> {
+  const { data } = await api.get(`/contracts/${documentId}/clauses/review-summary`);
+  return data;
+}
+
+export async function getContractPageText(
+  documentId: string,
+  start: number,
+  end?: number,
+): Promise<Array<{ page_number: number; text: string }>> {
+  const { data } = await api.get(`/contracts/${documentId}/page-text`, { params: { start, end } });
+  return data.pages ?? [];
+}
+
+/** Super Admin: classify a Special Conditions provision and name what it affects. */
+export async function classifySpecialConditionItem(payload: {
+  modification_id: string;
+  classification: AmendmentClassification;
+  targets: AmendmentTarget[];
+  express_basis?: string;
+  disciplines?: string[];
+  effective_text?: string;
+  verified?: boolean;
+  reason: string;
+  expected_revision: number;
+}): Promise<SpecialConditionItem> {
+  const { data } = await api.post(`/contract-structure/items/classify`, payload);
+  return data;
+}
+
+/** Correct the stored wording, heading, number or pages of one Special Conditions item. */
+export async function correctSpecialConditionItem(payload: {
+  modification_id: string;
+  reason: string;
+  expected_revision: number;
+  text?: string;
+  title?: string;
+  item_no?: string;
+  page_start?: number;
+  page_end?: number;
+  source_note?: string;
+}): Promise<SpecialConditionItem> {
+  const { data } = await api.post(`/contract-structure/items/correct`, payload);
+  return data;
+}
+
+/** Divide a stored item that holds more than one provision. No word is added or dropped. */
+export async function splitSpecialConditionItem(payload: {
+  modification_id: string;
+  split_at: number;
+  new_item_no: string;
+  new_title?: string;
+  new_page_start?: number;
+  reason: string;
+  expected_revision: number;
+}): Promise<{ first: SpecialConditionItem; second: SpecialConditionItem }> {
+  const { data } = await api.post(`/contract-structure/items/split`, payload);
+  return data;
+}
+
+/** Record a Special Conditions item the reader did not find. */
+export async function addSpecialConditionItem(
+  documentId: string,
+  payload: {
+    special_conditions_part?: string;
+    item_no: string;
+    title?: string;
+    text: string;
+    page_start: number;
+    page_end?: number;
+    reason: string;
+  },
+): Promise<SpecialConditionItem> {
+  const { data } = await api.post(`/contracts/${documentId}/structure/items`, payload);
+  return data;
+}
+
+export async function getSpecialConditionItemHistory(modificationId: string): Promise<ClauseRevisionEntry[]> {
+  const { data } = await api.get(`/contract-structure/items/history`, {
+    params: { modification_id: modificationId },
+  });
+  return data.history ?? [];
 }
 
 export type ContractRagRequest = {

@@ -55,6 +55,9 @@ class ClauseEmbeddingService:
             "chunk_type": clause.chunk_type,
             "is_current": clause.is_current,
             "is_authorised_for_ai": clause.is_authorised_for_ai,
+            # The wording this vector was made from: retrieval drops a hit
+            # whose record has since been corrected (see retrieval/service.py).
+            "checksum": clause.checksum,
         }
 
     @staticmethod

@@ -385,3 +385,20 @@ def test_not_used_items_and_the_preamble_are_kept_and_change_no_clause():
 def test_an_additional_clause_tied_to_a_clause_by_its_heading_names_it():
     item = _real()["52"]
     assert item.effect is ModificationEffect.SUPPLEMENTS and item.base_clause_no == "4.4"
+
+
+def test_a_heading_printed_without_its_full_stop_is_still_an_item():
+    text = (
+        "25. Clause 11.1.1 Price Adjustment\n"
+        "Clause 11.1.1 of GCC is replaced by the following.\n"
+        "30 Clause 9.9 days of notice shall be given.\n"
+        "26 Clause 11.2.1 Advance Payment\n"
+        "Following is added in the last of Clause 11.2.1 of GCC.\n"
+        "27 Clause 11.2.2 Recovery\n"
+        "Clause 11.2.2 of GCC is replaced by the following.\n"
+    )
+    items = parse_special_condition_items([(119, text)])
+    assert [item.item_no for item in items] == ["25", "26", "27"]
+    assert items[1].base_clause_no == "11.2.1"
+    # A numbered body line that is not the next item stays wording.
+    assert "30 Clause 9.9" in items[0].text
