@@ -122,6 +122,8 @@ class ClauseCorrectionRequest(BaseModel):
     special_conditions_part: Optional[str] = Field(default=None, max_length=20)
     disciplines: Optional[List[str]] = Field(default=None, max_length=20)
     related_clause_nos: Optional[List[str]] = Field(default=None, max_length=50)
+    #: A misprint in the contract itself: the wording stays as printed, the note says so.
+    source_note: Optional[str] = Field(default=None, max_length=1000)
 
 
 class ClauseBoundaryRequest(BaseModel):
@@ -188,6 +190,19 @@ class StructureItemCorrectRequest(BaseModel):
     item_no: Optional[str] = Field(default=None, max_length=20)
     page_start: Optional[int] = Field(default=None, ge=1)
     page_end: Optional[int] = Field(default=None, ge=1)
+    #: A misprint in the contract itself: kept as printed, noted here.
+    source_note: Optional[str] = Field(default=None, max_length=1000)
+
+
+class StructureItemSplitRequest(BaseModel):
+    modification_id: str = Field(..., min_length=3, max_length=200)
+    #: Position in the stored wording where the second provision begins.
+    split_at: int = Field(..., ge=1)
+    new_item_no: str = Field(..., min_length=1, max_length=20)
+    new_title: str = Field(default="", max_length=300)
+    new_page_start: Optional[int] = Field(default=None, ge=1)
+    reason: str = _REASON
+    expected_revision: int = Field(..., ge=0)
 
 
 class StructureItemAddRequest(BaseModel):
@@ -799,6 +814,31 @@ async def correct_special_condition_item(
     try:
         return await service.correct_item(
             current_user, modification_id=payload.modification_id, changes=changes, reason=payload.reason,
+            expected_revision=payload.expected_revision, selection=selection,
+        )
+    except ContractStructureNotFound:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Special Conditions item not found")
+    except ClauseRevisionConflict as exc:
+        raise _correction_http_error(exc) from exc
+    except ContractStructureError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+
+@router.post("/contract-structure/items/split")
+async def split_special_condition_item(
+    payload: StructureItemSplitRequest,
+    service: ContractStructureService = Depends(get_contract_structure_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Divide a stored item that holds more than one provision, so that each
+    is classified on its own. No word is added or dropped."""
+    selection.require_selection()
+    try:
+        return await service.split_item(
+            current_user, modification_id=payload.modification_id, split_at=payload.split_at,
+            new_item_no=payload.new_item_no, new_title=payload.new_title,
+            new_page_start=payload.new_page_start, reason=payload.reason,
             expected_revision=payload.expected_revision, selection=selection,
         )
     except ContractStructureNotFound:

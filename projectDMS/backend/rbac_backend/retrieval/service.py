@@ -1442,7 +1442,7 @@ class RetrievalService:
                     document_id=document_id,
                     chunk_id=str(payload.get("chunk_id")),
                     score=base_score,
-                    page=payload.get("page"),
+                    page=page_numbers[0] if page_numbers else None,
                     snippet=snippet[:400],
                     payload=normalize_source_payload(payload),
                 )

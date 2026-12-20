@@ -59,7 +59,7 @@ MATERIAL_FIELDS = (
     "disciplines",
 )
 #: Fields a person may record without the clause needing a fresh review.
-NON_MATERIAL_FIELDS = ("related_clause_nos", "section_label")
+NON_MATERIAL_FIELDS = ("related_clause_nos", "section_label", "source_note")
 
 #: What the reader extracted, kept from the first correction on.
 _ORIGINAL_FIELDS = (
@@ -622,6 +622,9 @@ class ClauseCorrectionService:
             updates["related_clause_nos"] = _clean_list(changes["related_clause_nos"])
         if "section_label" in changes:
             updates["section_label"] = str(changes["section_label"] or "").strip()[:120] or None
+        if "source_note" in changes:
+            # A misprint in the contract itself stays as printed; it is noted, not corrected.
+            updates["source_note"] = str(changes["source_note"] or "").strip()[:1000] or None
         return updates
 
     @staticmethod
@@ -1043,7 +1046,7 @@ class ClauseCorrectionService:
         cursor = self.db.contract_ocr_pages.find(
             {"document_id": str(document_id), "page_number": {"$gte": start, "$lte": end}}
         )
-        pages = [
+        pages: List[Dict[str, Any]] = [
             {"page_number": int(page.get("page_number") or 0),
              "text": str(page.get("cleaned_text") or page.get("raw_text") or page.get("text") or "")}
             async for page in cursor

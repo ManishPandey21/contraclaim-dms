@@ -251,7 +251,7 @@ async def _env(monkeypatch) -> AsyncIterator[Env]:
     from rbac_backend.services.contract_clause.index_service import ClauseIndexService
     from rbac_backend.services.policy_service import PolicyService
 
-    mongo = AsyncIOMotorClient(_uri(), serverSelectionTimeoutMS=5_000)
+    mongo: Any = AsyncIOMotorClient(_uri(), serverSelectionTimeoutMS=5_000)
     name = f"clause_correction_{uuid.uuid4().hex[:12]}"
     db = mongo[name]
     saved = (database_module.client, database_module.database)
@@ -1024,5 +1024,71 @@ def test_a_corrected_or_added_provision_survives_reconfirmation_and_loses_its_ve
             actions = [h["action"] async for h in env.db.contract_clause_revisions.find(
                 {"resource_id": _item("2", "2")}).sort("revision", 1)]
             assert actions == ["classified", "corrected"]
+
+    _run(scenario)
+
+
+def test_a_misprint_is_noted_not_corrected_and_a_lost_character_can_be_restored(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            noted = await env.correct("8.5", source_note="Printed 'R = Cost Coefficient of Cement'; kept as printed.")
+            assert noted.status_code == 200, noted.text
+            row = await env.row("8.5")
+            # The note changes no wording, so the review stands.
+            assert row["source_note"].startswith("Printed") and row["is_authorised_for_ai"] is True
+            assert row["text"] == WORDING["8.5"]
+
+            restored = WORDING["8.5"] + " P = 0.85 \u00d7 R \uf0b4 Q"
+            fixed = await env.correct("8.5", text=restored)
+            assert fixed.status_code == 200, fixed.text
+            row = await env.row("8.5")
+            assert row["text"] == restored and row["is_authorised_for_ai"] is False
+            assert row["original_extraction"]["text"] == WORDING["8.5"]
+
+    _run(scenario)
+
+
+def test_an_item_holding_two_provisions_is_split_without_losing_a_word(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await env.confirm_structure()
+            before = await env.db.contract_clause_modifications.find_one({"modification_id": _item("2", "2")})
+            text = before["text"]
+            at = len(text) // 2
+            while text[at] != " ":
+                at += 1
+            payload = {"modification_id": _item("2", "2"), "split_at": at, "new_item_no": "2(b)",
+                       "new_title": "Sub-Clause 13.3.4", "reason": REASON, "expected_revision": 0}
+            reader = await env.call("POST", "/contract-structure/items/split", "reader", json=payload)
+            assert reader.status_code == 403
+            done = await env.call("POST", "/contract-structure/items/split", "editor", json=payload)
+            assert done.status_code == 200, done.text
+            first = await env.db.contract_clause_modifications.find_one({"modification_id": _item("2", "2")})
+            second = await env.db.contract_clause_modifications.find_one({"modification_id": _item("2", "2(b)")})
+            assert (first["text"] + " " + second["text"]).split() == text.split()
+            assert first["verified"] is False and second["verified"] is False
+            assert first["original_extraction"]["text"] == text and second["split_from"] == _item("2", "2")
+            assert second["amendment_classification"] is None
+            stale = await env.call("POST", "/contract-structure/items/split", "editor", json={
+                **payload, "new_item_no": "2(c)", "split_at": 3})
+            assert stale.status_code == 409
+            again = await env.call("POST", "/contract-structure/items/split", "editor", json={
+                **payload, "expected_revision": 1, "split_at": 3})
+            assert again.status_code == 409 and "already has an item" in again.json()["detail"]
+
+            # Each provision is then classified on its own; a note keeps a verification.
+            classified = await env.call("POST", "/contract-structure/items/classify", "superadmin", json={
+                "modification_id": _item("2", "2(b)"), "classification": "clarification", "reason": REASON,
+                "expected_revision": 1, "targets": [{"base_clause_no": "9.1", "scope": "clause"}]})
+            assert classified.status_code == 200 and classified.json()["verified"] is True
+            noted = await env.call("POST", "/contract-structure/items/correct", "editor", json={
+                "modification_id": _item("2", "2(b)"), "reason": REASON, "expected_revision": 2,
+                "source_note": "Heading not printed; number given by the reviewer."})
+            assert noted.status_code == 200 and noted.json()["verified"] is True
+
+            await env.confirm_structure()
+            assert await env.db.contract_clause_modifications.find_one({"modification_id": _item("2", "2(b)")})
+            kept = await env.db.contract_clause_modifications.find_one({"modification_id": _item("2", "2")})
+            assert kept["text"] == first["text"]
 
     _run(scenario)

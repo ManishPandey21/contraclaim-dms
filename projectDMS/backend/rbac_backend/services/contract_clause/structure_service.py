@@ -785,7 +785,7 @@ class ContractStructureService:
         reason = self._reason(reason)
         item = await self._held_item(current_user, modification_id, selection,
                                      [Permissions.CONTRACT_CLAUSE_CREATE, Permissions.CONTRACT_UPDATE])
-        allowed = {"text", "title", "item_no", "page_start", "page_end"}
+        allowed = {"text", "title", "item_no", "page_start", "page_end", "source_note"}
         if set(changes) - allowed:
             raise ContractStructureError(f"cannot correct {sorted(set(changes) - allowed)}")
         updates: Dict[str, Any] = {}
@@ -817,9 +817,15 @@ class ContractStructureService:
             if start < 1 or end < start:
                 raise ContractStructureError(f"Pages {start}-{end} are not a page range")
             updates.update(page_start=start, page_end=end)
-        if not any(item.get(key) != value for key, value in updates.items()):
+        if "source_note" in changes:
+            # What the print itself says wrongly (a misprint) is kept as printed
+            # and noted here; the note changes no wording.
+            updates["source_note"] = str(changes["source_note"] or "").strip()[:1000] or None
+        changed = {key for key, value in updates.items() if item.get(key) != value}
+        if not changed:
             raise ContractStructureError("Nothing was changed")
-        updates.update(verified=False, verified_by=None, verified_at=None, verified_label=None)
+        if changed - {"source_note"}:
+            updates.update(verified=False, verified_by=None, verified_at=None, verified_label=None)
         now = datetime.utcnow()
         after = await self._write_item(item, action="corrected", reason=reason, current_user=current_user,
                                        updates=updates, expected_revision=expected_revision, now=now,
@@ -891,6 +897,71 @@ class ContractStructureService:
                           "contract_clause_modification", modification_id, reason,
                           {"item_no": number, "special_conditions_part": part, "page_start": start, "page_end": end})
         return self._public(record) or {}
+
+    async def split_item(self, current_user, *, modification_id: str, split_at: int, new_item_no: str,
+                         new_title: str = "", new_page_start: Optional[int] = None, reason: str,
+                         expected_revision: Optional[int] = None, selection: Any = None) -> Dict[str, Any]:
+        """Divide one stored item that holds more than one provision.
+
+        The wording from ``split_at`` onwards becomes a new item of the same
+        part, to be classified on its own; the first item keeps what stands
+        before it. No word is added or dropped. Both stand unverified.
+        """
+        reason = self._reason(reason)
+        item = await self._held_item(current_user, modification_id, selection,
+                                     [Permissions.CONTRACT_CLAUSE_CREATE, Permissions.CONTRACT_UPDATE])
+        text = str(item.get("text") or "")
+        first, second = text[: int(split_at)].rstrip(), text[int(split_at):].strip()
+        if not first.strip() or not second:
+            raise ContractStructureError("Split inside the wording: each provision needs wording of its own")
+        number = str(new_item_no or "").strip()
+        if not number:
+            raise ContractStructureError("The second provision needs a number or label, for example 35(b)")
+        document_id = str(item.get("document_id") or "")
+        part = item.get("special_conditions_part") or None
+        new_id = f"{document_id}:scc:{part or 'none'}:{number}"
+        if number == str(item.get("item_no")) or await self.db[self.MODIFICATIONS].find_one({"modification_id": new_id}):
+            raise ContractStructureError(f"This part already has an item {number}")
+        start = int(item.get("page_start") or 0)
+        end = int(item.get("page_end") or start)
+        second_start = int(new_page_start or start)
+        if not (start <= second_start <= end):
+            raise ContractStructureError(f"The second provision starts on a page of this item ({start}-{end})")
+        now = datetime.utcnow()
+        after = await self._write_item(
+            item, action="split", reason=reason, current_user=current_user,
+            updates={"text": first, "page_end": second_start, "verified": False, "verified_by": None,
+                     "verified_at": None, "verified_label": None},
+            expected_revision=expected_revision, now=now, correction=True,
+        )
+        from .correction_service import _actor_label
+
+        actor_id = getattr(current_user, "id", None)
+        scope = {key: str(item.get(key) or "") for key in ("org_id", "project_id", "contract_id")}
+        record = {
+            "modification_id": new_id, "document_id": document_id, **scope, "special_conditions_part": part,
+            "part_scope": item.get("part_scope"), "item_no": number, "base_clause_no": None,
+            "title": str(new_title or "").strip()[:300], "effect": ModificationEffect.UNSTATED.value,
+            "effect_phrase": "", "further_effects": [], "text": second, "page_start": second_start,
+            "page_end": end, "amendment_classification": None, "proposed_classification": None,
+            "verified": False, "verified_by": None, "verified_at": None, "origin": "added_by_person",
+            "split_from": modification_id, "corrected_by_person": True, "record_revision": 1,
+            "created_by": actor_id, "created_at": now, "updated_at": now,
+        }
+        await self.db[self.MODIFICATIONS].insert_one(dict(record))
+        await self.db[ITEM_REVISIONS].insert_one({
+            "resource_type": "scc_item", "resource_id": new_id, "revision": 1, **scope,
+            "document_id": document_id, "action": "split_from", "material": True, "reason": reason,
+            "actor_id": actor_id, "actor_label": _actor_label(current_user), "at": now,
+            "before": {"split_from": modification_id},
+            "after": {key: record[key] for key in ("item_no", "title", "text", "page_start", "page_end",
+                                                    "special_conditions_part")},
+        })
+        await self._audit("contract_structure.item_split", current_user, scope,
+                          "contract_clause_modification", modification_id, reason,
+                          {"item_no": after.get("item_no"), "new_item_no": number, "special_conditions_part": part,
+                           "record_revision": after.get("record_revision")})
+        return {"first": self._public(after) or {}, "second": self._public(record) or {}}
 
     async def item_history(self, current_user, *, modification_id: str, selection: Any = None) -> List[Dict[str, Any]]:
         await self._held_item(current_user, modification_id, selection, [Permissions.CONTRACT_CLAUSE_READ])
