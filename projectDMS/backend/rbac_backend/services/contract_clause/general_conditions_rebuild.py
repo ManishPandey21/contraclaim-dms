@@ -29,6 +29,14 @@ logger = logging.getLogger(__name__)
 
 READER = "margin_layout"
 CLAUSES = "contract_clauses"
+# Identity namespace of the records this reader writes.  The same clause
+# number is printed in the contents pages and in the Special Conditions; the
+# namespace keeps the General Conditions record apart from those.
+NAMESPACE = "general_conditions"
+# Sections whose records this reader may write over or retire.  A record
+# carrying any other section (contents, special conditions, schedules, ...)
+# belongs to that section and is never touched here.
+OWN_SECTIONS = ("", "general_conditions")
 
 PageWords = List[Tuple[int, Sequence[Word]]]
 WordSource = Callable[[Dict[str, Any], Sequence[Tuple[int, int]]], Awaitable[PageWords]]
@@ -143,6 +151,11 @@ def _title(clause: MarginClause) -> Optional[str]:
     return None
 
 
+def _own_section(row: Dict[str, Any]) -> bool:
+    """True where the record has no section yet or is a General Conditions one."""
+    return str(row.get("contract_section") or "") in OWN_SECTIONS
+
+
 async def apply_rebuild(
     db: Any,
     agent: Any,
@@ -177,6 +190,19 @@ async def apply_rebuild(
             )
         )
     records, _summary = agent.build_records(scope, detected, [])
+    storage_cls = type(agent.storage)
+    for record in records:
+        record.clause_uid = storage_cls.clause_uid(
+            record.org_id,
+            record.project_id,
+            record.contract_id,
+            record.document_id,
+            record.clause_no,
+            record.chunk_part,
+            record.chunk_index,
+            record.duplicate_ordinal,
+            namespace=NAMESPACE,
+        )
     by_number = {clause.number: clause for clause in plan.clauses}
 
     # A record a person has edited or verified is theirs: left exactly as it is.
@@ -185,7 +211,13 @@ async def apply_rebuild(
         if row.get("manually_edited") or row.get("verified_by"):
             protected[str(row.get("clause_uid"))] = row
 
-    written = {"inserted": 0, "updated": 0, "unchanged": 0, "kept_human_reviewed": 0}
+    written = {
+        "inserted": 0,
+        "updated": 0,
+        "unchanged": 0,
+        "kept_human_reviewed": 0,
+        "refused_other_section": 0,
+    }
     new_uids: List[str] = []
     review = 0
     for record in records:
@@ -199,6 +231,15 @@ async def apply_rebuild(
         # Authorisation is a person's decision about wording they could see.
         # It stands only where the wording is the same as before.
         before = await collection.find_one({"clause_uid": uid})
+        if before is not None and not _own_section(before):
+            # Another section's record: never written over by this reader.
+            written["refused_other_section"] += 1
+            logger.warning(
+                "general conditions rebuild refused to overwrite clause %s of section %s",
+                uid,
+                before.get("contract_section"),
+            )
+            continue
         same_wording = bool(before and before.get("checksum") == record.checksum)
         record.is_authorised_for_ai = bool(same_wording and before and before.get("is_authorised_for_ai"))
         source = by_number.get(str(record.clause_no or ""))
@@ -232,6 +273,8 @@ async def apply_rebuild(
             continue
         uid = str(row.get("clause_uid"))
         if uid in keep or row.get("is_current") is False:
+            continue
+        if not _own_section(row):
             continue
         if uid in protected:
             kept += 1
