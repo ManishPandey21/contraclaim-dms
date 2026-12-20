@@ -60,10 +60,17 @@ describe("All Organisations / All Projects", () => {
     listProjects.mockResolvedValue(projects);
   });
 
-  it.each(["superadmin", "superuser"])(
-    "defaults a %s to both All options after login and sends no scope headers",
-    async (role) => {
-      getCurrentUserProfile.mockResolvedValue({ roles: [role], organization_id: "org-1" });
+  it.each([
+    ["a Super Admin", { roles: ["superadmin"], organization_id: "org-1" }],
+    ["a Super User", { roles: ["superuser"], organization_id: "org-1" }],
+    [
+      "a ContraClaim Staff account",
+      { roles: ["Letter Drafter - System"], account_type: "contraclaim_staff" },
+    ],
+  ])(
+    "defaults %s to both All options after login and sends no scope headers",
+    async (_label, profile) => {
+      getCurrentUserProfile.mockResolvedValue(profile);
       renderBar();
 
       const organisation = await organisationSelect();
@@ -123,9 +130,13 @@ describe("All Organisations / All Projects", () => {
   });
 
   it.each(["orgadmin", "orguser"])(
-    "offers a %s no All option and pre-selects a real project",
+    "offers a %s client account no All option and pre-selects a real project",
     async (role) => {
-      getCurrentUserProfile.mockResolvedValue({ roles: [role], organization_id: "org-1" });
+      getCurrentUserProfile.mockResolvedValue({
+        roles: [role],
+        organization_id: "org-1",
+        account_type: "client_user",
+      });
       renderBar();
 
       expect(await screen.findByText("Acme Infrastructure")).toBeInTheDocument();

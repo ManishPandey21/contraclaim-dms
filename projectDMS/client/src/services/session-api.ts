@@ -24,6 +24,8 @@ export interface SessionProfile {
   permissions?: string[] | string;
   organization_id?: string | null;
   projects?: string[];
+  /** `client_user` or `contraclaim_staff`. */
+  account_type?: string;
 }
 
 const SESSION_PROFILE_CACHE_MS = 5000;

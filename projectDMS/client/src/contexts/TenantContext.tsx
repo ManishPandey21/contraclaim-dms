@@ -29,8 +29,21 @@ const PROJECT_STORAGE_KEY = "proj_id";
 export const ALL_ORGS = "ALL_ORGS";
 export const ALL_PROJECTS = "ALL_PROJECTS";
 
-/** The roles that may select "All Organisations" / "All Projects". */
+/**
+ * Who may select "All Organisations" / "All Projects": the global roles Super
+ * Admin and Super User, and ContraClaim Staff accounts ("system users"), which
+ * are identified by account type rather than by role and usually have no
+ * organisation of their own.
+ */
 const ALL_SCOPE_ROLES = ["superadmin", "superuser"];
+const STAFF_ACCOUNT_TYPE = "contraclaim_staff";
+
+function mayViewAllScope(roles: string[], accountType: unknown): boolean {
+  return (
+    roles.some((role) => ALL_SCOPE_ROLES.includes(role)) ||
+    String(accountType || "").trim().toLowerCase() === STAFF_ACCOUNT_TYPE
+  );
+}
 
 type TenantContextValue = {
   organizations: Organization[];
@@ -75,6 +88,7 @@ export function TenantProvider({ children }: React.PropsWithChildren) {
   const [organizations, setOrganizations] = useState<Organization[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [roles, setRoles] = useState<string[]>([]);
+  const [canSelectAllScope, setCanSelectAllScope] = useState(false);
   const [selectedOrganizationId, setSelectedOrganizationId] = useState("");
   const [selectedProjectId, setSelectedProjectId] = useState("");
   const [loading, setLoading] = useState(true);
@@ -99,7 +113,7 @@ export function TenantProvider({ children }: React.PropsWithChildren) {
         const persistedOrganizationId = storedValue(ORGANIZATION_STORAGE_KEY);
         const persistedProjectId = storedValue(PROJECT_STORAGE_KEY);
         const isSystemAdmin = nextRoles.includes("superadmin");
-        const mayViewAll = nextRoles.some((role) => ALL_SCOPE_ROLES.includes(role));
+        const mayViewAll = mayViewAllScope(nextRoles, profile.account_type);
 
         const organizationIds = new Set(
           availableOrganizations.map((organization) => String(organization._id)),
@@ -141,6 +155,7 @@ export function TenantProvider({ children }: React.PropsWithChildren) {
             : String(assignedProject?._id || projectsInOrganization[0]?._id || "");
 
         setRoles(nextRoles);
+        setCanSelectAllScope(mayViewAll);
         setOrganizations(availableOrganizations);
         setProjects(availableProjects);
         setActiveScope({ organizationId, projectId });
@@ -160,8 +175,6 @@ export function TenantProvider({ children }: React.PropsWithChildren) {
       active = false;
     };
   }, []);
-
-  const canSelectAllScope = roles.some((role) => ALL_SCOPE_ROLES.includes(role));
 
   useEffect(() => {
     if (!selectedOrganizationId) {
