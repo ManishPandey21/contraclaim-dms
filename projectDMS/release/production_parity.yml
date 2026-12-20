@@ -288,6 +288,23 @@ approvals:
     approved_on: "2026-12-19"
     expires_on: "2026-12-31"
     evidence: "This record has effect only through the owner's own merge of it on the release branch; it was merged by the owner."
+  # The clause correction release (#169 and #172) adds one line to the CI
+  # must-run step: the clause correction suite that runs against real MongoDB.
+  # This record also brings to release/contraclaim-rc1 the production pointer
+  # and the three ledger entries already on main (#170, #171), so that the
+  # branch names the release running now (38bb9f0b). Expires 2026-12-31.
+  - id: gov-2026-12-20-clause-correction-release-rc1
+    kind: governance_change
+    scope:
+      paths:
+        - .github/workflows/ci.yml
+    reason: "Add the clause correction suite of #169 to the must-run CI step, in the clause correction release."
+    baseline_sha: 38bb9f0b3536d64a956c46f70d54d361100877fd
+    reviewed_change: "#169 and #172, through the release pull request into release/contraclaim-rc1 that follows this record"
+    approved_by: ManishPandey21
+    approved_on: "2026-12-20"
+    expires_on: "2026-12-31"
+    evidence: "This record has effect only through the owner's own merge of it on the release branch."
 
 # One entry per production release tag: who brings the release back to main,
 # through which PR, and whether that is done. Status:
@@ -348,3 +365,29 @@ backport_ledger:
     status: complete
     completed_by: c4650e8c42baa54a6a40075ea3058dd740e83363
     evidence: "#152 merged 2026-12-17 (pre-merge CI run 50118649729, 5/5 green); a7aa6c45 is an ancestor of c4650e8c"
+  # Three releases promoted on 18 and 19 December 2026 from
+  # release/contraclaim-rc1, each already brought back to main by its own pull
+  # request (completed_by is the first main merge that contains the release).
+  # These entries land before the tags are created, because the gate reads the
+  # ledger from the base branch. Tag names approved by the owner on 2026-12-20.
+  - release_tag: prod-staff-access-2026-12-18
+    production_sha: e6098048e328e7520ffcb7eafb049de029683db8
+    backport_pr: "#158"
+    owner: ManishPandey21
+    status: complete
+    completed_by: e30386e95013ee71a88ae9d50400c09169f5887b
+    evidence: "e6098048 is the merge of #157 into release/contraclaim-rc1 (promoted 2026-12-18T12:10:32+05:30); #158 merged it into main"
+  - release_tag: prod-clause-grounding-2026-12-18
+    production_sha: 1584b5f78ef09c8c2074b20fac57d43debce5b43
+    backport_pr: "#162"
+    owner: ManishPandey21
+    status: complete
+    completed_by: 7e78bccdbae3561e30a0f619ff347d9397e4c77a
+    evidence: "1584b5f7 is the merge of #161 into release/contraclaim-rc1 (promoted 2026-12-18T22:45:28+05:30); #162 merged it into main"
+  - release_tag: prod-contract-structure-2026-12-19
+    production_sha: 38bb9f0b3536d64a956c46f70d54d361100877fd
+    backport_pr: "#167"
+    owner: ManishPandey21
+    status: complete
+    completed_by: 47e22aa6066553a0c6bd445401dc107627e01ba2
+    evidence: "38bb9f0b is the merge of #166 into release/contraclaim-rc1 (promoted 2026-12-19T12:32:43+05:30); #167 merged it into main"
