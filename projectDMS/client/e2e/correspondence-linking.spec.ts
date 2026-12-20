@@ -74,6 +74,15 @@ async function mockBackend(
   page: Page,
   { extraDocuments = [], linkedDocumentIds = [] }: { extraDocuments?: typeof INCOMING[]; linkedDocumentIds?: string[] } = {},
 ) {
+  // A global role starts on "All Organisations" / "All Projects", where record
+  // actions wait for a project; these tests work inside a project picked earlier.
+  await page.addInitScript(
+    ([organizationId, projectId]) => {
+      window.localStorage.setItem("org_id", organizationId);
+      window.localStorage.setItem("proj_id", projectId);
+    },
+    [ORG, PROJECT],
+  );
   const documents = [INCOMING, CONTRACT, ...extraDocuments];
   let sequence = 0;
   const links: Link[] = linkedDocumentIds.map((documentId) => ({
