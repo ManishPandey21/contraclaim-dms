@@ -221,12 +221,14 @@ class ClauseStorageService:
             quality_status = "needs_review"
         else:
             quality_status = "validated"
-        # Only fully validated, high/medium-confidence clauses are auto-authorised for AI.
-        is_authorised = quality_status == "validated"
+        # A reader never authorises a clause for AI use, however confident it
+        # is: only a person does, on the review screen or by authorising the
+        # document (index_service), so AI reads only reviewed wording.
+        # ``quality_status`` stays the reader's own judgement of its output.
         return {
             "quality_status": quality_status,
             "human_review_required": human_review,
-            "is_authorised_for_ai": is_authorised,
+            "is_authorised_for_ai": False,
         }
 
     # ------------------------------------------------------------------ #
@@ -374,6 +376,23 @@ class ClauseStorageService:
         human_edited = bool(existing and existing.get("manually_edited") and not force_reset)
         if existing is not None:
             content_changed = existing.get("checksum") != record.checksum
+            if existing.get("verified_by") and not human_edited and not force_reset:
+                if content_changed:
+                    # A person verified (and perhaps authorised) the wording
+                    # the reader has now read differently. Their decision does
+                    # not carry over to wording they never saw: the record
+                    # goes back for review and out of AI use.
+                    doc["is_authorised_for_ai"] = False
+                    doc["verified_by"] = None
+                    doc["verified_at"] = None
+                    doc["human_review_required"] = True
+                    doc["reader_wording_changed_at"] = now
+                    doc["verified_wording_checksum"] = existing.get("checksum")
+                else:
+                    # Same wording as the person verified: keep their decision.
+                    for field in self._HUMAN_EDIT_FIELDS:
+                        if field in existing:
+                            doc[field] = existing[field]
             if content_changed:
                 doc["embedding_status"] = "pending"
                 doc["qdrant_point_id"] = None

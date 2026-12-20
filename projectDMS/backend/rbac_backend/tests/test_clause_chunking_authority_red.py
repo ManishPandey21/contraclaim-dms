@@ -130,7 +130,7 @@ class _PersistentQdrant:
     def __init__(self) -> None:
         self.namespaces: dict[str, dict[str, dict[str, Any]]] = {}
 
-    async def upsert(self, vectors, chunks, namespace="default"):
+    async def upsert(self, vectors, chunks, namespace="default", point_id_for=None):
         points = self.namespaces.setdefault(namespace, {})
         for vector, chunk in zip(vectors, chunks):
             points[str(chunk["chunk_id"])] = {
@@ -304,4 +304,6 @@ async def test_clause_index_route_obeys_canonical_publication_authority(
         falkor.marker_present(FALKOR_MARKER),
         falkor.has_clause_publication(),
     )
-    assert physical_store_state == (should_publish, should_publish, should_publish), case
+    # The indexing run writes no clause vector at all: a reader authorises no
+    # clause for AI, so nothing is embedded until a person authorises it.
+    assert physical_store_state == (False, should_publish, should_publish), case

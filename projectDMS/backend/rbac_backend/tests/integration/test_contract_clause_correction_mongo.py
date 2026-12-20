@@ -525,11 +525,11 @@ def test_the_index_synchroniser_removes_and_writes_through_the_vector_client() -
                 self.deleted: List[Any] = []
                 self.upserted: List[Any] = []
 
-            async def delete(self, ids, namespace=None):
+            async def delete(self, ids, namespace=None, point_id_for=None):
                 self.deleted.append((list(ids), namespace))
                 return len(ids)
 
-            async def upsert(self, vectors, chunks, namespace=None):
+            async def upsert(self, vectors, chunks, namespace=None, point_id_for=None):
                 self.upserted.append((chunks, namespace))
                 return len(chunks)
 
@@ -550,7 +550,7 @@ def test_the_index_synchroniser_removes_and_writes_through_the_vector_client() -
         assert CORRECTED in embedder.texts[0]
 
         class Broken(Vectors):
-            async def delete(self, ids, namespace=None):
+            async def delete(self, ids, namespace=None, point_id_for=None):
                 raise RuntimeError("store down")
 
         assert await ClauseIndexSync(None, embedder, Broken()).remove(["a"]) == "removal_failed"

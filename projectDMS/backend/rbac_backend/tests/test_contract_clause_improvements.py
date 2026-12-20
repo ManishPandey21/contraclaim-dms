@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 from fastapi import HTTPException
 
+from rbac_backend.models.contract_clause import ContractClause
 from rbac_backend.core.permissions import Permissions
 from rbac_backend.services.contract_clause import (
     ClauseChunkingAgent,
@@ -47,7 +48,7 @@ class FakeCollection:
     async def create_index(self, *a, **k):
         return None
 
-    def find(self, filt):
+    def find(self, filt, projection=None):
         did = filt.get("document_id")
         return _Cursor([d for d in self.docs.values() if did is None or d.get("document_id") == did])
 
@@ -216,6 +217,45 @@ async def test_reprocess_preserves_human_edits():
     assert stored2["clause_title"] == "AI title"
 
 
+@pytest.mark.asyncio
+async def test_a_reader_never_carries_a_persons_authorisation_onto_new_wording():
+    db = FakeDB()
+    storage = ClauseStorageService(db)
+    scope = {"org_id": "o", "project_id": "p", "contract_id": "c", "document_id": "d",
+             "clause_no": "8.4", "clause_title": "EOT", "document_type": "GCC"}
+    rec = storage.build_record(**scope, text="The Contractor shall be entitled.")
+    assert rec.is_authorised_for_ai is False
+    await storage.save_clause(rec)
+    stored = db[storage.COLLECTION].docs[rec.clause_uid]
+    assert stored["is_authorised_for_ai"] is False
+
+    # A person verifies and authorises the record.
+    stored.update(is_authorised_for_ai=True, verified_by="user-9", quality_status="validated")
+
+    # The reader runs again and reads the same wording: the decision stands.
+    await storage.save_clause(storage.build_record(**scope, text="The Contractor shall be entitled."))
+    stored = db[storage.COLLECTION].docs[rec.clause_uid]
+    assert stored["is_authorised_for_ai"] is True and stored["verified_by"] == "user-9"
+
+    # The reader reads the wording differently: back to review, out of AI use.
+    await storage.save_clause(storage.build_record(**scope, text="The Contractor shall not be entitled."))
+    stored = db[storage.COLLECTION].docs[rec.clause_uid]
+    assert stored["is_authorised_for_ai"] is False
+    assert stored["verified_by"] is None and stored["human_review_required"] is True
+    assert stored["embedding_status"] == "pending"
+
+
+def test_a_clause_vector_gets_a_point_id_the_vector_store_accepts():
+    import uuid
+
+    from rbac_backend.retrieval.point_ids import clause_point_id, generic_chunk_point_id
+
+    uid = "79f27ec34f0a" + "0" * 28  # a clause_uid is a 40-character sha1 hex
+    point = clause_point_id(uid)
+    assert uuid.UUID(point) and point == clause_point_id(uid)
+    assert point != generic_chunk_point_id(uid)
+
+
 # --------------------------------------------------------------------------- #
 # #7 integration proof: process -> contract_clauses -> Qdrant payload -> readable
 # --------------------------------------------------------------------------- #
@@ -228,7 +268,7 @@ class FakeVectorClient:
     def __init__(self):
         self.upserts = []
 
-    async def upsert(self, vectors, chunks, namespace=None):
+    async def upsert(self, vectors, chunks, namespace=None, point_id_for=None):
         self.upserts.append({"vectors": vectors, "chunks": chunks, "namespace": namespace})
 
 
@@ -248,6 +288,15 @@ async def test_end_to_end_clauses_embedded_and_readable():
 
     # contract_clauses populated.
     assert summary.records_written["inserted"] == 2
+    # The reader authorised nothing, so nothing was embedded yet.
+    assert vector.upserts == []
+    # A person authorises both clauses; their vectors are then written.
+    rows = list(db["contract_clauses"].docs.values())
+    for row in rows:
+        row.update(is_authorised_for_ai=True, verified_by="reviewer-1")
+    records = [ContractClause(**{k: v for k, v in row.items() if k != "_id"}) for row in rows]
+    records.sort(key=lambda r: r.clause_no or "")
+    await embedding.index_clauses(records)
     # Embedded to Qdrant namespace with cleaned text + req-17 payload.
     assert len(vector.upserts) == 1
     up = vector.upserts[0]

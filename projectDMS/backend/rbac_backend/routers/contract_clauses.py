@@ -324,12 +324,16 @@ async def run_clause_indexing(
 @router.get("/contracts/{document_id}/clauses")
 async def list_document_clauses(
     document_id: str,
+    include_retired: bool = Query(False),
     service: ClauseIndexService = Depends(get_clause_index_service),
     contract_service: ContractService = Depends(get_contract_service),
     current_user: CurrentUser = Depends(get_current_user),
     selection: ActiveScope = Depends(active_scope),
 ):
     """List clause records for a contract document (Clause Index tab).
+
+    Records retired by a page-layout rebuild are left out unless
+    ``include_retired=true``.
 
     CL-4A: the contract Document is held to the navbar selection.
     """
@@ -339,7 +343,11 @@ async def list_document_clauses(
     org_id = str(document.get("organization_id") or "")
     project_id = str(document.get("project_id") or "")
     clauses = await service.list_clauses(
-        current_user, document_id=document_id, org_id=org_id, project_id=project_id
+        current_user,
+        document_id=document_id,
+        org_id=org_id,
+        project_id=project_id,
+        include_retired=include_retired,
     )
     return {"document_id": document_id, "count": len(clauses), "clauses": clauses}
 

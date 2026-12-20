@@ -168,7 +168,7 @@ class _EmbeddingClient:
 
 
 class _Qdrant:
-    async def upsert(self, vectors, chunks, namespace="default"):
+    async def upsert(self, vectors, chunks, namespace="default", point_id_for=None):
         return None
 
 
