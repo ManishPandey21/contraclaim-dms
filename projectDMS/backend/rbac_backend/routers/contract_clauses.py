@@ -4,19 +4,25 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from ..core.database import get_db
 from ..core.security import CurrentUser, get_current_user
 from ..core.tenant_context import ActiveScope, active_scope
 from ..services.contract_clause.agent import ClauseChunkingAgent
+from ..services.contract_clause.correction_service import (
+    ClauseCorrectionError,
+    ClauseCorrectionNotFound,
+    ClauseCorrectionService,
+    ClauseReviewForbidden,
+    ClauseRevisionConflict,
+)
 from ..services.contract_clause.index_service import (
     ClauseAuthorisationError,
     ClauseIndexService,
-    ClauseMergeError,
     ClauseNotFoundError,
 )
 from ..services.contract_clause.storage_service import ClauseScopeError
@@ -53,6 +59,10 @@ async def get_clause_index_service(db=Depends(get_db)) -> ClauseIndexService:
     return ClauseIndexService(db=db, policy_service=PolicyService(db=db))
 
 
+async def get_clause_correction_service(db=Depends(get_db)) -> ClauseCorrectionService:
+    return ClauseCorrectionService(db=db, policy_service=PolicyService(db=db))
+
+
 async def get_contract_service() -> ContractService:
     return ContractService()
 
@@ -61,15 +71,27 @@ async def get_contract_structure_service(db=Depends(get_db)) -> ContractStructur
     return ContractStructureService(db=db, policy_service=PolicyService(db=db))
 
 
+_REASON = Field(..., min_length=10, max_length=500)
+
+
 class ClauseUpdateRequest(BaseModel):
     clause_title: Optional[str] = None
     mark_verified: bool = False
     is_superseded: Optional[bool] = None
     superseded_by_clause_id: Optional[str] = None
+    reason: Optional[str] = Field(default=None, min_length=10, max_length=500)
+    expected_revision: Optional[int] = Field(default=None, ge=0)
 
 
 class ClauseMergeRequest(BaseModel):
-    clause_uids: List[str] = Field(..., min_length=2)
+    #: In reading order: the first keeps the merged wording, the others are retired.
+    clause_uids: List[str] = Field(..., min_length=2, max_length=20)
+    reason: str = _REASON
+    #: The revision of each record as the caller read it.
+    expected_revisions: Dict[str, int] = Field(default_factory=dict)
+    separator: str = Field(default="paragraph", pattern="^(paragraph|line|space)$")
+    clause_no: Optional[str] = Field(default=None, max_length=60)
+    clause_title: Optional[str] = Field(default=None, max_length=300)
 
 
 class ClauseDocumentAuthoriseRequest(BaseModel):
@@ -78,6 +100,119 @@ class ClauseDocumentAuthoriseRequest(BaseModel):
 
 class ClauseSplitRequest(BaseModel):
     split_at: int = Field(..., gt=0)
+    reason: str = _REASON
+    expected_revision: int = Field(..., ge=0)
+    second_clause_no: Optional[str] = Field(default=None, max_length=60)
+    second_clause_title: Optional[str] = Field(default=None, max_length=300)
+    second_page_start: Optional[int] = Field(default=None, ge=1)
+
+
+class ClauseCorrectionRequest(BaseModel):
+    """Only the fields sent are changed. ``expected_revision`` is the record as read."""
+
+    reason: str = _REASON
+    expected_revision: int = Field(..., ge=0)
+    text: Optional[str] = Field(default=None, max_length=200_000)
+    clause_no: Optional[str] = Field(default=None, max_length=60)
+    clause_title: Optional[str] = Field(default=None, max_length=300)
+    page_start: Optional[int] = Field(default=None, ge=1)
+    page_end: Optional[int] = Field(default=None, ge=1)
+    document_type: Optional[str] = Field(default=None, max_length=80)
+    contract_section: Optional[str] = Field(default=None, max_length=40)
+    special_conditions_part: Optional[str] = Field(default=None, max_length=20)
+    disciplines: Optional[List[str]] = Field(default=None, max_length=20)
+    related_clause_nos: Optional[List[str]] = Field(default=None, max_length=50)
+    #: A misprint in the contract itself: the wording stays as printed, the note says so.
+    source_note: Optional[str] = Field(default=None, max_length=1000)
+
+
+class ClauseBoundaryRequest(BaseModel):
+    source_uid: str = Field(..., min_length=3, max_length=200)
+    target_uid: str = Field(..., min_length=3, max_length=200)
+    #: "end": the source's wording from split_at on moves to the start of the target.
+    #: "start": the source's wording up to split_at moves to the end of the target.
+    take: str = Field(..., pattern="^(end|start)$")
+    split_at: int = Field(..., gt=0)
+    reason: str = _REASON
+    expected_revisions: Dict[str, int] = Field(default_factory=dict)
+
+
+class ClauseAddRequest(BaseModel):
+    clause_no: Optional[str] = Field(default=None, max_length=60)
+    clause_title: Optional[str] = Field(default=None, max_length=300)
+    text: str = Field(..., min_length=1, max_length=200_000)
+    page_start: int = Field(..., ge=1)
+    page_end: Optional[int] = Field(default=None, ge=1)
+    contract_section: Optional[str] = Field(default=None, max_length=40)
+    special_conditions_part: Optional[str] = Field(default=None, max_length=20)
+    document_type: Optional[str] = Field(default=None, max_length=80)
+    disciplines: Optional[List[str]] = Field(default=None, max_length=20)
+    reason: str = _REASON
+
+
+class ClauseReviewRequest(BaseModel):
+    decision: str = Field(..., max_length=40)
+    reason: str = _REASON
+    expected_revision: int = Field(..., ge=0)
+    superseded_by_clause_id: Optional[str] = Field(default=None, max_length=200)
+
+
+class AmendmentTarget(BaseModel):
+    base_clause_no: str = Field(..., min_length=1, max_length=40)
+    #: clause, sub_clause, paragraph, sentence, sub_item, table or other.
+    scope: str = Field(default="clause", max_length=20)
+    #: Where in the clause: "first paragraph", "item (i)", "second sentence".
+    locator: str = Field(default="", max_length=300)
+    #: The General Conditions wording affected, quoted.
+    affected_text: str = Field(default="", max_length=4000)
+
+
+class StructureItemClassifyRequest(BaseModel):
+    modification_id: str = Field(..., min_length=3, max_length=200)
+    classification: str = Field(..., max_length=40)
+    targets: List[AmendmentTarget] = Field(default_factory=list, max_length=20)
+    #: The words of the Special Conditions that say a whole clause is replaced or deleted.
+    express_basis: Optional[str] = Field(default=None, max_length=1000)
+    disciplines: Optional[List[str]] = Field(default=None, max_length=20)
+    #: The wording in force for this part's work, as the reviewer records it.
+    effective_text: Optional[str] = Field(default=None, max_length=20_000)
+    verified: bool = True
+    reason: str = _REASON
+    expected_revision: int = Field(..., ge=0)
+
+
+class StructureItemCorrectRequest(BaseModel):
+    modification_id: str = Field(..., min_length=3, max_length=200)
+    reason: str = _REASON
+    expected_revision: int = Field(..., ge=0)
+    text: Optional[str] = Field(default=None, max_length=200_000)
+    title: Optional[str] = Field(default=None, max_length=300)
+    item_no: Optional[str] = Field(default=None, max_length=20)
+    page_start: Optional[int] = Field(default=None, ge=1)
+    page_end: Optional[int] = Field(default=None, ge=1)
+    #: A misprint in the contract itself: kept as printed, noted here.
+    source_note: Optional[str] = Field(default=None, max_length=1000)
+
+
+class StructureItemSplitRequest(BaseModel):
+    modification_id: str = Field(..., min_length=3, max_length=200)
+    #: Position in the stored wording where the second provision begins.
+    split_at: int = Field(..., ge=1)
+    new_item_no: str = Field(..., min_length=1, max_length=20)
+    new_title: str = Field(default="", max_length=300)
+    new_page_start: Optional[int] = Field(default=None, ge=1)
+    reason: str = _REASON
+    expected_revision: int = Field(..., ge=0)
+
+
+class StructureItemAddRequest(BaseModel):
+    special_conditions_part: Optional[str] = Field(default=None, max_length=20)
+    item_no: str = Field(..., min_length=1, max_length=20)
+    title: str = Field(default="", max_length=300)
+    text: str = Field(..., min_length=1, max_length=200_000)
+    page_start: int = Field(..., ge=1)
+    page_end: Optional[int] = Field(default=None, ge=1)
+    reason: str = _REASON
 
 
 class StructureSection(BaseModel):
@@ -239,14 +374,65 @@ async def authorise_document_clauses(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
 
 
+def _correction_http_error(exc: Exception) -> HTTPException:
+    """One mapping for the correction and review routes."""
+    if isinstance(exc, (ClauseCorrectionNotFound, ClauseNotFoundError)):
+        return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Clause not found")
+    if isinstance(exc, ClauseRevisionConflict):
+        return HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+            headers={"X-Current-Revision": str(exc.current_revision)},
+        )
+    if isinstance(exc, ClauseReviewForbidden):
+        return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+    if isinstance(exc, ClauseAuthorisationError):
+        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+
+_CORRECTION_ERRORS = (
+    ClauseCorrectionNotFound,
+    ClauseNotFoundError,
+    ClauseRevisionConflict,
+    ClauseReviewForbidden,
+    ClauseAuthorisationError,
+    ClauseCorrectionError,
+)
+
+
+async def _hold_clauses(clause_uids, service: ClauseCorrectionService, selection: ActiveScope) -> None:
+    """Every clause named is held to the project selected in the navbar.
+
+    A clause record carries its own organisation and project; the policy
+    check runs against those. This is the second fence: a person working in
+    one project cannot reach a clause of another by its identifier.
+    """
+    selection.require_selection()
+    for clause_uid in clause_uids:
+        try:
+            row = await service.load(clause_uid)
+        except ClauseCorrectionNotFound:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Clause not found") from None
+        await selection.require_record(
+            {"organization_id": str(row.get("org_id") or ""), "project_id": str(row.get("project_id") or "")}
+        )
+
+
 @router.patch("/contracts/clauses/{clause_uid}")
 async def update_clause(
     clause_uid: str,
     payload: ClauseUpdateRequest,
     service: ClauseIndexService = Depends(get_clause_index_service),
+    corrections: ClauseCorrectionService = Depends(get_clause_correction_service),
     current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
 ):
-    """Edit clause title, mark verified, or mark superseded."""
+    """Quick actions of the Clause Index: edit title, mark verified, mark superseded.
+
+    Each is recorded in the clause's revision history. Verifying and
+    superseding are a Super Admin's decisions."""
+    await _hold_clauses([clause_uid], corrections, selection)
     try:
         return await service.update_clause(
             current_user,
@@ -255,11 +441,11 @@ async def update_clause(
             mark_verified=payload.mark_verified,
             is_superseded=payload.is_superseded,
             superseded_by_clause_id=payload.superseded_by_clause_id,
+            reason=payload.reason,
+            expected_revision=payload.expected_revision,
         )
-    except ClauseNotFoundError:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Clause not found")
-    except ClauseAuthorisationError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except _CORRECTION_ERRORS as exc:
+        raise _correction_http_error(exc) from exc
 
 
 @router.post("/contracts/clauses/{clause_uid}/regenerate-embedding")
@@ -275,35 +461,202 @@ async def regenerate_clause_embedding(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Clause not found")
 
 
+# --------------------------------------------------------------------------- #
+# Clause correction and review. The stored PDF is never changed; every write
+# is recorded with who, when and why, and names the revision it was made on.
+# --------------------------------------------------------------------------- #
+@router.get("/contracts/clauses/{clause_uid}/review")
+async def get_clause_review(
+    clause_uid: str,
+    service: ClauseCorrectionService = Depends(get_clause_correction_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """What the review screen sets beside the PDF for one clause: its record,
+    what was first extracted, the text of its source pages, its neighbours,
+    the Special Conditions provisions that touch it (one answer per part),
+    the project's order of priority and the full revision history."""
+    await _hold_clauses([clause_uid], service, selection)
+    try:
+        return await service.detail(current_user, clause_uid)
+    except _CORRECTION_ERRORS as exc:
+        raise _correction_http_error(exc) from exc
+
+
+@router.get("/contracts/clauses/{clause_uid}/history")
+async def get_clause_history(
+    clause_uid: str,
+    service: ClauseCorrectionService = Depends(get_clause_correction_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Every correction and review decision on one clause, newest first."""
+    await _hold_clauses([clause_uid], service, selection)
+    try:
+        return {"clause_uid": clause_uid, "history": await service.history(current_user, clause_uid)}
+    except _CORRECTION_ERRORS as exc:
+        raise _correction_http_error(exc) from exc
+
+
+@router.post("/contracts/clauses/{clause_uid}/corrections")
+async def correct_clause(
+    clause_uid: str,
+    payload: ClauseCorrectionRequest,
+    service: ClauseCorrectionService = Depends(get_clause_correction_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Correct the wording, number, title, pages, classification or discipline
+    of one clause. A material correction withdraws its verification and its
+    authorisation for AI use until the corrected version is reviewed."""
+    await _hold_clauses([clause_uid], service, selection)
+    changes: Dict[str, Any] = payload.model_dump(exclude_unset=True, exclude={"reason", "expected_revision"})
+    try:
+        return await service.correct(
+            current_user, clause_uid, changes=changes, reason=payload.reason,
+            expected_revision=payload.expected_revision,
+        )
+    except _CORRECTION_ERRORS as exc:
+        raise _correction_http_error(exc) from exc
+
+
 @router.post("/contracts/clauses/{clause_uid}/split")
 async def split_clause(
     clause_uid: str,
     payload: ClauseSplitRequest,
-    service: ClauseIndexService = Depends(get_clause_index_service),
+    service: ClauseCorrectionService = Depends(get_clause_correction_service),
     current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
 ):
-    """Split a clause into two parts at a character offset."""
+    """Divide a record that holds two clauses, at a character offset of its wording."""
+    await _hold_clauses([clause_uid], service, selection)
     try:
-        return {"parts": await service.split_clause(current_user, clause_uid, payload.split_at)}
-    except ClauseNotFoundError:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Clause not found")
-    except ClauseMergeError as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+        parts = await service.split(
+            current_user, clause_uid, split_at=payload.split_at, reason=payload.reason,
+            expected_revision=payload.expected_revision, second_clause_no=payload.second_clause_no,
+            second_clause_title=payload.second_clause_title, second_page_start=payload.second_page_start,
+        )
+    except _CORRECTION_ERRORS as exc:
+        raise _correction_http_error(exc) from exc
+    return {"parts": parts}
 
 
 @router.post("/contracts/clauses/merge")
 async def merge_clauses(
     payload: ClauseMergeRequest,
-    service: ClauseIndexService = Depends(get_clause_index_service),
+    service: ClauseCorrectionService = Depends(get_clause_correction_service),
     current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
 ):
-    """Merge multiple clauses into the first."""
+    """Join fragments of one clause into the first. The others are retired, not deleted."""
+    await _hold_clauses(payload.clause_uids, service, selection)
     try:
-        return await service.merge_clauses(current_user, payload.clause_uids)
-    except ClauseNotFoundError:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Clause not found")
-    except ClauseMergeError as exc:
+        return await service.merge(
+            current_user, payload.clause_uids, reason=payload.reason,
+            expected_revisions=payload.expected_revisions, separator=payload.separator,
+            clause_no=payload.clause_no, clause_title=payload.clause_title,
+        )
+    except _CORRECTION_ERRORS as exc:
+        raise _correction_http_error(exc) from exc
+
+
+@router.post("/contracts/clauses/boundary")
+async def move_clause_boundary(
+    payload: ClauseBoundaryRequest,
+    service: ClauseCorrectionService = Depends(get_clause_correction_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Move wording across the boundary between two clauses of one document.
+    No word is added or lost; both clauses then await review."""
+    await _hold_clauses([payload.source_uid, payload.target_uid], service, selection)
+    try:
+        clauses = await service.move_boundary(
+            current_user, source_uid=payload.source_uid, target_uid=payload.target_uid, take=payload.take,
+            split_at=payload.split_at, reason=payload.reason, expected_revisions=payload.expected_revisions,
+        )
+    except _CORRECTION_ERRORS as exc:
+        raise _correction_http_error(exc) from exc
+    return {"clauses": clauses}
+
+
+@router.post("/contracts/clauses/{clause_uid}/review")
+async def review_clause(
+    clause_uid: str,
+    payload: ClauseReviewRequest,
+    service: ClauseCorrectionService = Depends(get_clause_correction_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """A Super Admin's decision on one clause: verify, authorise for AI,
+    require correction, withhold, release, supersede or restore."""
+    await _hold_clauses([clause_uid], service, selection)
+    try:
+        return await service.review(
+            current_user, clause_uid, decision=payload.decision, reason=payload.reason,
+            expected_revision=payload.expected_revision,
+            superseded_by_clause_id=payload.superseded_by_clause_id,
+        )
+    except _CORRECTION_ERRORS as exc:
+        raise _correction_http_error(exc) from exc
+
+
+@router.post("/contracts/{document_id}/clauses", status_code=status.HTTP_201_CREATED)
+async def add_missing_clause(
+    document_id: str,
+    payload: ClauseAddRequest,
+    service: ClauseCorrectionService = Depends(get_clause_correction_service),
+    contract_service: ContractService = Depends(get_contract_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Record a clause the readers missed, as a person read it on the page."""
+    scope = await _held_contract_document(document_id, contract_service, current_user, selection)
+    try:
+        return await service.add(
+            current_user, **scope, clause_no=payload.clause_no, clause_title=payload.clause_title,
+            text=payload.text, page_start=payload.page_start, page_end=payload.page_end, reason=payload.reason,
+            contract_section=payload.contract_section, special_conditions_part=payload.special_conditions_part,
+            document_type=payload.document_type, disciplines=payload.disciplines,
+        )
+    except ClauseScopeError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+    except _CORRECTION_ERRORS as exc:
+        raise _correction_http_error(exc) from exc
+
+
+@router.get("/contracts/{document_id}/clauses/review-summary")
+async def get_clause_review_summary(
+    document_id: str,
+    service: ClauseCorrectionService = Depends(get_clause_correction_service),
+    contract_service: ContractService = Depends(get_contract_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """How many clause records of the document stand in each review state."""
+    scope = await _held_contract_document(document_id, contract_service, current_user, selection)
+    return await service.summary(
+        current_user, document_id=scope["document_id"], org_id=scope["org_id"], project_id=scope["project_id"]
+    )
+
+
+@router.get("/contracts/{document_id}/page-text")
+async def get_contract_page_text(
+    document_id: str,
+    start: int = Query(..., ge=1),
+    end: Optional[int] = Query(default=None, ge=1),
+    service: ClauseCorrectionService = Depends(get_clause_correction_service),
+    contract_service: ContractService = Depends(get_contract_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """The stored text of up to ten pages, to read beside the PDF."""
+    scope = await _held_contract_document(document_id, contract_service, current_user, selection)
+    pages = await service.read_pages(
+        current_user, document_id=scope["document_id"], org_id=scope["org_id"], project_id=scope["project_id"],
+        start=start, end=end or start,
+    )
+    return {"document_id": scope["document_id"], "pages": pages}
 
 
 # --------------------------------------------------------------------------- #
@@ -406,6 +759,129 @@ async def verify_special_condition_item(
         )
     except ContractStructureNotFound:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Special Conditions item not found")
+    except ContractStructureError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+
+@router.post("/contract-structure/items/classify")
+async def classify_special_condition_item(
+    payload: StructureItemClassifyRequest,
+    service: ContractStructureService = Depends(get_contract_structure_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """A Super Admin classifies a Special Conditions provision (supplement,
+    partial modification, full substitution, deletion, new independent
+    provision, clarification, or applicability requiring contractual review)
+    and names the exact General Conditions clause, paragraph or sentence it
+    affects. A whole clause is replaced or deleted only on the item's own words."""
+    selection.require_selection()
+    try:
+        return await service.classify_item(
+            current_user,
+            modification_id=payload.modification_id,
+            classification=payload.classification,
+            reason=payload.reason,
+            targets=[target.model_dump() for target in payload.targets],
+            express_basis=payload.express_basis,
+            disciplines=payload.disciplines,
+            effective_text=payload.effective_text,
+            verified=payload.verified,
+            expected_revision=payload.expected_revision,
+            selection=selection,
+        )
+    except ContractStructureNotFound:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Special Conditions item not found")
+    except ClauseRevisionConflict as exc:
+        raise _correction_http_error(exc) from exc
+    except ContractStructureError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+
+@router.post("/contract-structure/items/correct")
+async def correct_special_condition_item(
+    payload: StructureItemCorrectRequest,
+    service: ContractStructureService = Depends(get_contract_structure_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Correct the stored wording, heading, number or pages of one Special
+    Conditions item. Its verification is withdrawn; the first reading is kept."""
+    selection.require_selection()
+    changes: Dict[str, Any] = payload.model_dump(
+        exclude_unset=True, exclude={"reason", "expected_revision", "modification_id"}
+    )
+    try:
+        return await service.correct_item(
+            current_user, modification_id=payload.modification_id, changes=changes, reason=payload.reason,
+            expected_revision=payload.expected_revision, selection=selection,
+        )
+    except ContractStructureNotFound:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Special Conditions item not found")
+    except ClauseRevisionConflict as exc:
+        raise _correction_http_error(exc) from exc
+    except ContractStructureError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+
+@router.post("/contract-structure/items/split")
+async def split_special_condition_item(
+    payload: StructureItemSplitRequest,
+    service: ContractStructureService = Depends(get_contract_structure_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Divide a stored item that holds more than one provision, so that each
+    is classified on its own. No word is added or dropped."""
+    selection.require_selection()
+    try:
+        return await service.split_item(
+            current_user, modification_id=payload.modification_id, split_at=payload.split_at,
+            new_item_no=payload.new_item_no, new_title=payload.new_title,
+            new_page_start=payload.new_page_start, reason=payload.reason,
+            expected_revision=payload.expected_revision, selection=selection,
+        )
+    except ContractStructureNotFound:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Special Conditions item not found")
+    except ClauseRevisionConflict as exc:
+        raise _correction_http_error(exc) from exc
+    except ContractStructureError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+
+@router.get("/contract-structure/items/history")
+async def get_special_condition_item_history(
+    modification_id: str = Query(..., min_length=3, max_length=200),
+    service: ContractStructureService = Depends(get_contract_structure_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Every classification and correction of one Special Conditions item, newest first."""
+    selection.require_selection()
+    try:
+        history = await service.item_history(current_user, modification_id=modification_id, selection=selection)
+    except ContractStructureNotFound:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Special Conditions item not found")
+    return {"modification_id": modification_id, "history": history}
+
+
+@router.post("/contracts/{document_id}/structure/items", status_code=status.HTTP_201_CREATED)
+async def add_special_condition_item(
+    document_id: str,
+    payload: StructureItemAddRequest,
+    service: ContractStructureService = Depends(get_contract_structure_service),
+    contract_service: ContractService = Depends(get_contract_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Record a Special Conditions item the reader did not find, as printed."""
+    scope = await _held_contract_document(document_id, contract_service, current_user, selection)
+    try:
+        return await service.add_item(
+            current_user, **scope, special_conditions_part=payload.special_conditions_part,
+            item_no=payload.item_no, title=payload.title, text=payload.text, page_start=payload.page_start,
+            page_end=payload.page_end, reason=payload.reason,
+        )
     except ContractStructureError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
 

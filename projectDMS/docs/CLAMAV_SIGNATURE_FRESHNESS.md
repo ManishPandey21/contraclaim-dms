@@ -133,9 +133,15 @@ and is recorded as an owner option, not done.
 
 * **Source of truth:** clamd's `VERSION` reply â€” the database the daemon has *loaded*.
   File mtimes are never used (a `daily.cld` written but not reloaded would look fresh).
-* **Thresholds:** WARN when age > `CLAMAV_SIGNATURE_WARN_HOURS` (default 24); FAIL when
+* **Thresholds:** WARN when age > `CLAMAV_SIGNATURE_WARN_HOURS` (default 27); FAIL when
   age > `CLAMAV_SIGNATURE_MAX_AGE_HOURS` (default 48). Both configurable by environment
   or flag; `warn > max` or a non-positive value is refused.
+  The warning was 24 h until 2026-12-19. The publisher builds one daily set a day (about
+  06:28 UTC) and a daemon checking every two hours installs it at its next check (07:57
+  UTC in production, sixteen days running), so a healthy installation's loaded set is 24
+  to 25.5 h old for about an hour and a half of every day. Every release verified in that
+  stretch warned, on a system with the newest set that existed. 27 h is past that cycle;
+  one missed day still warns, and the maximum is unchanged.
 * **Fails closed on:** clamd unreachable; reply unparsable; reply with no database part;
   timestamp more than 1 h in the future (clock/timezone fault); age > maximum; clean file
   not answered `OK`; EICAR not answered `FOUND`; a required check that produced no
@@ -169,6 +175,25 @@ scanning, and the gate stays green until the database exceeds the maximum age â€
 docker compose -f docker-compose.prod.yml -f docker-compose.mongo-replicaset.yml \
   exec -T backend python - < scripts/check_clamav_signature_freshness.py
 ```
+
+**Daily monitor.** The gate above runs only when someone deploys. Between deployments
+`scripts/clamav_daily_freshness.sh` runs the same full check from host cron, once a day,
+after the day's set normally arrives:
+
+```cron
+30 8 * * * cd /opt/contraclaim-dms/projectDMS && COMPOSE_FILES="-f docker-compose.prod.yml -f docker-compose.mongo-replicaset.yml" ./scripts/clamav_daily_freshness.sh >> /var/log/contraclaim/clamav-freshness.log 2>&1
+```
+
+It appends one line to that log, writes its record to
+`/var/log/contraclaim/clamav-freshness.record` (whole or not at all), and on any result
+other than OK writes one syslog line, tag `contraclaim-clamav`, priority `daemon.err`.
+`python scripts/clamav_monitor_status.py` reads the record: OK, WARN, or FAIL when the
+record is missing, unreadable, older than 26 h, or records a failure. A monitor that has
+stopped therefore reads as a failure, not as silence. `pre_deploy_readiness.sh` reports
+that verdict as a warning at every deployment. The cron line is installed on the host by
+hand, once; it is not part of a release. Nothing sends the syslog line to a person yet:
+system email has been failing since 2026-12-10, so until an alert route is chosen the
+record is read at deployments and by whoever looks at the log.
 
 A FAIL on age: read `docker logs <clamav>` for `Update failed` / `Could not resolve`,
 confirm the container is on `egress-net`, confirm the `clamav_db` mount. Do not relax the

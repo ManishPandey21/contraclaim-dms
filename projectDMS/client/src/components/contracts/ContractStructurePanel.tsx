@@ -1,9 +1,11 @@
+import AmendmentClassificationEditor from "./AmendmentClassificationEditor";
 import React, { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import Badge from "@/components/ui/badge";
 import { toast } from "sonner";
 import { Loader2, Plus, Trash2 } from "lucide-react";
 import {
+  addSpecialConditionItem,
   confirmContractStructure,
   rebuildGeneralConditions,
   type GeneralConditionsRebuildSummary,
@@ -58,6 +60,8 @@ const ContractStructurePanel: React.FC<Props> = ({ documentId, onOpenPage, onCha
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [reason, setReason] = useState("");
+  const [openItem, setOpenItem] = useState<string | null>(null);
+  const [missing, setMissing] = useState({ part: "", item_no: "", title: "", text: "", page: "" });
   const [effects, setEffects] = useState<Record<string, string>>({});
   const [profile, setProfile] = useState<PrecedenceProfile | null>(null);
   const [sourceReference, setSourceReference] = useState("");
@@ -120,6 +124,20 @@ const ContractStructurePanel: React.FC<Props> = ({ documentId, onOpenPage, onCha
   const onRebuild = () =>
     run("rebuild", "General Conditions clause records rebuilt", async () => {
       setRebuilt(await rebuildGeneralConditions(documentId, reason.trim()));
+      onChanged?.();
+    });
+
+  const onAddItem = () =>
+    run("add-item", `Item ${missing.item_no.trim()} added; classify and verify it next`, async () => {
+      await addSpecialConditionItem(documentId, {
+        special_conditions_part: missing.part.trim() || undefined,
+        item_no: missing.item_no.trim(),
+        title: missing.title.trim(),
+        text: missing.text,
+        page_start: Number(missing.page),
+        reason: reason.trim(),
+      });
+      setMissing({ part: "", item_no: "", title: "", text: "", page: "" });
       onChanged?.();
     });
 
@@ -424,6 +442,16 @@ const ContractStructurePanel: React.FC<Props> = ({ documentId, onOpenPage, onCha
                       )}
                     </td>
                     <td className="p-1 text-right">
+                      <button
+                        type="button"
+                        className="mr-2 text-xs text-blue-600 hover:underline"
+                        aria-label={`Classify or correct Part ${item.special_conditions_part ?? ""} item ${item.item_no}`}
+                        onClick={() =>
+                          setOpenItem((current) => (current === item.modification_id ? null : item.modification_id))
+                        }
+                      >
+                        {openItem === item.modification_id ? "Close" : "Classify or correct"}
+                      </button>
                       {item.verified ? (
                         <Badge variant="success">Verified</Badge>
                       ) : (
@@ -442,6 +470,40 @@ const ContractStructurePanel: React.FC<Props> = ({ documentId, onOpenPage, onCha
               </tbody>
             </table>
           </div>
+          <details className="rounded-md border p-2">
+            <summary className="cursor-pointer text-sm font-medium">Add an item the reader did not find</summary>
+            <div className="mt-2 grid gap-2 md:grid-cols-4">
+              <input aria-label="Part of the missing item" className="h-8 rounded-md border px-2" placeholder="Part (1, 2 or blank)" value={missing.part} onChange={(e) => setMissing({ ...missing, part: e.target.value })} />
+              <input aria-label="Number of the missing item" className="h-8 rounded-md border px-2" placeholder="Item number" value={missing.item_no} onChange={(e) => setMissing({ ...missing, item_no: e.target.value })} />
+              <input aria-label="Page of the missing item" className="h-8 rounded-md border px-2" placeholder="PDF page" inputMode="numeric" value={missing.page} onChange={(e) => setMissing({ ...missing, page: e.target.value })} />
+              <input aria-label="Heading of the missing item" className="h-8 rounded-md border px-2" placeholder="Heading as printed" value={missing.title} onChange={(e) => setMissing({ ...missing, title: e.target.value })} />
+            </div>
+            <textarea aria-label="Wording of the missing item" className="mt-2 min-h-[6rem] w-full rounded-md border p-2" placeholder="Wording exactly as printed" value={missing.text} onChange={(e) => setMissing({ ...missing, text: e.target.value })} />
+            <Button
+              size="sm"
+              variant="outline"
+              className="mt-2"
+              disabled={!reasonOk || busy !== null || !missing.item_no.trim() || !missing.text.trim() || !(Number(missing.page) >= 1)}
+              onClick={onAddItem}
+            >
+              Add item
+            </Button>
+          </details>
+          {items
+            .filter((item) => item.modification_id === openItem)
+            .map((item) => (
+              <AmendmentClassificationEditor
+                key={`${item.modification_id}:${item.record_revision ?? 0}`}
+                item={item}
+                canCorrect
+                canReview
+                onOpenPage={onOpenPage}
+                onChanged={() => {
+                  void load();
+                  onChanged?.();
+                }}
+              />
+            ))}
         </div>
       )}
 

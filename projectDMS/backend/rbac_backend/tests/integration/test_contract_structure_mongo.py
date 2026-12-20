@@ -715,6 +715,82 @@ def test_general_conditions_are_rebuilt_from_the_page_layout_only_on_a_super_adm
     _run(scenario)
 
 
+def test_the_rebuild_never_writes_over_a_contents_or_special_conditions_record_of_the_same_number(
+    monkeypatch, tmp_path
+) -> None:
+    """Contents lines and Special Conditions items print the same numbers as
+    the General Conditions.  With the identity every reader used before, the
+    first record of a number in a document shared one identity whatever its
+    section, so the rebuild wrote the General Conditions wording over them
+    (production, 20 Dec 2026).  Here those records carry that real identity."""
+    pytest.importorskip("reportlab")
+    pytest.importorskip("pdfplumber")
+    from rbac_backend.services.contract_clause.storage_service import ClauseStorageService
+
+    pdf_path = str(tmp_path / "volume-2.pdf")
+    _margin_pdf(pdf_path)
+
+    def legacy_uid(number: str) -> str:
+        return ClauseStorageService.clause_uid(ORG, PROJECT, "ct-1", DOC, number, 1, 0, 1)
+
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await env.db.documents.update_one(
+                {"_id": ObjectId(DOC)}, {"$set": {"filepath_local": pdf_path, "filename": "volume-2.pdf"}})
+            # Contents line "1.5" (page 3) and Special Conditions "8.5", "9.1"
+            # (page 7) hold the identity a General Conditions record of the
+            # same number would have had.
+            for number, page in (("1.5", 3), ("8.5", 7), ("9.1", 7)):
+                await env.db.contract_clauses.update_one(
+                    {"document_id": DOC, "clause_no": number, "page_start": page},
+                    {"$set": {"clause_uid": legacy_uid(number)}})
+            await env.call("POST", f"/contracts/{DOC}/structure/propose")
+            assert (await env.call("POST", f"/contracts/{DOC}/structure/confirm", json={"reason": REASON})
+                    ).status_code == 200
+            before = {uid: await env.db.contract_clauses.find_one({"clause_uid": uid})
+                      for uid in (legacy_uid("1.5"), legacy_uid("8.5"), legacy_uid("9.1"))}
+            assert {row["contract_section"] for row in before.values()} == {"contents", "special_conditions"}
+
+            response = await env.call(
+                "POST", f"/contracts/{DOC}/structure/rebuild-general-conditions", json={"reason": REASON})
+            assert response.status_code == 200, response.text
+            body = response.json()
+            assert body["records"]["inserted"] == 5 and body["records"]["refused_other_section"] == 0
+
+            for uid, earlier in before.items():
+                after = await env.db.contract_clauses.find_one({"clause_uid": uid})
+                for field in ("cleaned_text", "page_start", "page_end", "contract_section", "is_current",
+                              "clause_title", "checksum"):
+                    assert after.get(field) == earlier.get(field), (uid, field)
+                assert "text_reader" not in after and "retired_by_reader" not in after
+
+            new = [row async for row in env.db.contract_clauses.find(
+                {"document_id": DOC, "text_reader": "margin_layout"})]
+            assert len(new) == 5
+            assert not {row["clause_uid"] for row in new} & set(before)
+            assert all(row["contract_section"] == "general_conditions" for row in new)
+            assert ClauseStorageService.clause_uid(
+                ORG, PROJECT, "ct-1", DOC, "8.5", 1, 0, 1, namespace="general_conditions"
+            ) in {row["clause_uid"] for row in new}
+
+            # A record of another section that somehow holds the rebuild's own
+            # identity is still never written over.
+            gcc_85 = ClauseStorageService.clause_uid(
+                ORG, PROJECT, "ct-1", DOC, "8.5", 1, 0, 1, namespace="general_conditions")
+            await env.db.contract_clauses.update_one(
+                {"clause_uid": gcc_85}, {"$set": {"contract_section": "special_conditions",
+                                                  "cleaned_text": "Special wording"}})
+            again = await env.call(
+                "POST", f"/contracts/{DOC}/structure/rebuild-general-conditions", json={"reason": REASON})
+            assert again.status_code == 200, again.text
+            assert again.json()["records"]["refused_other_section"] == 1
+            held = await env.db.contract_clauses.find_one({"clause_uid": gcc_85})
+            assert held["cleaned_text"] == "Special wording" and held["contract_section"] == "special_conditions"
+            assert held.get("is_current") is True and "retired_by_reader" not in held
+
+    _run(scenario)
+
+
 def test_a_file_without_a_text_layer_or_without_margin_titles_is_left_as_it_is(monkeypatch, tmp_path) -> None:
     pytest.importorskip("reportlab")
     from reportlab.pdfgen import canvas

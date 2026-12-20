@@ -619,7 +619,7 @@ class RetrievalService:
         Superseded or AI-unauthorised clauses are excluded at the filter level.
         """
         try:
-            return await self.vector_client.search(
+            hits = await self.vector_client.search(
                 query_vector,
                 filters={
                     "org_id": request.filters.org_id,
@@ -636,6 +636,70 @@ class RetrievalService:
             # failure falls back to the legacy token-chunk collection.
             logger.warning("contract_clauses search failed (%s); using fallback", exc)
             return []
+        return await self._current_clause_hits(hits)
+
+    async def _current_clause_hits(
+        self, hits: List[Dict[str, Any]]
+    ) -> List[Dict[str, Any]]:
+        """Keep only hits whose clause record still stands as the vector says.
+
+        A vector carries a copy of the record's flags and wording from the
+        moment it was written. The record is the authority: when a person
+        corrects a clause, its verification and authorisation are withdrawn
+        at once, and the vector is removed afterwards. If that removal has not
+        happened yet, or failed, the stale vector must not answer. A hit is
+        dropped when its record is gone, superseded, not authorised, withheld
+        or excluded, or when the record's wording is no longer the wording
+        the vector was made from. If the records cannot be read, no hit is
+        returned.
+        """
+        if not hits:
+            return hits
+        ids: List[str] = []
+        for hit in hits:
+            payload = hit.get("payload") or {}
+            clause_id = payload.get("clause_id") or payload.get("chunk_id")
+            if clause_id:
+                ids.append(str(clause_id))
+        try:
+            cursor = self.db.contract_clauses.find({"clause_uid": {"$in": ids}})
+            records = {str(doc.get("clause_uid")): doc async for doc in cursor}
+        except Exception as exc:
+            logger.warning(
+                "clause hit recheck failed (%s); returning no clause hits", exc
+            )
+            return []
+        kept: List[Dict[str, Any]] = []
+        for hit in hits:
+            payload = hit.get("payload") or {}
+            record = records.get(
+                str(payload.get("clause_id") or payload.get("chunk_id") or "")
+            )
+            if record is None:
+                continue
+            if (
+                record.get("is_current") is False
+                or not record.get("is_authorised_for_ai")
+                or record.get("excluded_from_ai")
+                or record.get("withheld_from_ai")
+                or record.get("correction_pending_review")
+                or record.get("correction_required")
+            ):
+                continue
+            stored = payload.get("checksum")
+            if stored is not None and stored != record.get("checksum"):
+                continue
+            if stored is None and record.get("correction_locked"):
+                # An older vector with no checksum, for a record a person has
+                # since corrected: it cannot be shown to match.
+                continue
+            kept.append(hit)
+        if len(kept) != len(hits):
+            logger.info(
+                "clause search: %d stale or withdrawn hit(s) dropped",
+                len(hits) - len(kept),
+            )
+        return kept
 
     async def _search_contract_mongo(
         self, request: SearchRequest
@@ -1387,7 +1451,7 @@ class RetrievalService:
                     document_id=document_id,
                     chunk_id=str(payload.get("chunk_id")),
                     score=base_score,
-                    page=payload.get("page"),
+                    page=page_numbers[0] if page_numbers else None,
                     snippet=snippet[:400],
                     payload=normalize_source_payload(payload),
                 )
