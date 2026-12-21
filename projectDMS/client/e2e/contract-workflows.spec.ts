@@ -342,6 +342,15 @@ test("contract search renders success, empty, and API-error states", async ({ pa
 });
 
 test("contract Q&A validates required scope and renders cited answer", async ({ page }) => {
+  // A global role starts on "All Organisations" / "All Projects"; this test is
+  // about a page working inside a project the Super Admin picked earlier.
+  await page.addInitScript(
+    ([organizationId, projectId]) => {
+      window.localStorage.setItem("org_id", organizationId);
+      window.localStorage.setItem("proj_id", projectId);
+    },
+    [org.id, project.id],
+  );
   await page.goto("/contracts/qa");
 
   // CL-4A: the page's organisation/project follow the navbar selection, so the
