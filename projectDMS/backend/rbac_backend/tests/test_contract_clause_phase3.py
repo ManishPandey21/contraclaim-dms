@@ -116,13 +116,15 @@ async def test_index_clauses_embeds_only_authorised():
     class FakeVector:
         def __init__(self):
             self.upserts = []
-        async def upsert(self, vectors, chunks, namespace=None):
+        async def upsert(self, vectors, chunks, namespace=None, point_id_for=None):
             self.upserts.append((vectors, chunks, namespace))
             return len(chunks)
 
     embed, vector = FakeEmbed(), FakeVector()
     svc = ClauseEmbeddingService(db=None, embedding_client=embed, vector_client=vector)
-    clauses = [_clause(clause_no="8.4"), _clause(clause_no="9.1", document_type=None)]
+    authorised = _clause(clause_no="8.4")
+    authorised.is_authorised_for_ai = True  # as a person would, on review
+    clauses = [authorised, _clause(clause_no="9.1")]
     result = await svc.index_clauses(clauses)
 
     assert result == {"embedded": 1, "skipped": 1}

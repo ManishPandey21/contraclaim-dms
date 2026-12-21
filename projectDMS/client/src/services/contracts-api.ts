@@ -364,7 +364,9 @@ export type ClauseReviewState =
 export async function listDocumentClauses(
   documentId: string,
 ): Promise<{ document_id: string; count: number; clauses: ClauseRow[] }> {
-  const { data } = await api.get(`/contracts/${documentId}/clauses`);
+  // A large volume lists over a thousand records; on a slow line the default
+  // 20-second limit cut the answer off before it arrived.
+  const { data } = await api.get(`/contracts/${documentId}/clauses`, { timeout: 60000 });
   return data;
 }
 

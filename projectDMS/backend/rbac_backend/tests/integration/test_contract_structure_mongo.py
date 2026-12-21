@@ -490,6 +490,63 @@ def test_a_reindex_keeps_the_sections_a_person_confirmed(monkeypatch) -> None:
     _run(scenario)
 
 
+def test_a_reindex_of_a_confirmed_document_keeps_every_record_and_authorises_nothing(monkeypatch) -> None:
+    """Production, 21 Dec 2026: a Re-index of a confirmed volume re-read the
+    flat text over reviewed records and authorised 289 of them for AI with no
+    person behind it. Once the structure is confirmed, a re-index keeps every
+    record exactly as it is and only writes the vectors owed for records a
+    person authorised, under a point id the vector store accepts."""
+    import uuid as _uuid
+
+    from rbac_backend.services.contract_clause.agent import ClauseChunkingAgent
+    from rbac_backend.services.contract_clause.embedding_service import ClauseEmbeddingService
+
+    class Embedder:
+        async def embed(self, texts):
+            return [[0.1, 0.2] for _ in texts]
+
+    class Vectors:
+        def __init__(self) -> None:
+            self.points: List[str] = []
+
+        async def upsert(self, vectors, chunks, namespace=None, point_id_for=None):
+            assert point_id_for is not None
+            self.points.extend(point_id_for(str(chunk["chunk_id"])) for chunk in chunks)
+            return len(chunks)
+
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await env.call("POST", f"/contracts/{DOC}/structure/propose")
+            assert (await env.call("POST", f"/contracts/{DOC}/structure/confirm",
+                                   json={"reason": REASON})).status_code == 200
+            target = await env.db.contract_clauses.find_one(
+                {"document_id": DOC, "contract_section": "general_conditions"})
+            await env.db.contract_clauses.update_one(
+                {"_id": target["_id"]},
+                {"$set": {"is_authorised_for_ai": True, "verified_by": "user-superadmin",
+                          "embedding_status": "pending", "qdrant_point_id": None}})
+            before = {r["clause_uid"]: r async for r in env.db.contract_clauses.find({"document_id": DOC})}
+
+            vectors = Vectors()
+            agent = ClauseChunkingAgent(
+                env.db, embedding_service=ClauseEmbeddingService(env.db, Embedder(), vectors))
+            summary = await agent.process_document(None, DOC)
+
+            after = {r["clause_uid"]: r async for r in env.db.contract_clauses.find({"document_id": DOC})}
+            assert set(after) == set(before)  # no record added, none removed
+            for uid, row in after.items():
+                for field in ("text", "checksum", "clause_no", "page_start", "is_current", "verified_by"):
+                    assert row.get(field) == before[uid].get(field), (uid, field)
+            authorised = [r for r in after.values() if r.get("is_authorised_for_ai")]
+            assert [r["clause_uid"] for r in authorised] == [target["clause_uid"]]
+            assert summary.records_written["embedded"] == 1
+            assert len(vectors.points) == 1 and _uuid.UUID(vectors.points[0])
+            assert after[target["clause_uid"]]["embedding_status"] == "done"
+            assert after[target["clause_uid"]]["qdrant_point_id"] == vectors.points[0]
+
+    _run(scenario)
+
+
 def test_drafting_gets_verified_items_per_part_and_a_warning_for_the_rest(monkeypatch) -> None:
     from rbac_backend.services.letter_drafting.context import DraftContextBuilder
 
