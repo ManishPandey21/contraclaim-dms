@@ -1,5 +1,5 @@
 import { Building2, FolderKanban } from "lucide-react";
-import { useTenant } from "@/contexts/TenantContext";
+import { ALL_ORGS, ALL_PROJECTS, useTenant } from "@/contexts/TenantContext";
 
 const selectClassName =
   "min-w-0 max-w-56 truncate rounded-md border border-blue-200 bg-white px-2 py-1 text-sm font-semibold text-slate-900 shadow-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-200";
@@ -10,10 +10,11 @@ const TenantScopeBar = () => {
     projects,
     selectedOrganization,
     selectedProject,
-    selectedOrganizationId,
-    selectedProjectId,
+    organizationSelectValue,
+    projectSelectValue,
     canSwitchOrganization,
     canSwitchProject,
+    canSelectAllScope,
     loading,
     error,
     selectOrganization,
@@ -44,9 +45,10 @@ const TenantScopeBar = () => {
           <select
             aria-label="Select organisation"
             className={selectClassName}
-            value={selectedOrganizationId}
+            value={organizationSelectValue}
             onChange={(event) => selectOrganization(event.target.value)}
           >
+            {canSelectAllScope ? <option value={ALL_ORGS}>All Organisations</option> : null}
             {organizations.map((organization) => (
               <option key={organization._id} value={organization._id}>
                 {organization.name}
@@ -71,9 +73,10 @@ const TenantScopeBar = () => {
           <select
             aria-label="Select project"
             className={selectClassName}
-            value={selectedProjectId}
+            value={projectSelectValue}
             onChange={(event) => selectProject(event.target.value)}
           >
+            {canSelectAllScope ? <option value={ALL_PROJECTS}>All Projects</option> : null}
             {projects.map((project) => (
               <option key={project._id} value={project._id}>
                 {project.name}
