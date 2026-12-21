@@ -233,7 +233,9 @@ class ClauseIndexSync:
         if self._vector_client is None:
             return "index_unavailable"
         try:
-            await self._vector_client.delete(uids, namespace=self.NAMESPACE)
+            from ...retrieval.point_ids import clause_point_id
+
+            await self._vector_client.delete(uids, namespace=self.NAMESPACE, point_id_for=clause_point_id)
         except Exception as exc:
             logger.warning("clause vectors not removed for %s: %s", uids, exc)
             return "removal_failed"

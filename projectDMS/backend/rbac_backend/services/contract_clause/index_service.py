@@ -83,10 +83,29 @@ class ClauseIndexService:
     # Read
     # ------------------------------------------------------------------ #
     async def list_clauses(
-        self, current_user, *, document_id: str, org_id: str, project_id: str
+        self,
+        current_user,
+        *,
+        document_id: str,
+        org_id: str,
+        project_id: str,
+        include_retired: bool = False,
     ) -> List[Dict[str, Any]]:
+        """The Clause Index rows of a document.
+
+        Records a page-layout reader retired when it rebuilt a section (the
+        old flat-text records of the General Conditions) are left out unless
+        ``include_retired`` is asked for: they are history, nobody reviews
+        them, and on a large volume they were a third of an answer too big to
+        reach the browser in time. Records a person superseded stay listed so
+        they can be restored. Wording is not listed; the review panel loads it.
+        """
         await self._authorize(current_user, Permissions.CONTRACT_CLAUSE_READ, org_id, project_id)
-        cursor = self.db[self.COLLECTION].find({"document_id": document_id})
+        query: Dict[str, Any] = {"document_id": document_id}
+        if not include_retired:
+            query["retired_by_reader"] = {"$in": [None, ""]}
+        projection = {field: 1 for field in _ROW_FIELDS}
+        cursor = self.db[self.COLLECTION].find(query, projection)
         rows = [self._row(doc) async for doc in cursor]
         rows.sort(key=lambda r: (r.get("page_start") or 0, str(r.get("clause_no") or ""), r.get("chunk_part") or 0))
         return rows
