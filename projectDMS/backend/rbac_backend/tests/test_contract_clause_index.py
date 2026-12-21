@@ -36,9 +36,12 @@ class FakeCollection:
     def __init__(self):
         self.docs = {}
 
-    def find(self, filt):
+    def find(self, filt, projection=None):
         did = filt.get("document_id")
-        return _Cursor([d for d in self.docs.values() if d.get("document_id") == did])
+        rows = [d for d in self.docs.values() if d.get("document_id") == did]
+        if "retired_by_reader" in filt:
+            rows = [d for d in rows if d.get("retired_by_reader") in (None, "")]
+        return _Cursor(rows)
 
     async def find_one(self, filt):
         d = self.docs.get(filt.get("clause_uid"))
@@ -107,6 +110,25 @@ async def test_list_clauses_returns_display_rows():
     assert len(rows) == 2
     assert {r["clause_no"] for r in rows} == {"8", "8.4"}
     assert "embedding_status" in rows[0] and "quality_status" in rows[0]
+
+
+@pytest.mark.asyncio
+async def test_list_leaves_out_records_a_rebuild_retired_unless_asked():
+    db = FakeDB()
+    _seed(db, clause_no="8.4", clause_title="EOT", page_start=2)
+    retired = _seed(db, clause_no="8.5", clause_title="Old flat reading", page_start=2)
+    db["contract_clauses"].docs[retired.clause_uid].update(
+        is_current=False, is_superseded=True, retired_by_reader="margin_layout"
+    )
+    svc = ClauseIndexService(db, policy_service=AllowPolicy())
+
+    rows = await svc.list_clauses(_User(), document_id="doc-1", org_id="org-A", project_id="proj-A")
+    assert {r["clause_no"] for r in rows} == {"8.4"}
+    assert all("text" not in r and "cleaned_text" not in r for r in rows)
+    everything = await svc.list_clauses(
+        _User(), document_id="doc-1", org_id="org-A", project_id="proj-A", include_retired=True
+    )
+    assert {r["clause_no"] for r in everything} == {"8.4", "8.5"}
 
 
 @pytest.mark.asyncio

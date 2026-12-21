@@ -22,6 +22,7 @@ from rbac_backend.retrieval.models import (
 )
 from rbac_backend.retrieval.service import RetrievalService
 from rbac_backend.retrieval.vector_client import VectorClient
+from rbac_backend.models.contract_clause import ContractClause
 from rbac_backend.services.contract_clause import ClauseChunkingAgent
 from rbac_backend.services.contract_clause.embedding_service import ClauseEmbeddingService
 
@@ -192,7 +193,16 @@ async def _index_document(db: FakeDB, vector_client: VectorClient) -> None:
     )
     summary = await agent.process_document(current_user=None, document_id="doc-1")
     assert summary.clauses_detected >= 2
-    assert summary.records_written.get("embedded", 0) >= 2
+    # The reader authorises nothing, so indexing alone makes nothing searchable.
+    assert summary.records_written.get("embedded", 0) == 0
+    rows = list(db["contract_clauses"].docs.values())
+    assert rows and not any(row.get("is_authorised_for_ai") for row in rows)
+    # A person reviews and authorises the clauses; their vectors are then written.
+    for row in rows:
+        row.update(is_authorised_for_ai=True, verified_by="reviewer-1")
+    records = [ContractClause(**{k: v for k, v in row.items() if k != "_id"}) for row in rows]
+    result = await ClauseEmbeddingService(db, embedder, vector_client).index_clauses(records)
+    assert result["embedded"] >= 2
 
 
 def _service(db: FakeDB, vector_client: VectorClient) -> RetrievalService:

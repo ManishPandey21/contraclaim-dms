@@ -30,3 +30,18 @@ _PREFIX = "contraclaim:qdrant:generic:"
 def generic_chunk_point_id(chunk_id: str) -> str:
     """The deterministic Qdrant point id of a generic chunk's logical id."""
     return str(uuid.uuid5(GENERIC_POINT_ID_NAMESPACE, f"{_PREFIX}{chunk_id}"))
+
+
+_CLAUSE_PREFIX = "contraclaim:qdrant:contract-clause:"
+
+
+def clause_point_id(clause_uid: str) -> str:
+    """The deterministic Qdrant point id of a contract clause record.
+
+    A clause's ``clause_uid`` is a sha1 hex digest. Like a generic chunk id it
+    is not a valid Qdrant point id (Qdrant takes unsigned integers and UUIDs
+    only, and answers 400), so the clause writer and the clause index sync
+    write and delete clause vectors under this UUID5. The payload keeps
+    ``clause_id`` = ``clause_uid``; retrieval reads that, never the point id.
+    """
+    return str(uuid.uuid5(GENERIC_POINT_ID_NAMESPACE, f"{_CLAUSE_PREFIX}{clause_uid}"))

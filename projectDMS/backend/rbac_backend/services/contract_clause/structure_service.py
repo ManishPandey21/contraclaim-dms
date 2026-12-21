@@ -1105,6 +1105,15 @@ async def apply_sections_to_clauses(db: Any, document_id: str, sections: Sequenc
     return counts, withdrawn
 
 
+async def confirmed_structure_for(db: Any, document_id: str) -> Optional[Dict[str, Any]]:
+    """The confirmed structure record of a document, or None."""
+    if db is None:
+        return None
+    return await db[ContractStructureService.STRUCTURES].find_one(
+        {"document_id": str(document_id), "status": "confirmed"}
+    )
+
+
 async def reapply_confirmed_structure(db: Any, document_id: str) -> Optional[Dict[str, int]]:
     """After a re-index: put a confirmed structure's sections back on the records."""
     if db is None:

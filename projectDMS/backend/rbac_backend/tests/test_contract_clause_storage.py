@@ -108,7 +108,8 @@ def test_build_record_populates_hierarchy():
     assert rec.level == 2
     assert rec.checksum  # computed
     assert rec.quality_status == "validated"
-    assert rec.is_authorised_for_ai is True
+    # However confident the reader is, only a person authorises a clause for AI.
+    assert rec.is_authorised_for_ai is False
 
 
 # --------------------------------------------------------------------------- #
