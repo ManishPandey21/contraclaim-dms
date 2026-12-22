@@ -14,6 +14,7 @@ import {
 import { listProjects, type Project } from "@/services/projects-api";
 import { getCurrentUserProfile } from "@/services/session-api";
 import { setActiveScope } from "@/services/active-scope";
+import { getMyNavigationScope } from "@/services/navigation-scope-api";
 
 const ORGANIZATION_STORAGE_KEY = "org_id";
 const PROJECT_STORAGE_KEY = "proj_id";
@@ -38,11 +39,12 @@ export const ALL_PROJECTS = "ALL_PROJECTS";
 const ALL_SCOPE_ROLES = ["superadmin", "superuser"];
 const STAFF_ACCOUNT_TYPE = "contraclaim_staff";
 
+function isStaffAccount(accountType: unknown): boolean {
+  return String(accountType || "").trim().toLowerCase() === STAFF_ACCOUNT_TYPE;
+}
+
 function mayViewAllScope(roles: string[], accountType: unknown): boolean {
-  return (
-    roles.some((role) => ALL_SCOPE_ROLES.includes(role)) ||
-    String(accountType || "").trim().toLowerCase() === STAFF_ACCOUNT_TYPE
-  );
+  return roles.some((role) => ALL_SCOPE_ROLES.includes(role)) || isStaffAccount(accountType);
 }
 
 type TenantContextValue = {
@@ -54,6 +56,12 @@ type TenantContextValue = {
   selectedProjectId: string;
   canSwitchOrganization: boolean;
   canSwitchProject: boolean;
+  /**
+   * The project dropdown's entries. Under "All Organisations" these are the
+   * projects of every organisation the account may see, each labelled with its
+   * organisation; otherwise the selected organisation's projects.
+   */
+  projectOptions: Array<{ id: string; label: string }>;
   /** True for the global roles: the navbar offers the two "All" options. */
   canSelectAllScope: boolean;
   /** The organisation dropdown's value: an organisation id, or `ALL_ORGS`. */
@@ -101,14 +109,20 @@ export function TenantProvider({ children }: React.PropsWithChildren) {
       setLoading(true);
       setError(null);
       try {
-        const [profile, availableOrganizations, availableProjects] = await Promise.all([
-          getCurrentUserProfile(),
-          listOrganizations(),
-          listProjects(),
-        ]);
+        // The profile comes first: a ContraClaim Staff account has no
+        // organisation of its own, `/organizations` and `/projects` refuse it,
+        // and its lists are the ones its live expert allocations name.
+        const profile = await getCurrentUserProfile();
+        const nextRoles = roleList(profile.roles);
+        const staffScope =
+          isStaffAccount(profile.account_type) && !nextRoles.includes("superadmin")
+            ? await getMyNavigationScope()
+            : null;
+        const [availableOrganizations, availableProjects] = staffScope
+          ? [staffScope.organizations, staffScope.projects]
+          : await Promise.all([listOrganizations(), listProjects()]);
         if (!active) return;
 
-        const nextRoles = roleList(profile.roles);
         const profileOrganizationId = String(profile.organization_id || "");
         const persistedOrganizationId = storedValue(ORGANIZATION_STORAGE_KEY);
         const persistedProjectId = storedValue(PROJECT_STORAGE_KEY);
@@ -264,10 +278,24 @@ export function TenantProvider({ children }: React.PropsWithChildren) {
         return;
       }
       if (projectId === selectedProjectId) return;
-      const project = projectsForSelectedOrganization.find(
-        (candidate) => String(candidate._id) === projectId,
-      );
+      // Under "All Organisations" a global role picks from every project it may
+      // see, and the project's organisation is selected with it: the backend
+      // refuses a project outside the selected organisation.
+      const project = (
+        canSelectAllScope && !selectedOrganizationId ? projects : projectsForSelectedOrganization
+      ).find((candidate) => String(candidate._id) === projectId);
       if (!project) return;
+      const projectOrganizationId = String(project.organization_id || "");
+      if (projectOrganizationId !== selectedOrganizationId) {
+        if (!organizations.some((item) => String(item._id) === projectOrganizationId)) return;
+        window.localStorage.setItem(ORGANIZATION_STORAGE_KEY, projectOrganizationId);
+        window.localStorage.setItem(PROJECT_STORAGE_KEY, projectId);
+        // Synchronously, before the routed page remounts and fetches.
+        setActiveScope({ organizationId: projectOrganizationId, projectId });
+        setSelectedOrganizationId(projectOrganizationId);
+        setSelectedProjectId(projectId);
+        return;
+      }
       // Persist before changing React state. MainLayout remounts the routed page
       // on the state change, and many existing pages initialize their filters
       // synchronously from these storage keys.
@@ -285,11 +313,37 @@ export function TenantProvider({ children }: React.PropsWithChildren) {
     [
       canSelectAllScope,
       canSwitchProject,
+      organizations,
+      projects,
       projectsForSelectedOrganization,
       selectedOrganizationId,
       selectedProjectId,
     ],
   );
+
+  const projectOptions = useMemo(() => {
+    if (!canSelectAllScope || selectedOrganizationId) {
+      return projectsForSelectedOrganization.map((project) => ({
+        id: String(project._id),
+        label: project.name,
+      }));
+    }
+    const organizationNames = new Map(
+      organizations.map((organization) => [String(organization._id), organization.name]),
+    );
+    return projects
+      .filter((project) => organizationNames.has(String(project.organization_id)))
+      .map((project) => ({
+        id: String(project._id),
+        label: `${project.name} (${organizationNames.get(String(project.organization_id))})`,
+      }));
+  }, [
+    canSelectAllScope,
+    organizations,
+    projects,
+    projectsForSelectedOrganization,
+    selectedOrganizationId,
+  ]);
 
   const value = useMemo<TenantContextValue>(
     () => ({
@@ -307,6 +361,7 @@ export function TenantProvider({ children }: React.PropsWithChildren) {
       selectedProjectId,
       canSwitchOrganization,
       canSwitchProject,
+      projectOptions,
       canSelectAllScope,
       organizationSelectValue:
         canSelectAllScope && !selectedOrganizationId ? ALL_ORGS : selectedOrganizationId,
@@ -324,6 +379,7 @@ export function TenantProvider({ children }: React.PropsWithChildren) {
       error,
       loading,
       organizations,
+      projectOptions,
       projectsForSelectedOrganization,
       selectOrganization,
       selectProject,

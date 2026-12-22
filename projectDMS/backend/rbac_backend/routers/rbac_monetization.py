@@ -224,6 +224,19 @@ async def list_expert_allocations(
     )
 
 
+@router.get("/expert-allocations/my-navigation-scope", response_model=Dict[str, List[Dict[str, str]]])
+async def my_navigation_scope(current_user: CurrentUser = Depends(get_current_user)):
+    """The organisations and projects the caller's own live allocations name.
+
+    It feeds the navbar of a ContraClaim Staff account, which has no organisation
+    of its own and so cannot read ``/organizations`` or ``/projects``. It answers
+    about the caller only, takes no parameter, and returns names to choose from:
+    selecting one grants nothing, and every other route still decides for itself.
+    Any other account gets two empty lists.
+    """
+    return await ScopeService().staff_navigation_scope(current_user)
+
+
 @router.post("/expert-allocations", response_model=Dict[str, Any])
 async def create_expert_allocation(
     payload: ExpertAllocationCreate,

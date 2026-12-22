@@ -7,7 +7,7 @@ const selectClassName =
 const TenantScopeBar = () => {
   const {
     organizations,
-    projects,
+    projectOptions,
     selectedOrganization,
     selectedProject,
     organizationSelectValue,
@@ -77,9 +77,9 @@ const TenantScopeBar = () => {
             onChange={(event) => selectProject(event.target.value)}
           >
             {canSelectAllScope ? <option value={ALL_PROJECTS}>All Projects</option> : null}
-            {projects.map((project) => (
-              <option key={project._id} value={project._id}>
-                {project.name}
+            {projectOptions.map((project) => (
+              <option key={project.id} value={project.id}>
+                {project.label}
               </option>
             ))}
           </select>
