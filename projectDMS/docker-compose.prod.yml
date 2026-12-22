@@ -415,6 +415,14 @@ services:
       QDRANT__SERVICE__GRPC_PORT: "6334"
       QDRANT__LOG_LEVEL: "INFO"
       QDRANT__STORAGE__SNAPSHOT_PATH: "/qdrant/snapshots"
+    # Qdrant keeps every segment file of every collection open. On the
+    # container default of 1,024 open files production stopped answering
+    # ("Too many open files") on 21 Dec 2026 once the contract_clauses
+    # collection began to fill beside contracts and document_vectors.
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     volumes:
       - qdrant_data:/qdrant/storage
       - qdrant_snapshots:/qdrant/snapshots
