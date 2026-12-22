@@ -164,6 +164,18 @@ class ClauseCheckingAgent:
                     for number, items in found.items()
                 }
             profile_record, profile_problem = await load_project_profile(self.db, org_id, project_id)
+            if profile_record is not None:
+                # Reported beside the order, never folded into it: the order in
+                # force does not wait for the executed agreement, and a change
+                # awaiting review is not applied.
+                from ..contract_clause.precedence_governance import read_approved_precedence
+
+                standing = await read_approved_precedence(self.db, org_id, project_id)
+                profile_record = {
+                    **profile_record,
+                    "contract_agreement_verified": standing.agreement_verified,
+                    "change_awaiting_review": standing.pending_change,
+                }
         except Exception as exc:
             logger.warning("clause check: structure load failed: %s", exc)
             return {}, None, "the project's contract structure could not be read"
@@ -268,6 +280,16 @@ class ClauseCheckingAgent:
                         f"Order of priority ({profile.source_reference}): {special.label} {special.name} "
                         f"{relation} {general.label} {general.name}."
                     )
+                    if profile_record.get("change_awaiting_review"):
+                        notes.append(
+                            "A change to this order has been proposed and awaits review; "
+                            "the approved order above applies until it is approved."
+                        )
+                    if profile_record.get("contract_agreement_verified") is False:
+                        notes.append(
+                            "The executed Contract Agreement has not been verified in the system, "
+                            "so nothing is cited from it."
+                        )
                 else:
                     notes.append(
                         "The project's order of priority does not place both sets of conditions; "

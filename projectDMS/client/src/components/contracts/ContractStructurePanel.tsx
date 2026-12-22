@@ -557,11 +557,19 @@ const ContractStructurePanel: React.FC<Props> = ({ documentId, onOpenPage, onCha
             checked={profileConfirmed}
             onChange={(event) => setProfileConfirmed(event.target.checked)}
           />
-          I have checked this order against the executed contract and its amendments
+          Confirm this order as the one in force for this project
         </label>
+        <p className="text-muted-foreground">
+          Verification of the executed Contract Agreement is recorded separately. Once the order is in force it is
+          confirmed again or changed, with review, under Contract Master, Document precedence.
+        </p>
         <Button
           size="sm"
-          disabled={!reasonOk || busy !== null || !sourceReference.trim() || !textToEntries(entriesText).length}
+          disabled={
+            !reasonOk || busy !== null || !sourceReference.trim() || !textToEntries(entriesText).length ||
+            Boolean(profile?.confirmed)
+          }
+          title={profile?.confirmed ? "In force: propose a change under Contract Master, Document precedence" : undefined}
           onClick={onSaveProfile}
         >
           {busy === "profile" ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
