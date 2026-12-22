@@ -348,9 +348,9 @@ Every route needs a project selected in the navbar ("All Projects" is refused
 |---|---|---|
 | `GET /contract-structure/precedence` | `dms.contract.clause.read` | The recorded order, whether it is in force, any change awaiting review, the Contract Agreement record, linked documents and the history. |
 | `POST /contract-structure/precedence/confirm` | `dms.contract.master.manage` **and** a Super Admin, reason, the revision that was read | Puts the recorded order in force (or records that it was confirmed again). 409 when the revision is stale. Audit `contract_precedence.confirmed`. |
-| `POST /contract-structure/precedence/changes` | `dms.contract.master.manage`, contractual reference, justification of twenty characters or more | Stores a proposed order beside the one in force. Changes nothing. One proposal per project at a time; supporting documents must be held for the same project. Audit `contract_precedence.change_proposed`. |
-| `POST /contract-structure/precedence/changes/{id}/decision` | `dms.contract.master.manage` **and** a Super Admin, reason | Approve: the proposal replaces the order in force as the next revision. Reject: nothing changes. 409 when the order in force moved on after the proposal was written. Audit `contract_precedence.change_approved` / `.change_rejected`. |
-| `POST /contract-structure/precedence/changes/{id}/withdraw` | `dms.contract.master.manage`, and the proposer or a Super Admin, reason | Closes a proposal awaiting review. Audit `contract_precedence.change_withdrawn`. |
+| `POST /contract-structure/precedence/changes` | `dms.contract.master.manage` **and** one of the four proposing roles (below), contractual reference, justification of twenty characters or more | Stores a proposed order beside the one in force. Changes nothing. One proposal per project at a time; supporting documents must be held for the same project. Audit `contract_precedence.change_proposed`. |
+| `POST /contract-structure/precedence/changes/{id}/decision` | `dms.contract.master.manage` **and** an approver for the proposer's role (below), reason | Approve: the proposal replaces the order in force as the next revision. Reject: nothing changes. 409 when the order in force moved on after the proposal was written. Audit `contract_precedence.change_approved` / `.change_rejected`. |
+| `POST /contract-structure/precedence/changes/{id}/withdraw` | `dms.contract.master.manage`, and the proposer or anyone who may decide it, reason | Closes a proposal awaiting review. Audit `contract_precedence.change_withdrawn`. |
 | `POST /contract-structure/precedence/documents` | `dms.contract.master.manage`, note | Links documents held for the project to its order. The order is not changed. Audit `contract_precedence.document_linked`. |
 | `POST /contract-structure/precedence/documents/unlink` | `dms.contract.master.manage` **and** a Super Admin, reason | Removes a link; the history keeps that it existed. Audit `contract_precedence.document_unlinked`. |
 | `POST /contract-structure/precedence/agreement` | `dms.contract.master.manage`; a Super Admin for every step except linking the uploaded document | The executed Contract Agreement's own verification record (`contract_agreement_verifications`). Audit `contract_agreement.*`. |
@@ -364,9 +364,27 @@ Rules the code keeps, each pinned by `test_contract_structure_mongo.py`:
   order, and a proposal awaiting review, are reported and never applied. A
   project with no approved order keeps the general wording those prompts had.
 - **An order in force is never edited in place.** A change needs a contractual
-  reference and a justification, and takes effect only on a Super Admin's
-  approval. The same person may propose and, if a Super Admin, approve: there
-  is no second-person rule.
+  reference and a justification, and takes effect only on approval.
+- **Who proposes and who approves** (owner's decision, 22 December 2026). The
+  role is read when the proposal is written and stored on it
+  (`proposed_by_role`); the decision stores `decided_by_role`.
+
+  | Proposed by | Approved by |
+  |---|---|
+  | Project Admin (`projectadmin` on the project) | an Organisation Admin of that organisation |
+  | Organisation Admin (`orgadmin` of the organisation) | an Organisation Admin of that organisation, the proposer included |
+  | ContraClaim Staff (allocated to the project) | a different ContraClaim Staff member allocated to the project |
+  | Super Admin | the Super Admin, the proposer included |
+
+  The Super Admin may approve any proposal. Everyone else acts only inside
+  their own organisations and projects: a client account through the navbar
+  selection check, a staff account through a live allocation for that
+  organisation and project that names `dms.contract.master.manage` (the
+  routes admit such a staff account, which the general selection check
+  refuses; an allocation made for one letter or package does not count).
+  An account in none of the four roles cannot propose, whatever permission
+  its role carries. Confirming a recorded order, verifying the Contract
+  Agreement and removing a document link stay with the Super Admin.
 - **The history only grows.** `contract_precedence_history` receives one row
   per step (recorded, confirmed, proposed, approved, rejected, withdrawn,
   document linked or unlinked, each Contract Agreement step) with the actor,

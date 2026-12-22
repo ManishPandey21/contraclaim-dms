@@ -608,6 +608,13 @@ export interface PrecedenceChange {
   decided_by_name?: string | null;
   decided_at?: string | null;
   decision_reason?: string | null;
+  proposed_by_role?: string | null;
+  decided_by_role?: string | null;
+  /** Set on the change awaiting review: what this account may do with it. */
+  can_decide?: boolean;
+  can_withdraw?: boolean;
+  /** Who may approve it, in words, following the role of the person who proposed it. */
+  approver_hint?: string;
 }
 
 export interface PrecedenceHistoryEntry {
@@ -641,7 +648,13 @@ export interface PrecedenceOverview {
   changes: PrecedenceChange[];
   history: PrecedenceHistoryEntry[];
   agreement: ContractAgreementVerification;
+  /** The role this account acts in for this project, in words. */
+  your_role?: string | null;
+  /** May link documents and the uploaded Contract Agreement. */
+  can_manage: boolean;
+  /** May propose a change: the permission and one of the four roles. */
   can_propose: boolean;
+  /** Super Admin: confirm the recorded order, verify the Contract Agreement, remove a link. */
   can_review: boolean;
 }
 

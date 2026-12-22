@@ -46,6 +46,7 @@ const overview = (over: Record<string, unknown> = {}) => ({
   changes: [],
   history: [],
   agreement: { status: "not_uploaded", verified: false },
+  can_manage: true,
   can_propose: true,
   can_review: true,
   ...over,
@@ -64,6 +65,10 @@ const pending = {
   supporting_documents: [{ document_id: "doc-9", name: "Executed agreement.pdf" }],
   proposed_by_name: "S Mandal",
   proposed_at: "2026-12-22T10:00:00",
+  proposed_by_role: "project_admin",
+  can_decide: true,
+  can_withdraw: true,
+  approver_hint: "Proposed by a Project Admin. An Organisation Admin of this organisation or the Super Admin approves it.",
 };
 
 const show = () =>
@@ -134,20 +139,23 @@ describe("ContractPrecedencePanel", () => {
     expect(api.confirmPrecedence).not.toHaveBeenCalled();
   });
 
-  it("shows a change awaiting review beside the order in force, and only a reviewer can approve it", async () => {
+  it("shows a change awaiting review beside the order in force, and only an account allowed to decide can approve it", async () => {
     api.getPrecedenceOverview.mockResolvedValue(
-      overview({ profile: profile({ confirmed: true }), in_force: true, pending_change: pending, can_review: false }),
+      overview({ profile: profile({ confirmed: true }), in_force: true, pending_change: { ...pending, can_decide: false, can_withdraw: false }, can_review: false }),
     );
     const { unmount } = show();
     expect(await screen.findByText("Awaiting review")).toBeTruthy();
     expect(screen.getByText(/stays in force until this is approved/)).toBeTruthy();
     expect(within(screen.getByLabelText("What changes")).getByText("(c) Addendum No. 1 is added at position 2.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Approve and put in force" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Withdraw" })).toBeNull();
+    expect(screen.queryByLabelText("Reason for the decision")).toBeNull();
+    expect(screen.getByText(/An Organisation Admin of this organisation or the Super Admin approves it/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Propose a change" })).toBeNull();
     unmount();
 
     api.getPrecedenceOverview.mockResolvedValue(
-      overview({ profile: profile({ confirmed: true }), in_force: true, pending_change: pending }),
+      overview({ profile: profile({ confirmed: true }), in_force: true, pending_change: pending, can_review: false }),
     );
     show();
     const approve = (await screen.findByRole("button", { name: "Approve and put in force" })) as HTMLButtonElement;

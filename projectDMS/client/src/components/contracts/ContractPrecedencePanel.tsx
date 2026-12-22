@@ -274,15 +274,18 @@ const ContractPrecedencePanel: React.FC = () => {
             ) : (
               <p className="text-muted-foreground">No supporting document is linked to this proposal.</p>
             )}
-            <textarea
+            {pending.approver_hint ? <p className="text-muted-foreground">{pending.approver_hint}</p> : null}
+            {pending.can_decide || pending.can_withdraw ? (
+              <textarea
               aria-label="Reason for the decision"
               className={field}
               placeholder="Reason for approving, rejecting or withdrawing"
               value={decisionReason}
               onChange={(event) => setDecisionReason(event.target.value)}
             />
+            ) : null}
             <div className="flex flex-wrap gap-2">
-              {view.can_review ? (
+              {pending.can_decide ? (
                 <>
                   <Button
                     size="sm"
@@ -311,6 +314,7 @@ const ContractPrecedencePanel: React.FC = () => {
                   </Button>
                 </>
               ) : null}
+              {pending.can_withdraw ? (
               <Button
                 size="sm"
                 variant="outline"
@@ -324,6 +328,7 @@ const ContractPrecedencePanel: React.FC = () => {
               >
                 Withdraw
               </Button>
+              ) : null}
             </div>
           </div>
         ) : proposing ? (
@@ -421,7 +426,10 @@ const ContractPrecedencePanel: React.FC = () => {
             </Button>
           </div>
         ) : (
-          <p className="text-muted-foreground">You do not have permission to propose a change for this project.</p>
+          <p className="text-muted-foreground">
+            A change to the order can be proposed by a Super Admin, ContraClaim Staff, an Organisation Admin or a
+            Project Admin of this project.
+          </p>
         )}
       </section>
 
@@ -462,7 +470,7 @@ const ContractPrecedencePanel: React.FC = () => {
           ) : (
             <p className="text-muted-foreground">No document is linked to this order yet.</p>
           )}
-          {view.can_propose ? (
+          {view.can_manage ? (
             <div className="flex flex-wrap items-center gap-2">
               <select
                 aria-label="Document to link"
@@ -533,7 +541,7 @@ const ContractPrecedencePanel: React.FC = () => {
             ). {agreement.statement} Effect on the order: {EFFECT_ON_ORDER[agreement.effect_on_order ?? "not_assessed"]}.
           </p>
         ) : null}
-        {view.can_propose ? (
+        {view.can_manage ? (
           <div className="space-y-2 rounded-md border p-3">
             <select
               aria-label="Uploaded Contract Agreement"

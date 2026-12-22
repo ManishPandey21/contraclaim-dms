@@ -5,11 +5,14 @@ service stores it per project. This module is how that stored order is kept
 under control once it is in force:
 
 * an authorised person **confirms** the recorded order, with a reason;
-* a confirmed order is never edited in place. A change is **proposed** with the
-  contractual reference and the justification for it, and optionally the
-  documents that support it. It is stored beside the order in force and changes
-  nothing. A reviewer **approves** it, and only then does it replace the order
-  in force; or rejects it, or its author withdraws it;
+* a confirmed order is never edited in place. A change is **proposed** (by a
+  Super Admin, ContraClaim Staff, an Organisation Admin or a Project Admin,
+  each within the scope they are authorised for) with the contractual
+  reference and the justification for it, and optionally the documents that
+  support it. It is stored beside the order in force and changes nothing. A
+  reviewer **approves** it (see ``APPROVES``: who may approve depends on who
+  proposed), and only then does it replace the order in force; or rejects it,
+  or its author withdraws it;
 * supporting contractual documents already held for the project are **linked**
   to the order or to a proposal;
 * every one of those steps is written to a **history** that is only ever added
@@ -50,6 +53,28 @@ BASIS_REVIEW = "document_review"
 BASIS_CONFIRMATION = "express_confirmation"
 #: What the reviewer found the agreement does to the order of priority.
 EFFECTS_ON_ORDER = ("none", "changes_order", "not_assessed")
+
+#: Who a person is for the purpose of changing an order of priority.
+SUPER_ADMIN, STAFF, ORG_ADMIN, PROJECT_ADMIN = (
+    "super_admin", "contraclaim_staff", "organisation_admin", "project_admin",
+)
+ROLE_LABELS = {
+    SUPER_ADMIN: "Super Admin",
+    STAFF: "ContraClaim Staff",
+    ORG_ADMIN: "Organisation Admin",
+    PROJECT_ADMIN: "Project Admin",
+}
+#: Whose change each role may approve, besides a Super Admin, who may approve
+#: any (owner decision, 22 Dec 2026). A Project Admin's change goes up to an
+#: Organisation Admin; an Organisation Admin may approve an Organisation
+#: Admin's change, their own included; a staff member's change is approved by
+#: another staff member; a Super Admin's change by a Super Admin.
+APPROVES = {
+    ORG_ADMIN: frozenset({PROJECT_ADMIN, ORG_ADMIN}),
+    STAFF: frozenset({STAFF}),
+}
+#: Roles whose own proposal they may not approve themselves.
+NOT_OWN = frozenset({STAFF})
 
 _ORDER_FIELDS = ("source_reference", "entries", "discrepancy_rule", "discipline_rules")
 
@@ -164,6 +189,48 @@ class ContractPrecedenceService:
 
         return bool(ScopeService(self.db).is_superadmin(current_user))
 
+    async def _role(self, current_user: Any, key: Dict[str, str]) -> Optional[str]:
+        """Which of the four roles the person holds for this organisation, highest first.
+
+        The role says who may propose and approve; whether the person reaches
+        this project at all is the policy check's answer, made separately.
+        """
+        from ..scope_service import ScopeService
+
+        scope = ScopeService(self.db)
+        if scope.is_superadmin(current_user):
+            return SUPER_ADMIN
+        if scope.is_staff(current_user):
+            return STAFF
+        names = scope.role_names(current_user)
+        if "orgadmin" in names and key["org_id"] in await scope.client_organization_ids(current_user):
+            return ORG_ADMIN
+        if "projectadmin" in names:
+            return PROJECT_ADMIN
+        return None
+
+    @staticmethod
+    def _may_decide(role: Optional[str], current_user: Any, change: Dict[str, Any]) -> bool:
+        if role == SUPER_ADMIN:
+            return True
+        proposer_role = change.get("proposed_by_role")
+        if role is None or proposer_role not in APPROVES.get(role, frozenset()):
+            return False
+        own = str(change.get("proposed_by")) == str(getattr(current_user, "id", ""))
+        return not (own and role in NOT_OWN)
+
+    @staticmethod
+    def approver_hint(change: Dict[str, Any]) -> str:
+        """Who can approve this proposal, in words for the screen and a refusal."""
+        proposer_role = change.get("proposed_by_role")
+        if proposer_role == PROJECT_ADMIN:
+            return "An Organisation Admin of this organisation, or a Super Admin, approves this change."
+        if proposer_role == ORG_ADMIN:
+            return "An Organisation Admin of this organisation (the proposer included), or a Super Admin, approves this change."
+        if proposer_role == STAFF:
+            return "Another ContraClaim Staff member allocated to this project, or a Super Admin, approves this change."
+        return "A Super Admin approves this change."
+
     def _require_reviewer(self, current_user: Any, what: str) -> None:
         if not self._is_reviewer(current_user):
             raise PrecedenceForbidden(f"Only a Super Admin can {what}")
@@ -201,10 +268,10 @@ class ContractPrecedenceService:
         from bson import ObjectId
 
         found: List[Dict[str, Any]] = []
-        for raw in dict.fromkeys(str(d).strip() for d in document_ids if str(d).strip()):
-            candidates: List[Any] = [raw]
+        for wanted_id in dict.fromkeys(str(d).strip() for d in document_ids if str(d).strip()):
+            candidates: List[Any] = [wanted_id]
             try:
-                candidates.append(ObjectId(raw))
+                candidates.append(ObjectId(wanted_id))
             except Exception:
                 pass
             document = None
@@ -219,7 +286,7 @@ class ContractPrecedenceService:
                 or str(document.get("organization_id") or "") != key["org_id"]
                 or str(document.get("project_id") or "") != key["project_id"]
             ):
-                raise PrecedenceNotFound(f"Document {raw} is not held for this project")
+                raise PrecedenceNotFound(f"Document {wanted_id} is not held for this project")
             found.append(
                 {
                     "document_id": str(document.get("_id")),
@@ -260,12 +327,20 @@ class ContractPrecedenceService:
             _public(row)
             async for row in self.db[HISTORY].find(key).sort("sequence", -1).limit(200)
         ]
-        can_propose = True
+        role = await self._role(current_user, key)
+        can_manage = True
         if self.policy_service is not None:
             try:
                 await self._authorize(current_user, Permissions.CONTRACT_MASTER_MANAGE, key)
             except Exception:
-                can_propose = False
+                can_manage = False
+        for change in changes:
+            if change and change.get("status") == PENDING:
+                change["can_decide"] = can_manage and self._may_decide(role, current_user, change)
+                change["can_withdraw"] = can_manage and (
+                    change["can_decide"] or str(change.get("proposed_by")) == str(getattr(current_user, "id", ""))
+                )
+                change["approver_hint"] = self.approver_hint(change)
         return {
             "profile": _public(profile),
             "in_force": bool(profile and profile.get("confirmed")),
@@ -273,7 +348,11 @@ class ContractPrecedenceService:
             "changes": changes,
             "history": history,
             "agreement": _public(await self._agreement(key)),
-            "can_propose": can_propose,
+            "your_role": ROLE_LABELS.get(role or ""),
+            # Linking documents and the uploaded agreement: the permission alone.
+            "can_manage": can_manage,
+            "can_propose": can_manage and role is not None,
+            # Confirming the order and verifying the Contract Agreement.
             "can_review": self._is_reviewer(current_user),
         }
 
@@ -335,6 +414,12 @@ class ContractPrecedenceService:
         """Store a proposed order beside the one in force. Nothing takes effect."""
         key = self._key(org_id, project_id, contract_id)
         await self._authorize(current_user, Permissions.CONTRACT_MASTER_MANAGE, key)
+        role = await self._role(current_user, key)
+        if role is None:
+            raise PrecedenceForbidden(
+                "Only a Super Admin, ContraClaim Staff, an Organisation Admin or a Project Admin "
+                "can propose a change to the order of priority"
+            )
         reference = self._text(
             contractual_reference, 5,
             "Give the contractual reference for the change (the agreement, amendment or clause that requires it)",
@@ -369,6 +454,7 @@ class ContractPrecedenceService:
             "supporting_documents": documents,
             "proposed_by": getattr(current_user, "id", None),
             "proposed_by_name": _actor_name(current_user),
+            "proposed_by_role": role,
             "proposed_at": now,
             "decided_by": None,
             "decided_by_name": None,
@@ -380,7 +466,7 @@ class ContractPrecedenceService:
             self.db, key, event="change_proposed", actor=current_user, reason=justification, profile=profile,
             change_id=change["change_id"],
             details={"contractual_reference": reference, "proposed": proposed,
-                     "supporting_documents": documents},
+                     "supporting_documents": documents, "proposed_by_role": role},
         )
         await self._audit(
             "contract_precedence.change_proposed", current_user, key, justification,
@@ -409,11 +495,14 @@ class ContractPrecedenceService:
         key = self._key(change["org_id"], change["project_id"], change["contract_id"])
         reason = self._text(reason, 10, "State the reason for the decision")
         await self._authorize(current_user, Permissions.CONTRACT_MASTER_MANAGE, key)
-        self._require_reviewer(current_user, "review a change to a project's order of priority")
+        role = await self._role(current_user, key)
+        if not self._may_decide(role, current_user, change):
+            raise PrecedenceForbidden(f"You cannot decide this proposal. {self.approver_hint(change)}")
         now = datetime.utcnow()
         decision = {
             "decided_by": getattr(current_user, "id", None),
             "decided_by_name": _actor_name(current_user),
+            "decided_by_role": role,
             "decided_at": now,
             "decision_reason": reason,
         }
@@ -421,7 +510,7 @@ class ContractPrecedenceService:
         if not approve:
             await self._close(change, REJECTED, decision)
             await record_history(self.db, key, event="change_rejected", actor=current_user, reason=reason,
-                                 profile=profile, change_id=change_id)
+                                 profile=profile, change_id=change_id, details={"decided_by_role": role})
             await self._audit("contract_precedence.change_rejected", current_user, key, reason,
                               {"change_id": change_id})
             return {"change": _public({**change, "status": REJECTED, **decision}), "profile": _public(profile)}
@@ -468,13 +557,15 @@ class ContractPrecedenceService:
             details={"contractual_reference": change.get("contractual_reference"),
                      "justification": change.get("justification"),
                      "proposed_by": change.get("proposed_by"), "proposed_by_name": change.get("proposed_by_name"),
+                     "proposed_by_role": change.get("proposed_by_role"), "decided_by_role": role,
                      "previous_order": order_snapshot(profile) if profile else None},
         )
         await self._audit(
             "contract_precedence.change_approved", current_user, key, reason,
             {"change_id": change_id, "revision": record["revision"],
              "entries": [e.get("label") for e in record["entries"]],
-             "proposed_by": change.get("proposed_by")},
+             "proposed_by": change.get("proposed_by"),
+             "proposed_by_role": change.get("proposed_by_role"), "decided_by_role": role},
         )
         return {"change": _public({**change, "status": APPROVED, **decision}), "profile": _public(record)}
 
@@ -492,8 +583,11 @@ class ContractPrecedenceService:
         key = self._key(change["org_id"], change["project_id"], change["contract_id"])
         reason = self._text(reason, 10, "State the reason for withdrawing it")
         await self._authorize(current_user, Permissions.CONTRACT_MASTER_MANAGE, key)
-        if str(change.get("proposed_by")) != str(getattr(current_user, "id", "")) and not self._is_reviewer(current_user):
-            raise PrecedenceForbidden("Only the person who proposed the change, or a Super Admin, can withdraw it")
+        own = str(change.get("proposed_by")) == str(getattr(current_user, "id", ""))
+        if not own and not self._may_decide(await self._role(current_user, key), current_user, change):
+            raise PrecedenceForbidden(
+                "Only the person who proposed the change, or someone who can approve it, can withdraw it"
+            )
         fields = {"decided_by": getattr(current_user, "id", None), "decided_by_name": _actor_name(current_user),
                   "decided_at": datetime.utcnow(), "decision_reason": reason}
         await self._close(change, WITHDRAWN, fields)

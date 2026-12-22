@@ -66,6 +66,9 @@ PROJECT, OTHER_PROJECT = "proj-structure-a1", "proj-structure-b1"
 DOC, OTHER_DOC = str(ObjectId()), str(ObjectId())
 REASON = "Checked against the printed volume, page by page"
 CLIENT_ROLE = ObjectId()
+STAFF_ROLE = ObjectId()
+STAFF_PERMISSIONS = ["dms.document.view", "dms.contract.read", "dms.contract.clause.read",
+                     "dms.contract.master.view", "dms.contract.master.manage"]
 
 # A small bound volume in the shape of a real one: cover, GCC divider, GCC
 # contents, GCC text, a divider and text for each of two parts, a schedule.
@@ -148,7 +151,25 @@ async def _seed(db: Any) -> None:
         {"_id": "user-client", "email": "client@example.com", "username": "client", "disabled": False,
          "account_type": "client_user", "roles": [str(CLIENT_ROLE), "admin"], "organization_id": ORG,
          "organizations": [ORG], "projects": [PROJECT]},
+        # The four roles that may propose a change to the order of priority.
+        *[{"_id": f"user-{name}", "email": f"{name}@example.com", "username": name, "disabled": False,
+           "account_type": "client_user", "roles": [role], "organization_id": org, "organizations": [org],
+           "projects": [project]}
+          for name, role, org, project in (
+              ("orgadmin", "orgadmin", ORG, PROJECT), ("orgadmin2", "orgadmin", ORG, PROJECT),
+              ("projectadmin", "projectadmin", ORG, PROJECT), ("otherorgadmin", "orgadmin", OTHER_ORG, OTHER_PROJECT))],
+        *[{"_id": f"user-{name}", "email": f"{name}@example.com", "username": name, "disabled": False,
+           "account_type": "contraclaim_staff", "roles": [str(STAFF_ROLE)], "organization_id": None,
+           "organizations": [], "projects": []} for name in ("staff", "staff2", "staffelsewhere")],
     ])
+    await db.roles.insert_one(
+        {"_id": STAFF_ROLE, "name": "Contract Expert", "scope": "system", "is_active": True, "is_system": False,
+         "created_at": now, "updated_at": now, "permissions": STAFF_PERMISSIONS})
+    await db.expert_allocations.insert_many([
+        {"_id": f"alloc-{name}", "expert_user_id": f"user-{name}", "status": "active", "organization_id": org,
+         "project_id": project, "assignment_role": "reviewer", "permissions_granted": STAFF_PERMISSIONS}
+        for name, org, project in (("staff", ORG, PROJECT), ("staff2", ORG, PROJECT),
+                                   ("staffelsewhere", OTHER_ORG, OTHER_PROJECT))])
     await db.documents.insert_many([_document(DOC), _document(OTHER_DOC)])
     await db.contract_ocr_pages.insert_many(
         [{"document_id": DOC, "page_number": number, "cleaned_text": text} for number, text in PAGES.items()]
@@ -962,9 +983,13 @@ def test_a_recorded_order_is_in_force_only_once_a_super_admin_confirms_it(monkey
             assert standing.approved and standing.agreement_verified is False and not standing.pending_change
 
             # Confirming the order says nothing about the executed agreement.
-            view = (await env.call("GET", BASE, "client")).json()
+            view = (await env.call("GET", BASE, "projectadmin")).json()
             assert view["in_force"] is True and view["agreement"]["verified"] is False
             assert view["can_review"] is False and view["can_propose"] is True
+            assert view["your_role"] == "Project Admin"
+            # Holding the permission is not holding one of the four roles.
+            ordinary = (await env.call("GET", BASE, "client")).json()
+            assert ordinary["can_manage"] is True and ordinary["can_propose"] is False
             assert [row["event"] for row in view["history"]] == ["order_confirmed", "order_recorded"]
             assert view["history"][0]["order"]["entries"][0]["label"] == "(a)"
             assert view["history"][0]["reason"] == REASON and view["history"][0]["actor_id"] == "user-superadmin"
@@ -996,25 +1021,25 @@ def test_a_change_to_the_order_in_force_takes_effect_only_when_a_reviewer_approv
             # A proposal needs its contractual reference and its justification.
             for missing in ("contractual_reference", "justification"):
                 body = {k: v for k, v in SWAPPED.items() if k != missing}
-                assert (await env.call("POST", f"{BASE}/changes", "client", json=body)).status_code == 422
+                assert (await env.call("POST", f"{BASE}/changes", "projectadmin", json=body)).status_code == 422
             same = {**SWAPPED, **{k: PROFILE[k] for k in ("source_reference", "entries")}}
-            refused = await env.call("POST", f"{BASE}/changes", "client", json=same)
+            refused = await env.call("POST", f"{BASE}/changes", "projectadmin", json=same)
             assert refused.status_code == 422 and "same as the order" in refused.json()["detail"]
             # A supporting document must be held for this project.
             foreign = str(ObjectId())
             await env.db.documents.insert_one({**_document(foreign), "organization_id": OTHER_ORG,
                                                "project_id": OTHER_PROJECT})
             for bad in (foreign, str(ObjectId())):
-                refused = await env.call("POST", f"{BASE}/changes", "client",
+                refused = await env.call("POST", f"{BASE}/changes", "projectadmin",
                                          json={**SWAPPED, "supporting_document_ids": [bad]})
                 assert refused.status_code == 404, refused.text
             assert await env.db.contract_precedence_changes.count_documents({}) == 0
 
-            proposed = await env.call("POST", f"{BASE}/changes", "client", json=SWAPPED)
+            proposed = await env.call("POST", f"{BASE}/changes", "projectadmin", json=SWAPPED)
             assert proposed.status_code == 201, proposed.text
             change = proposed.json()
             assert change["status"] == "pending_review" and change["base_revision"] == 1
-            assert change["proposed_by"] == "user-client"
+            assert change["proposed_by"] == "user-projectadmin"
             assert change["supporting_documents"][0]["document_id"] == DOC
 
             # Nothing has taken effect: the order in force is the approved one.
@@ -1025,9 +1050,9 @@ def test_a_change_to_the_order_in_force_takes_effect_only_when_a_reviewer_approv
             assert view["pending_change"]["change_id"] == change["change_id"] and view["profile"]["revision"] == 1
 
             # One proposal at a time; the proposer does not approve their own.
-            assert (await env.call("POST", f"{BASE}/changes", "client", json=SWAPPED)).status_code == 422
+            assert (await env.call("POST", f"{BASE}/changes", "projectadmin", json=SWAPPED)).status_code == 422
             decide = f"{BASE}/changes/{change['change_id']}/decision"
-            refused = await env.call("POST", decide, "client", json={"approve": True, "reason": REASON})
+            refused = await env.call("POST", decide, "projectadmin", json={"approve": True, "reason": REASON})
             assert refused.status_code == 403, refused.text
             assert (await env.call("POST", decide, json={"approve": True, "reason": "ok"})).status_code == 422
             assert (await env.call("POST", decide, json={"approve": True, "reason": REASON},
@@ -1050,7 +1075,7 @@ def test_a_change_to_the_order_in_force_takes_effect_only_when_a_reviewer_approv
             assert await _events(env) == ["order_confirmed", "change_proposed", "change_approved"]
             last = await env.db.contract_precedence_history.find_one({"event": "change_approved"})
             assert [e["label"] for e in last["details"]["previous_order"]["entries"]] == ["(a)", "(b)", "(g)", "(k)", "(l)"]
-            assert last["details"]["proposed_by"] == "user-client" and last["actor_id"] == "user-superadmin"
+            assert last["details"]["proposed_by"] == "user-projectadmin" and last["actor_id"] == "user-superadmin"
             assert last["order"]["revision"] == 2
             for action in ("contract_precedence.change_proposed", "contract_precedence.change_approved"):
                 assert await env.db.audit_events.find_one({"action": action, "project_id": PROJECT})
@@ -1065,14 +1090,14 @@ def test_a_proposed_change_can_be_rejected_or_withdrawn_and_a_stale_one_is_not_a
             assert (await env.call("PUT", "/contract-structure/precedence-profile", json=PROFILE)).status_code == 200
             body = {**SWAPPED, "supporting_document_ids": []}
 
-            first = (await env.call("POST", f"{BASE}/changes", "client", json=body)).json()
+            first = (await env.call("POST", f"{BASE}/changes", "projectadmin", json=body)).json()
             rejected = await env.call("POST", f"{BASE}/changes/{first['change_id']}/decision",
                                       json={"approve": False, "reason": REASON})
             assert rejected.status_code == 200 and rejected.json()["change"]["status"] == "rejected"
             assert rejected.json()["profile"]["revision"] == 1
 
             second = (await env.call("POST", f"{BASE}/changes", json=body)).json()
-            refused = await env.call("POST", f"{BASE}/changes/{second['change_id']}/withdraw", "client",
+            refused = await env.call("POST", f"{BASE}/changes/{second['change_id']}/withdraw", "orgadmin",
                                      json={"reason": REASON})
             assert refused.status_code == 403, refused.text  # someone else's proposal
             third_before = await env.call("POST", f"{BASE}/changes/{second['change_id']}/withdraw",
@@ -1080,14 +1105,14 @@ def test_a_proposed_change_can_be_rejected_or_withdrawn_and_a_stale_one_is_not_a
             assert third_before.status_code == 200 and third_before.json()["status"] == "withdrawn"
 
             # Written against revision 1; the order moves on before the decision.
-            third = (await env.call("POST", f"{BASE}/changes", "client", json=body)).json()
+            third = (await env.call("POST", f"{BASE}/changes", "projectadmin", json=body)).json()
             await env.db.contract_precedence_profiles.update_one({"project_id": PROJECT}, {"$set": {"revision": 5}})
             stale = await env.call("POST", f"{BASE}/changes/{third['change_id']}/decision",
                                    json={"approve": True, "reason": REASON})
             assert stale.status_code == 409 and "propose the change again" in stale.json()["detail"]
             standing = await _standing(env)
             assert [e["label"] for e in standing.record["entries"]] == ["(a)", "(b)", "(g)", "(k)", "(l)"]
-            own = await env.call("POST", f"{BASE}/changes/{third['change_id']}/withdraw", "client",
+            own = await env.call("POST", f"{BASE}/changes/{third['change_id']}/withdraw", "projectadmin",
                                  json={"reason": REASON})
             assert own.status_code == 200
             assert await _events(env) == ["order_confirmed", "change_proposed", "change_rejected", "change_proposed",
@@ -1241,7 +1266,7 @@ def test_question_answering_and_arbitration_apply_the_order_in_force_and_no_prop
             assert first_hash != bare_hash
 
             # A proposal awaiting review is announced and not applied.
-            change = (await env.call("POST", f"{BASE}/changes", "client", json=SWAPPED)).json()
+            change = (await env.call("POST", f"{BASE}/changes", "projectadmin", json=SWAPPED)).json()
             assert "Addendum No. 1" not in await prompt()
             summary = await ArbitrationContextBuilder(env.db)._contract_precedence(draft, warnings)
             assert summary["pending_change"] is True and len(warnings) == 1 and "awaits review" in warnings[0]
@@ -1253,5 +1278,95 @@ def test_question_answering_and_arbitration_apply_the_order_in_force_and_no_prop
             summary = await ArbitrationContextBuilder(env.db)._contract_precedence(draft, [])
             assert summary["revision"] == 2
             assert stable_generation_input_hash({"draft": draft, "contract_precedence": summary}) != first_hash
+
+    _run(scenario)
+
+
+def test_who_may_approve_a_change_depends_on_who_proposed_it(monkeypatch) -> None:
+    """Owner decision of 22 Dec 2026, one row per proposer."""
+
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            assert (await env.call("PUT", "/contract-structure/precedence-profile", json=PROFILE)).status_code == 200
+            body = {**SWAPPED, "supporting_document_ids": []}
+            approve = {"approve": True, "reason": REASON}
+
+            async def propose(name: str) -> str:
+                response = await env.call("POST", f"{BASE}/changes", name, json=body)
+                assert response.status_code == 201, (name, response.text)
+                return response.json()["change_id"]
+
+            async def decide(change_id: str, name: str, **scope: str) -> httpx.Response:
+                return await env.call("POST", f"{BASE}/changes/{change_id}/decision", name, json=approve, **scope)
+
+            async def reset(change_id: str) -> None:
+                # Back to the first order, so the next row starts from the same place.
+                await env.db.contract_precedence_changes.delete_many({})
+                await env.db.contract_precedence_profiles.update_one(
+                    {"project_id": PROJECT}, {"$set": {"entries": PROFILE["entries"],
+                                                       "source_reference": PROFILE["source_reference"]}})
+
+            # Not one of the four roles, or outside their own scope: no proposal.
+            assert (await env.call("POST", f"{BASE}/changes", "client", json=body)).status_code == 403
+            for outsider in ("otherorgadmin", "staffelsewhere"):
+                refused = await env.call("POST", f"{BASE}/changes", outsider, json=body)
+                assert refused.status_code in (403, 404), (outsider, refused.text)
+            assert await env.db.contract_precedence_changes.count_documents({}) == 0
+
+            # A Project Admin's change: an Organisation Admin approves it.
+            change = await propose("projectadmin")
+            stored = await env.db.contract_precedence_changes.find_one({"change_id": change})
+            assert stored["proposed_by_role"] == "project_admin"
+            for name in ("projectadmin", "staff", "client"):
+                refused = await decide(change, name)
+                assert refused.status_code == 403, (name, refused.text)
+            assert "Organisation Admin" in (await decide(change, "projectadmin")).json()["detail"]
+            assert (await decide(change, "otherorgadmin", org=OTHER_ORG, project=OTHER_PROJECT)).status_code == 404
+            assert (await decide(change, "otherorgadmin")).status_code in (403, 404)
+            view = (await env.call("GET", BASE, "projectadmin")).json()["pending_change"]
+            assert view["can_decide"] is False and view["can_withdraw"] is True
+            assert (await env.call("GET", BASE, "orgadmin")).json()["pending_change"]["can_decide"] is True
+            done = await decide(change, "orgadmin")
+            assert done.status_code == 200, done.text
+            assert done.json()["profile"]["revision"] == 2 and done.json()["profile"]["confirmed_by"] == "user-orgadmin"
+            row = await env.db.contract_precedence_history.find_one({"change_id": change, "event": "change_approved"})
+            assert row["details"]["proposed_by_role"] == "project_admin"
+            assert row["details"]["decided_by_role"] == "organisation_admin"
+            await reset(change)
+
+            # An Organisation Admin's change: they may approve it themselves.
+            change = await propose("orgadmin")
+            for name in ("projectadmin", "staff"):
+                assert (await decide(change, name)).status_code == 403, name
+            assert (await decide(change, "orgadmin")).status_code == 200
+            await reset(change)
+
+            # A staff member's change: another staff member allocated here, never themselves.
+            change = await propose("staff")
+            for name in ("staff", "orgadmin", "projectadmin"):
+                refused = await decide(change, name)
+                assert refused.status_code == 403, (name, refused.text)
+            assert "Another ContraClaim Staff" in (await decide(change, "staff")).json()["detail"]
+            assert (await decide(change, "staffelsewhere")).status_code in (403, 404)
+            assert (await env.call("GET", BASE, "staff")).json()["pending_change"]["can_decide"] is False
+            assert (await decide(change, "staff2")).status_code == 200
+            await reset(change)
+
+            # A Super Admin's change: a Super Admin, themselves included; and a
+            # Super Admin may approve anyone's.
+            change = await propose("superadmin")
+            for name in ("orgadmin", "staff2", "projectadmin"):
+                assert (await decide(change, name)).status_code == 403, name
+            assert (await decide(change, "superadmin")).status_code == 200
+            await reset(change)
+            for name in ("projectadmin", "orgadmin", "staff"):
+                change = await propose(name)
+                assert (await decide(change, "superadmin")).status_code == 200, name
+                await reset(change)
+
+            # Confirming the order and verifying the agreement stay with the Super Admin.
+            for name in ("orgadmin", "staff", "projectadmin"):
+                refused = await env.call("POST", f"{BASE}/confirm", name, json={"expected_revision": 1, "reason": REASON})
+                assert refused.status_code == 403, (name, refused.text)
 
     _run(scenario)

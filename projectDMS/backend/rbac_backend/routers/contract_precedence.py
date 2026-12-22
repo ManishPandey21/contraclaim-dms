@@ -12,12 +12,12 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 
 from ..core.database import get_db
 from ..core.security import CurrentUser, get_current_user
-from ..core.tenant_context import ActiveScope, active_scope
+from ..core.tenant_context import ORG_HEADERS, PROJECT_HEADERS, ActiveScope, _first_header, resolve_active_scope
 from ..services.contract_clause.precedence_governance import (
     ContractPrecedenceService,
     PrecedenceConflict,
@@ -26,6 +26,7 @@ from ..services.contract_clause.precedence_governance import (
     PrecedenceNotFound,
 )
 from ..services.policy_service import PolicyService
+from ..services.scope_service import ScopeService
 
 router = APIRouter(tags=["contract-precedence"])
 
@@ -40,6 +41,36 @@ def _http_error(exc: Exception) -> HTTPException:
     if isinstance(exc, PrecedenceConflict):
         return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+
+
+async def active_scope(
+    request: Request,
+    db=Depends(get_db),
+    current_user: CurrentUser = Depends(get_current_user),
+) -> ActiveScope:
+    """The navbar selection, also open to ContraClaim Staff allocated to the project.
+
+    A staff account belongs to no client organisation, so the general selection check
+    refuses it. Here a staff account is admitted to exactly the organisation and
+    project of a live allocation of its own (one made for a single letter or package
+    does not count); every route then still asks the policy
+    service for the permission, which that allocation has to name. Every other
+    account goes through the general check unchanged.
+    """
+    organization_id = _first_header(request, ORG_HEADERS)
+    project_id = _first_header(request, PROJECT_HEADERS)
+    scope = ScopeService(db)
+    if project_id and organization_id and scope.is_staff(current_user) and not scope.is_superadmin(current_user):
+        if await scope.project_belongs_to_organization(project_id=project_id, organization_id=organization_id):
+            allocations = await scope.active_expert_allocations(
+                current_user, organization_id=organization_id, project_id=project_id
+            )
+            if any(
+                not (row.get("package_id") or row.get("letter_id") or row.get("drafting_request_id"))
+                for row in allocations
+            ):
+                return ActiveScope(db, current_user, str(organization_id), str(project_id))
+    return await resolve_active_scope(db, current_user, organization_id=organization_id, project_id=project_id)
 
 
 async def get_contract_precedence_service(db=Depends(get_db)) -> ContractPrecedenceService:
