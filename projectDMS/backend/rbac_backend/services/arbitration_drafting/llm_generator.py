@@ -31,7 +31,7 @@ from .generator import ArbitrationDraftGenerator
 
 logger = logging.getLogger(__name__)
 
-LLM_DRAFT_PROMPT_VERSION = "arbitration_pleadings_llm.v1"
+LLM_DRAFT_PROMPT_VERSION = "arbitration_pleadings_llm.v2"
 DEFAULT_DRAFT_MODEL = "gpt-4o"
 
 # Sections whose body is structural/verbatim and must not be reworded by the LLM.
@@ -162,6 +162,14 @@ class LLMDraftGenerator:
                     "- Approved planned sections: " + (", ".join(planned_sections) if planned_sections else "(none)"),
                     "- Follow the approved plan decisions; do not expand them or add a new theory.",
                 ]
+            )
+        precedence = context.get("contract_precedence") or {}
+        if precedence.get("status") == "approved" and precedence.get("entries"):
+            order = "; ".join(f"{e.get('label')} {e.get('name')}" for e in precedence["entries"])
+            lines.append(
+                "- Where the sections set two contract documents against each other, the order of priority "
+                f"approved for this project, highest first, is: {order}. Do not rank them any other way, "
+                "and do not cite this order or its source unless a section already does."
             )
         if additional_instruction:
             lines.append(f"- Additional user instruction (style only, no new facts): {additional_instruction}")
