@@ -567,6 +567,160 @@ export async function savePrecedenceProfile(
   return data;
 }
 
+// --- Order of priority: confirm, change under review, documents, history ---
+
+export interface PrecedenceSupportingDocument {
+  document_id: string;
+  name: string;
+  upload_type?: string;
+  linked_by_name?: string | null;
+  linked_at?: string | null;
+  note?: string | null;
+}
+
+export interface PrecedenceOrder {
+  source_reference: string;
+  entries: PrecedenceProfile["entries"];
+  discrepancy_rule?: string;
+  discipline_rules: PrecedenceProfile["discipline_rules"];
+  confirmed?: boolean;
+  revision?: number;
+}
+
+export interface PrecedenceRecord extends PrecedenceProfile {
+  confirmed_by_name?: string | null;
+  confirmed_at?: string | null;
+  confirmation_reason?: string | null;
+  contractual_reference?: string | null;
+  supporting_documents?: PrecedenceSupportingDocument[];
+}
+
+export interface PrecedenceChange {
+  change_id: string;
+  status: "pending_review" | "approved" | "rejected" | "withdrawn";
+  base_revision: number;
+  proposed: PrecedenceOrder;
+  contractual_reference: string;
+  justification: string;
+  supporting_documents: PrecedenceSupportingDocument[];
+  proposed_by_name?: string | null;
+  proposed_at?: string | null;
+  decided_by_name?: string | null;
+  decided_at?: string | null;
+  decision_reason?: string | null;
+}
+
+export interface PrecedenceHistoryEntry {
+  history_id: string;
+  sequence: number;
+  event: string;
+  at: string;
+  actor_name?: string | null;
+  reason?: string | null;
+  change_id?: string | null;
+  order?: PrecedenceOrder | null;
+  details?: Record<string, unknown>;
+}
+
+export interface ContractAgreementVerification {
+  status: "not_uploaded" | "uploaded_not_reviewed" | "verified";
+  verified: boolean;
+  basis?: "document_review" | "express_confirmation" | null;
+  document?: PrecedenceSupportingDocument | null;
+  statement?: string | null;
+  effect_on_order?: "none" | "changes_order" | "not_assessed";
+  verified_by_name?: string | null;
+  verified_at?: string | null;
+  next_step?: string;
+}
+
+export interface PrecedenceOverview {
+  profile: PrecedenceRecord | null;
+  in_force: boolean;
+  pending_change: PrecedenceChange | null;
+  changes: PrecedenceChange[];
+  history: PrecedenceHistoryEntry[];
+  agreement: ContractAgreementVerification;
+  can_propose: boolean;
+  can_review: boolean;
+}
+
+/** The selected project's order of priority with its review state, documents and history. */
+export async function getPrecedenceOverview(contractId = "primary"): Promise<PrecedenceOverview> {
+  const { data } = await api.get(`/contract-structure/precedence`, { params: { contract_id: contractId } });
+  return data;
+}
+
+/** Super Admin: confirm the recorded order as the one in force. */
+export async function confirmPrecedence(payload: {
+  contract_id?: string;
+  expected_revision: number;
+  reason: string;
+}): Promise<PrecedenceRecord> {
+  const { data } = await api.post(`/contract-structure/precedence/confirm`, payload);
+  return data;
+}
+
+/** Propose a changed order. It takes effect only when a reviewer approves it. */
+export async function proposePrecedenceChange(payload: {
+  contract_id?: string;
+  source_reference: string;
+  entries: PrecedenceProfile["entries"];
+  discrepancy_rule?: string;
+  discipline_rules: PrecedenceProfile["discipline_rules"];
+  contractual_reference: string;
+  justification: string;
+  supporting_document_ids: string[];
+}): Promise<PrecedenceChange> {
+  const { data } = await api.post(`/contract-structure/precedence/changes`, payload);
+  return data;
+}
+
+/** Super Admin: approve (the change takes effect) or reject a proposed change. */
+export async function decidePrecedenceChange(
+  changeId: string,
+  payload: { approve: boolean; reason: string },
+): Promise<{ change: PrecedenceChange; profile: PrecedenceRecord | null }> {
+  const { data } = await api.post(`/contract-structure/precedence/changes/${changeId}/decision`, payload);
+  return data;
+}
+
+export async function withdrawPrecedenceChange(changeId: string, reason: string): Promise<PrecedenceChange> {
+  const { data } = await api.post(`/contract-structure/precedence/changes/${changeId}/withdraw`, { reason });
+  return data;
+}
+
+export async function linkPrecedenceDocuments(payload: {
+  contract_id?: string;
+  document_ids: string[];
+  note: string;
+}): Promise<PrecedenceRecord> {
+  const { data } = await api.post(`/contract-structure/precedence/documents`, payload);
+  return data;
+}
+
+export async function unlinkPrecedenceDocument(payload: {
+  contract_id?: string;
+  document_id: string;
+  reason: string;
+}): Promise<PrecedenceRecord> {
+  const { data } = await api.post(`/contract-structure/precedence/documents/unlink`, payload);
+  return data;
+}
+
+/** The executed Contract Agreement's own verification record; separate from the order. */
+export async function updateContractAgreementVerification(payload: {
+  contract_id?: string;
+  action: "link_document" | "verify_reviewed" | "confirm_provisions" | "withdraw";
+  document_id?: string;
+  statement?: string;
+  effect_on_order?: "none" | "changes_order" | "not_assessed";
+  reason: string;
+}): Promise<ContractAgreementVerification> {
+  const { data } = await api.post(`/contract-structure/precedence/agreement`, payload);
+  return data;
+}
+
 /** Authorise every current clause of one contract document for AI use (Super Admin). */
 export async function authoriseDocumentClauses(
   documentId: string,

@@ -335,7 +335,51 @@ navbar selection.
 | `POST /contracts/{id}/structure/rebuild-general-conditions` | `dms.contract.clause.create` **and** a Super Admin, reason of ten characters or more | Needs a confirmed structure. Reads the General Conditions pages of the stored PDF by word position (margin titles kept apart from the wording) and writes one clause record per printed number (`text_reader: margin_layout`, `margin_title`). Earlier records that start on those pages are retired (`is_current: false`, `retired_by_reader`), never deleted; a record a person edited or verified is neither overwritten nor retired. Nothing is authorised for AI by this step; a clause whose start the page does not settle carries `start_needs_review` and `human_review_required`. Refused with 409, changing nothing, when the file is not stored, has no text layer, or is not printed with a margin-title column. A later re-index of a document whose structure is confirmed rewrites no clause record at all (see below). Audit `contract_structure.general_conditions_rebuilt`. |
 | `POST /contract-structure/items/verify` | `dms.contract.clause.create` **and** a Super Admin, reason | Confirms or corrects what one Special Conditions item does to a General Conditions clause. An item whose effect the document does not state cannot be verified until a person states it. Audit `contract_structure.item_verified`. |
 | `GET /contract-structure/precedence-profile` | `dms.contract.clause.read` | The selected project's order of priority and discipline rules. |
-| `PUT /contract-structure/precedence-profile` | `dms.contract.master.manage` **and** a Super Admin, reason | Records the order of priority as the project's contract states it (the contract's own markers, gaps kept) and which part of the Special Conditions each discipline reads. Audit `contract_structure.precedence_profile_saved`. |
+| `PUT /contract-structure/precedence-profile` | `dms.contract.master.manage` **and** a Super Admin, reason | Records the order of priority as the project's contract states it (the contract's own markers, gaps kept) and which part of the Special Conditions each discipline reads. Refused with 409 once the order is confirmed: an order in force is changed only through a proposal (below). Audit `contract_structure.precedence_profile_saved`. |
+
+#### Governing the order of priority once it is recorded
+
+Service `services/contract_clause/precedence_governance.py`, routes
+`routers/contract_precedence.py`, screen: Contract Master, "Document precedence".
+Every route needs a project selected in the navbar ("All Projects" is refused
+400 `selection_required`) and acts on that project only.
+
+| Route | Needs | Effect |
+|---|---|---|
+| `GET /contract-structure/precedence` | `dms.contract.clause.read` | The recorded order, whether it is in force, any change awaiting review, the Contract Agreement record, linked documents and the history. |
+| `POST /contract-structure/precedence/confirm` | `dms.contract.master.manage` **and** a Super Admin, reason, the revision that was read | Puts the recorded order in force (or records that it was confirmed again). 409 when the revision is stale. Audit `contract_precedence.confirmed`. |
+| `POST /contract-structure/precedence/changes` | `dms.contract.master.manage`, contractual reference, justification of twenty characters or more | Stores a proposed order beside the one in force. Changes nothing. One proposal per project at a time; supporting documents must be held for the same project. Audit `contract_precedence.change_proposed`. |
+| `POST /contract-structure/precedence/changes/{id}/decision` | `dms.contract.master.manage` **and** a Super Admin, reason | Approve: the proposal replaces the order in force as the next revision. Reject: nothing changes. 409 when the order in force moved on after the proposal was written. Audit `contract_precedence.change_approved` / `.change_rejected`. |
+| `POST /contract-structure/precedence/changes/{id}/withdraw` | `dms.contract.master.manage`, and the proposer or a Super Admin, reason | Closes a proposal awaiting review. Audit `contract_precedence.change_withdrawn`. |
+| `POST /contract-structure/precedence/documents` | `dms.contract.master.manage`, note | Links documents held for the project to its order. The order is not changed. Audit `contract_precedence.document_linked`. |
+| `POST /contract-structure/precedence/documents/unlink` | `dms.contract.master.manage` **and** a Super Admin, reason | Removes a link; the history keeps that it existed. Audit `contract_precedence.document_unlinked`. |
+| `POST /contract-structure/precedence/agreement` | `dms.contract.master.manage`; a Super Admin for every step except linking the uploaded document | The executed Contract Agreement's own verification record (`contract_agreement_verifications`). Audit `contract_agreement.*`. |
+
+Rules the code keeps, each pinned by `test_contract_structure_mongo.py`:
+
+- **Only a confirmed or approved order is applied.** `read_approved_precedence`
+  is the one read used by the clause check (Letter Bench), contract question
+  answering (which Claim Bench's assessment and the contract appraisal run on)
+  and the arbitration context and clause agent. A recorded but unconfirmed
+  order, and a proposal awaiting review, are reported and never applied. A
+  project with no approved order keeps the general wording those prompts had.
+- **An order in force is never edited in place.** A change needs a contractual
+  reference and a justification, and takes effect only on a Super Admin's
+  approval. The same person may propose and, if a Super Admin, approve: there
+  is no second-person rule.
+- **The history only grows.** `contract_precedence_history` receives one row
+  per step (recorded, confirmed, proposed, approved, rejected, withdrawn,
+  document linked or unlinked, each Contract Agreement step) with the actor,
+  the reason and the order as it stood. No route updates or deletes a row.
+- **The executed Contract Agreement is its own record.** Confirming the order
+  never marks it verified. It becomes verified only when a Super Admin records
+  a review of an uploaded, linked document, or expressly confirms its relevant
+  provisions with a statement; either way the reviewer says whether it changes
+  the order. An agreement that changes the order changes nothing by itself: the
+  change is proposed and approved like any other. The order in force does not
+  wait for the agreement, and prompts say that the agreement is not verified.
+- An approved order of priority is part of the arbitration generation hash, so
+  a pleading generated under one approved order is not reused under the next.
 
 Rules the code keeps, each pinned by `test_contract_structure_mongo.py`:
 

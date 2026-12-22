@@ -39,6 +39,8 @@ import {
   updateContractMaster,
 } from "@/services/contract-master-api";
 import { enhancedApi } from "@/services/enhanced-api";
+import ContractPrecedencePanel from "@/components/contracts/ContractPrecedencePanel";
+import { useOptionalTenant } from "@/contexts/TenantContext";
 
 const fmtDate = (d?: string | null) => (d ? new Date(d).toLocaleDateString() : "—");
 const toISO = (d: string) => (d ? new Date(d).toISOString() : undefined);
@@ -71,6 +73,10 @@ const ContractMasterPage: React.FC = () => {
   const [reviseDate, setReviseDate] = useState("");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  // The precedence panel acts on the project selected in the top bar (that is
+  // what the server holds every request to), so it is shown only when this
+  // page's project is that project.
+  const navbarProjectId = useOptionalTenant()?.selectedProjectId ?? "";
 
   useEffect(() => {
     let active = true;
@@ -230,6 +236,27 @@ const ContractMasterPage: React.FC = () => {
           )}
         </CardContent>
       </Card>
+
+      {projectId && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Document precedence</CardTitle>
+            <CardDescription>
+              The order of priority between this contract's documents, as approved. Search, Letter Bench, Claim Bench
+              and Arbitration Bench apply the latest approved order.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {navbarProjectId === projectId ? (
+              <ContractPrecedencePanel key={projectId} />
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                Select this project in the top bar to view or manage its document precedence.
+              </p>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       {projectId && (
         loading ? (

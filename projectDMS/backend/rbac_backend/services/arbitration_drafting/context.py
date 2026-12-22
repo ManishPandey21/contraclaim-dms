@@ -332,8 +332,10 @@ class ArbitrationContextBuilder:
         matrix_context = self._matrix_context(source_ledger)
         self._expert_consistency_warnings(matrix_context, context_warnings)
         missing = self._missing_evidence(draft, source_ledger, claim_heads, paragraph_responses)
+        contract_precedence = await self._contract_precedence(draft, context_warnings)
         return {
             "draft": draft,
+            "contract_precedence": contract_precedence,
             "source_ledger": source_ledger,
             "matrix_context": matrix_context,
             "claim_heads": claim_heads,
@@ -341,6 +343,30 @@ class ArbitrationContextBuilder:
             "missing_evidence": missing,
             "context_warnings": context_warnings,
         }
+
+    async def _contract_precedence(self, draft: Dict[str, Any], context_warnings: List[str]) -> Dict[str, Any]:
+        """The project's order of priority between its contract documents, as approved.
+
+        Guidance for reading the contract, never a source: it enters no ledger
+        row and is cited nowhere. Only an order a person confirmed or approved
+        is passed on; where one is recorded but not in force, or a change to it
+        awaits review, the draft says so instead of applying it.
+        """
+        from ..contract_clause.precedence_governance import read_approved_precedence
+
+        standing = await read_approved_precedence(
+            self.db, draft.get("organization_id"), draft.get("project_id")
+        )
+        if standing.status in ("unconfirmed", "ambiguous", "unreadable"):
+            context_warnings.append(
+                "Order of priority between the contract documents is not applied: "
+                f"{standing.problem}. Contractual review is needed where documents conflict."
+            )
+        elif standing.approved and standing.pending_change:
+            context_warnings.append(
+                "A change to the project's order of priority awaits review; the approved order applies until then."
+            )
+        return standing.summary()
 
     async def rehydrate_selected_references(
         self,

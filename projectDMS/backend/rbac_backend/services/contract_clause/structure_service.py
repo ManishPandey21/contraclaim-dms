@@ -38,6 +38,7 @@ from .precedence import (
     PrecedenceEntry,
     PrecedenceError,
     PrecedenceProfile,
+    clean_profile_fields,
 )
 
 #: Sections whose lines are not contractual provisions.
@@ -992,42 +993,26 @@ class ContractStructureService:
         reason = self._reason(reason)
         await self._authorize(current_user, Permissions.CONTRACT_MASTER_MANAGE, org_id, project_id)
         self._require_superadmin(current_user, "set a project's order of priority")
-        if not (source_reference or "").strip():
-            raise ContractStructureError("Say where the contract states its order of priority")
-        if not entries:
-            raise ContractStructureError("An order of priority needs at least one entry")
-        clean_entries: List[Dict[str, Any]] = []
-        for entry in entries:
-            label, name = str(entry.get("label") or "").strip(), str(entry.get("name") or "").strip()
-            if not label or not name:
-                raise ContractStructureError("Every entry needs the contract's marker and the document's name")
-            classes = [str(c).strip() for c in (entry.get("document_classes") or []) if str(c).strip()]
-            clean_entries.append({"label": label, "name": name, "document_classes": classes})
-        rules: List[Dict[str, Any]] = []
-        seen: set = set()
-        for rule in discipline_rules or []:
-            discipline = str(rule.get("discipline") or "").strip().lower()
-            part = str(rule.get("special_conditions_part") or "").strip()
-            if not discipline or not part:
-                raise ContractStructureError("Every discipline rule names a discipline and a part")
-            if discipline in seen:
-                raise ContractStructureError(f"discipline {discipline!r} is given two rules")
-            seen.add(discipline)
-            rules.append({"discipline": discipline, "special_conditions_part": part,
-                          "description": str(rule.get("description") or "").strip()})
         try:
-            PrecedenceProfile(
+            clean = clean_profile_fields(
                 organization_id=org_id, project_id=project_id, contract_id=contract_id,
-                source_reference=source_reference.strip(),
-                entries=tuple(PrecedenceEntry(e["label"], e["name"], tuple(e["document_classes"]))
-                              for e in clean_entries),
-                discrepancy_rule=discrepancy_rule or "", confirmed=bool(confirmed),
+                source_reference=source_reference, entries=entries, discrepancy_rule=discrepancy_rule,
+                discipline_rules=discipline_rules,
             )
         except PrecedenceError as exc:
             raise ContractStructureError(str(exc)) from None
+        clean_entries: List[Dict[str, Any]] = clean["entries"]
+        rules: List[Dict[str, Any]] = clean["discipline_rules"]
         now = datetime.utcnow()
         key = {"org_id": org_id, "project_id": project_id, "contract_id": contract_id}
         existing = await self.db[self.PROFILES].find_one(key)
+        if existing and existing.get("confirmed"):
+            # A confirmed order is in force for search and drafting. It is
+            # changed only through a proposal that a reviewer approves.
+            raise ContractStructureError(
+                "This project's order of priority is confirmed and in force. "
+                "Propose a change to it; the change takes effect when it is reviewed and approved."
+            )
         record = {
             **key,
             "source_reference": source_reference.strip(),
@@ -1042,6 +1027,12 @@ class ContractStructureService:
             "updated_at": now,
         }
         await self.db[self.PROFILES].update_one(key, {"$set": record}, upsert=True)
+        from .precedence_governance import record_history
+
+        await record_history(
+            self.db, key, event="order_confirmed" if confirmed else "order_recorded", actor=current_user,
+            reason=reason, profile=record,
+        )
         await self._audit("contract_structure.precedence_profile_saved", current_user, key,
                           "contract_precedence_profile", f"{project_id}:{contract_id}", reason,
                           {"revision": record["revision"], "confirmed": record["confirmed"],

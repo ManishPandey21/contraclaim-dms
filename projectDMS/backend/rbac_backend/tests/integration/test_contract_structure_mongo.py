@@ -26,6 +26,17 @@ policy chain; no dependency is overridden. What it pins:
   warned by name about an unverified one; a contents line cannot be marked
   verified.
 
+* a recorded order is confirmed by a Super Admin and is then in force; once
+  in force it is not edited in place: a change is proposed with its contractual
+  reference and justification, changes nothing until a Super Admin approves
+  it, and can be rejected or withdrawn; supporting documents must be held for
+  the same project; every step is a row of a history that only grows;
+* the executed Contract Agreement's verification is its own record: confirming
+  the order never marks it verified, it is verified only against a linked
+  document or an express confirmation, and the order is in force without it;
+* contract question answering and the arbitration context apply the order in
+  force and never a proposal awaiting review.
+
 Opt-in: set ``LETTER_BENCH_PILOT_MONGODB_URI`` to a disposable replica set.
 Every test creates and drops its own database.
 """
@@ -176,7 +187,7 @@ class Env:
 async def _env(monkeypatch) -> AsyncIterator[Env]:
     from rbac_backend import dependencies as dependencies_module
     from rbac_backend.core import database as database_module
-    from rbac_backend.routers import contract_clauses
+    from rbac_backend.routers import contract_clauses, contract_precedence
 
     mongo = AsyncIOMotorClient(_uri(), serverSelectionTimeoutMS=5_000)
     name = f"contract_structure_{uuid.uuid4().hex[:12]}"
@@ -187,6 +198,7 @@ async def _env(monkeypatch) -> AsyncIterator[Env]:
     monkeypatch.setattr(dependencies_module, "_email_service", None, raising=False)
     app = FastAPI()
     app.include_router(contract_clauses.router, prefix="/api")
+    app.include_router(contract_precedence.router, prefix="/api")
     assert not app.dependency_overrides
     try:
         await _seed(db)
@@ -880,5 +892,366 @@ def test_a_file_without_a_text_layer_or_without_margin_titles_is_left_as_it_is(m
             assert after == snapshot
             assert await env.db.audit_events.count_documents(
                 {"action": "contract_structure.general_conditions_rebuilt"}) == 0
+
+    _run(scenario)
+
+
+# ---------------------------------------------------------------------- #
+# Governance of the order of priority: confirm, change under review, history
+# ---------------------------------------------------------------------- #
+BASE = "/contract-structure/precedence"
+PROVISIONAL = {**PROFILE, "confirmed": False}
+SWAPPED = {
+    "contract_id": "primary",
+    "source_reference": "Contract Agreement dated 1 March, Article 3",
+    "entries": [
+        {"label": "(a)", "name": "Contract Agreement", "document_classes": []},
+        {"label": "(b)", "name": "Letter of Acceptance", "document_classes": []},
+        {"label": "(c)", "name": "Addendum No. 1", "document_classes": []},
+        {"label": "(k)", "name": "Special Conditions of Contract", "document_classes": ["special_conditions"]},
+        {"label": "(l)", "name": "General Conditions of Contract", "document_classes": ["general_conditions"]},
+    ],
+    "discrepancy_rule": PROFILE["discrepancy_rule"],
+    "discipline_rules": PROFILE["discipline_rules"],
+    "contractual_reference": "Contract Agreement, Article 3; Addendum No. 1, paragraph 2",
+    "justification": "The executed agreement places Addendum No. 1 above the Special Conditions.",
+    "supporting_document_ids": [DOC],
+}
+
+
+async def _standing(env: "Env") -> Any:
+    from rbac_backend.services.contract_clause.precedence_governance import read_approved_precedence
+
+    return await read_approved_precedence(env.db, ORG, PROJECT)
+
+
+async def _events(env: "Env") -> List[str]:
+    rows = env.db.contract_precedence_history.find({"project_id": PROJECT}).sort("sequence", 1)
+    return [row["event"] async for row in rows]
+
+
+def test_a_recorded_order_is_in_force_only_once_a_super_admin_confirms_it(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            empty = (await env.call("GET", BASE)).json()
+            assert empty["profile"] is None and empty["in_force"] is False and empty["history"] == []
+            assert empty["agreement"]["status"] == "not_uploaded" and empty["agreement"]["verified"] is False
+            assert (await env.call("POST", f"{BASE}/confirm", json={"expected_revision": 1, "reason": REASON})
+                    ).status_code == 404
+
+            assert (await env.call("PUT", "/contract-structure/precedence-profile", json=PROVISIONAL)).status_code == 200
+            standing = await _standing(env)
+            assert standing.status == "unconfirmed" and not standing.approved
+
+            # Not a reviewer, no reason, a stale reading, no project selected.
+            refused = await env.call("POST", f"{BASE}/confirm", "client", json={"expected_revision": 1, "reason": REASON})
+            assert refused.status_code == 403, refused.text
+            assert (await env.call("POST", f"{BASE}/confirm", None, json={"expected_revision": 1, "reason": REASON})
+                    ).status_code == 401
+            assert (await env.call("POST", f"{BASE}/confirm", json={"expected_revision": 1, "reason": "ok"})
+                    ).status_code == 422
+            assert (await env.call("POST", f"{BASE}/confirm", json={"expected_revision": 7, "reason": REASON})
+                    ).status_code == 409
+            assert (await _standing(env)).status == "unconfirmed"
+
+            done = await env.call("POST", f"{BASE}/confirm", json={"expected_revision": 1, "reason": REASON})
+            assert done.status_code == 200, done.text
+            assert done.json()["confirmed"] is True and done.json()["confirmed_by"] == "user-superadmin"
+            assert done.json()["revision"] == 1
+            standing = await _standing(env)
+            assert standing.approved and standing.agreement_verified is False and not standing.pending_change
+
+            # Confirming the order says nothing about the executed agreement.
+            view = (await env.call("GET", BASE, "client")).json()
+            assert view["in_force"] is True and view["agreement"]["verified"] is False
+            assert view["can_review"] is False and view["can_propose"] is True
+            assert [row["event"] for row in view["history"]] == ["order_confirmed", "order_recorded"]
+            assert view["history"][0]["order"]["entries"][0]["label"] == "(a)"
+            assert view["history"][0]["reason"] == REASON and view["history"][0]["actor_id"] == "user-superadmin"
+
+            # In force: no longer edited in place, even by a Super Admin.
+            edited = await env.call("PUT", "/contract-structure/precedence-profile", json=PROFILE)
+            assert edited.status_code == 409 and "Propose a change" in edited.json()["detail"]
+
+            # Confirming again is recorded and changes nothing.
+            again = await env.call("POST", f"{BASE}/confirm", json={"expected_revision": 1, "reason": REASON})
+            assert again.status_code == 200 and again.json()["revision"] == 1
+            assert await _events(env) == ["order_recorded", "order_confirmed", "order_reconfirmed"]
+            event = await env.db.audit_events.find_one({"action": "contract_precedence.confirmed"})
+            assert event and event["actor_id"] == "user-superadmin" and event["project_id"] == PROJECT
+
+            # "All Projects" in the navbar owns no order of priority.
+            unscoped = await env.call("POST", f"{BASE}/confirm", json={"expected_revision": 1, "reason": REASON},
+                                      project="")
+            assert unscoped.status_code == 400, unscoped.text
+
+    _run(scenario)
+
+
+def test_a_change_to_the_order_in_force_takes_effect_only_when_a_reviewer_approves_it(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            assert (await env.call("PUT", "/contract-structure/precedence-profile", json=PROFILE)).status_code == 200
+
+            # A proposal needs its contractual reference and its justification.
+            for missing in ("contractual_reference", "justification"):
+                body = {k: v for k, v in SWAPPED.items() if k != missing}
+                assert (await env.call("POST", f"{BASE}/changes", "client", json=body)).status_code == 422
+            same = {**SWAPPED, **{k: PROFILE[k] for k in ("source_reference", "entries")}}
+            refused = await env.call("POST", f"{BASE}/changes", "client", json=same)
+            assert refused.status_code == 422 and "same as the order" in refused.json()["detail"]
+            # A supporting document must be held for this project.
+            foreign = str(ObjectId())
+            await env.db.documents.insert_one({**_document(foreign), "organization_id": OTHER_ORG,
+                                               "project_id": OTHER_PROJECT})
+            for bad in (foreign, str(ObjectId())):
+                refused = await env.call("POST", f"{BASE}/changes", "client",
+                                         json={**SWAPPED, "supporting_document_ids": [bad]})
+                assert refused.status_code == 404, refused.text
+            assert await env.db.contract_precedence_changes.count_documents({}) == 0
+
+            proposed = await env.call("POST", f"{BASE}/changes", "client", json=SWAPPED)
+            assert proposed.status_code == 201, proposed.text
+            change = proposed.json()
+            assert change["status"] == "pending_review" and change["base_revision"] == 1
+            assert change["proposed_by"] == "user-client"
+            assert change["supporting_documents"][0]["document_id"] == DOC
+
+            # Nothing has taken effect: the order in force is the approved one.
+            standing = await _standing(env)
+            assert standing.approved and standing.pending_change
+            assert [e["label"] for e in standing.record["entries"]] == ["(a)", "(b)", "(g)", "(k)", "(l)"]
+            view = (await env.call("GET", BASE)).json()
+            assert view["pending_change"]["change_id"] == change["change_id"] and view["profile"]["revision"] == 1
+
+            # One proposal at a time; the proposer does not approve their own.
+            assert (await env.call("POST", f"{BASE}/changes", "client", json=SWAPPED)).status_code == 422
+            decide = f"{BASE}/changes/{change['change_id']}/decision"
+            refused = await env.call("POST", decide, "client", json={"approve": True, "reason": REASON})
+            assert refused.status_code == 403, refused.text
+            assert (await env.call("POST", decide, json={"approve": True, "reason": "ok"})).status_code == 422
+            assert (await env.call("POST", decide, json={"approve": True, "reason": REASON},
+                                   org=OTHER_ORG, project=OTHER_PROJECT)).status_code == 404
+            assert (await _standing(env)).record["revision"] == 1
+
+            approved = await env.call("POST", decide, json={"approve": True, "reason": REASON})
+            assert approved.status_code == 200, approved.text
+            profile = approved.json()["profile"]
+            assert profile["revision"] == 2 and profile["confirmed"] is True
+            assert [e["label"] for e in profile["entries"]] == ["(a)", "(b)", "(c)", "(k)", "(l)"]
+            assert profile["approved_change_id"] == change["change_id"]
+            assert profile["contractual_reference"] == SWAPPED["contractual_reference"]
+            assert [d["document_id"] for d in profile["supporting_documents"]] == [DOC]
+            standing = await _standing(env)
+            assert standing.approved and not standing.pending_change and standing.record["revision"] == 2
+
+            # Decided once; the history keeps the order that was replaced.
+            assert (await env.call("POST", decide, json={"approve": False, "reason": REASON})).status_code == 422
+            assert await _events(env) == ["order_confirmed", "change_proposed", "change_approved"]
+            last = await env.db.contract_precedence_history.find_one({"event": "change_approved"})
+            assert [e["label"] for e in last["details"]["previous_order"]["entries"]] == ["(a)", "(b)", "(g)", "(k)", "(l)"]
+            assert last["details"]["proposed_by"] == "user-client" and last["actor_id"] == "user-superadmin"
+            assert last["order"]["revision"] == 2
+            for action in ("contract_precedence.change_proposed", "contract_precedence.change_approved"):
+                assert await env.db.audit_events.find_one({"action": action, "project_id": PROJECT})
+            assert await env.db.contract_precedence_profiles.count_documents({"project_id": OTHER_PROJECT}) == 0
+
+    _run(scenario)
+
+
+def test_a_proposed_change_can_be_rejected_or_withdrawn_and_a_stale_one_is_not_applied(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            assert (await env.call("PUT", "/contract-structure/precedence-profile", json=PROFILE)).status_code == 200
+            body = {**SWAPPED, "supporting_document_ids": []}
+
+            first = (await env.call("POST", f"{BASE}/changes", "client", json=body)).json()
+            rejected = await env.call("POST", f"{BASE}/changes/{first['change_id']}/decision",
+                                      json={"approve": False, "reason": REASON})
+            assert rejected.status_code == 200 and rejected.json()["change"]["status"] == "rejected"
+            assert rejected.json()["profile"]["revision"] == 1
+
+            second = (await env.call("POST", f"{BASE}/changes", json=body)).json()
+            refused = await env.call("POST", f"{BASE}/changes/{second['change_id']}/withdraw", "client",
+                                     json={"reason": REASON})
+            assert refused.status_code == 403, refused.text  # someone else's proposal
+            third_before = await env.call("POST", f"{BASE}/changes/{second['change_id']}/withdraw",
+                                          json={"reason": REASON})
+            assert third_before.status_code == 200 and third_before.json()["status"] == "withdrawn"
+
+            # Written against revision 1; the order moves on before the decision.
+            third = (await env.call("POST", f"{BASE}/changes", "client", json=body)).json()
+            await env.db.contract_precedence_profiles.update_one({"project_id": PROJECT}, {"$set": {"revision": 5}})
+            stale = await env.call("POST", f"{BASE}/changes/{third['change_id']}/decision",
+                                   json={"approve": True, "reason": REASON})
+            assert stale.status_code == 409 and "propose the change again" in stale.json()["detail"]
+            standing = await _standing(env)
+            assert [e["label"] for e in standing.record["entries"]] == ["(a)", "(b)", "(g)", "(k)", "(l)"]
+            own = await env.call("POST", f"{BASE}/changes/{third['change_id']}/withdraw", "client",
+                                 json={"reason": REASON})
+            assert own.status_code == 200
+            assert await _events(env) == ["order_confirmed", "change_proposed", "change_rejected", "change_proposed",
+                                          "change_withdrawn", "change_proposed", "change_withdrawn"]
+
+    _run(scenario)
+
+
+def test_supporting_documents_are_linked_from_the_same_project_and_the_history_keeps_them(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            link = {"document_ids": [DOC], "note": "Volume 2 states the order at Sub-Clause 1.5"}
+            assert (await env.call("POST", f"{BASE}/documents", "client", json=link)).status_code == 404
+            assert (await env.call("PUT", "/contract-structure/precedence-profile", json=PROFILE)).status_code == 200
+            foreign = str(ObjectId())
+            await env.db.documents.insert_one({**_document(foreign), "organization_id": OTHER_ORG,
+                                               "project_id": OTHER_PROJECT})
+            assert (await env.call("POST", f"{BASE}/documents", "client",
+                                   json={**link, "document_ids": [foreign]})).status_code == 404
+
+            linked = await env.call("POST", f"{BASE}/documents", "client", json=link)
+            assert linked.status_code == 200, linked.text
+            document = linked.json()["supporting_documents"][0]
+            assert document["document_id"] == DOC and document["name"] == "Volume 2"
+            assert document["linked_by"] == "user-client" and document["note"] == link["note"]
+            assert linked.json()["revision"] == 1  # the order itself is untouched
+            assert (await env.call("POST", f"{BASE}/documents", "client", json=link)).status_code == 422
+
+            unlink = {"document_id": DOC, "reason": "Linked to the wrong volume by mistake"}
+            assert (await env.call("POST", f"{BASE}/documents/unlink", "client", json=unlink)).status_code == 403
+            removed = await env.call("POST", f"{BASE}/documents/unlink", json=unlink)
+            assert removed.status_code == 200 and removed.json()["supporting_documents"] == []
+            assert await _events(env) == ["order_confirmed", "document_linked", "document_unlinked"]
+            kept = await env.db.contract_precedence_history.find_one({"event": "document_unlinked"})
+            assert kept["details"]["documents"][0]["document_id"] == DOC
+
+    _run(scenario)
+
+
+def test_the_executed_agreement_is_verified_on_its_own_record_and_never_by_the_order(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            url = f"{BASE}/agreement"
+            assert (await env.call("PUT", "/contract-structure/precedence-profile", json=PROFILE)).status_code == 200
+            assert (await _standing(env)).approved and (await _standing(env)).agreement_verified is False
+
+            # Not verified without an uploaded document or an express confirmation.
+            nothing = await env.call("POST", url, json={"action": "verify_reviewed", "effect_on_order": "none",
+                                                        "statement": "Read in full against Volume 2.",
+                                                        "reason": REASON})
+            assert nothing.status_code == 422 and "Upload it and link it first" in nothing.json()["detail"]
+            for action in ("verify_reviewed", "confirm_provisions", "withdraw"):
+                refused = await env.call("POST", url, "client", json={
+                    "action": action, "document_id": DOC, "effect_on_order": "none",
+                    "statement": "The agreement adopts the order of GCC 1.5.", "reason": REASON})
+                assert refused.status_code == 403, refused.text
+            assert await env.db.contract_agreement_verifications.count_documents({"verified": True}) == 0
+
+            # Uploaded and linked is not verified.
+            linked = await env.call("POST", url, "client", json={"action": "link_document", "document_id": DOC,
+                                                                 "reason": REASON})
+            assert linked.status_code == 200, linked.text
+            assert linked.json()["status"] == "uploaded_not_reviewed" and linked.json()["verified"] is False
+            assert (await _standing(env)).agreement_verified is False
+            unassessed = await env.call("POST", url, json={"action": "verify_reviewed",
+                                                           "statement": "Read in full against Volume 2.",
+                                                           "reason": REASON})
+            assert unassessed.status_code == 422
+
+            verified = await env.call("POST", url, json={
+                "action": "verify_reviewed", "effect_on_order": "none",
+                "statement": "Read in full; Article 3 adopts GCC Sub-Clause 1.5 unchanged.", "reason": REASON})
+            assert verified.status_code == 200, verified.text
+            body = verified.json()
+            assert body["status"] == "verified" and body["verified"] is True and body["basis"] == "document_review"
+            assert body["verified_by"] == "user-superadmin" and body["document"]["document_id"] == DOC
+            assert "next_step" not in body
+            standing = await _standing(env)
+            assert standing.agreement_verified is True and standing.record["revision"] == 1
+
+            withdrawn = await env.call("POST", url, json={"action": "withdraw", "reason": REASON})
+            assert withdrawn.status_code == 200 and withdrawn.json()["status"] == "uploaded_not_reviewed"
+            assert withdrawn.json()["verified"] is False
+
+            # An express confirmation verifies without the document; an agreement
+            # that changes the order still changes nothing by itself.
+            confirmed = await env.call("POST", url, json={
+                "action": "confirm_provisions", "effect_on_order": "changes_order",
+                "statement": "Article 3 of the executed agreement places Addendum No. 1 above the SCC.",
+                "reason": REASON})
+            assert confirmed.status_code == 200, confirmed.text
+            assert confirmed.json()["basis"] == "express_confirmation" and "Propose the change" in confirmed.json()["next_step"]
+            standing = await _standing(env)
+            assert [e["label"] for e in standing.record["entries"]] == ["(a)", "(b)", "(g)", "(k)", "(l)"]
+            assert await _events(env) == [
+                "order_confirmed", "agreement_document_linked", "agreement_verified_by_review",
+                "agreement_verification_withdrawn", "agreement_provisions_confirmed"]
+            assert await env.db.audit_events.find_one({"action": "contract_agreement.verified_by_review"})
+
+    _run(scenario)
+
+
+def test_question_answering_and_arbitration_apply_the_order_in_force_and_no_proposal(monkeypatch) -> None:
+    async def scenario() -> None:
+        from types import SimpleNamespace
+
+        from rbac_backend.retrieval.service import RetrievalService
+        from rbac_backend.services.arbitration_drafting.context import ArbitrationContextBuilder
+        from rbac_backend.services.arbitration_drafting.service import stable_generation_input_hash
+
+        async with _env(monkeypatch) as env:
+            holder = SimpleNamespace(db=env.db)
+            request = SimpleNamespace(filters=SimpleNamespace(org_id=ORG, project_id=PROJECT))
+            draft = {"organization_id": ORG, "project_id": PROJECT}
+
+            async def prompt() -> str:
+                rule = await RetrievalService._approved_precedence_rule(holder, request)
+                return RetrievalService._build_iterative_prompt(
+                    holder, question="Which document prevails?", answer_style=None, citation_map={},
+                    require_citations=True, precedence_rule=rule)
+
+            # No order recorded: the general wording, and nothing invented.
+            before = await prompt()
+            assert "SCC supersedes GCC" in before and "approved for this project" not in before
+            warnings: List[str] = []
+            summary = await ArbitrationContextBuilder(env.db)._contract_precedence(draft, warnings)
+            assert summary["status"] == "not_configured" and summary["entries"] == [] and warnings == []
+            bare_hash = stable_generation_input_hash({"draft": draft})
+            assert stable_generation_input_hash({"draft": draft, "contract_precedence": summary}) == bare_hash
+
+            # Recorded but not confirmed: not applied, and arbitration says so.
+            assert (await env.call("PUT", "/contract-structure/precedence-profile", json=PROVISIONAL)).status_code == 200
+            assert "SCC supersedes GCC" in await prompt()
+            summary = await ArbitrationContextBuilder(env.db)._contract_precedence(draft, warnings)
+            assert summary["status"] == "unconfirmed" and summary["entries"] == []
+            assert len(warnings) == 1 and "not been confirmed" in warnings[0]
+
+            assert (await env.call("POST", f"{BASE}/confirm", json={"expected_revision": 1, "reason": REASON})
+                    ).status_code == 200
+            in_force = await prompt()
+            assert "SCC supersedes GCC" not in in_force and "Use SCC requirements over GCC" not in in_force
+            assert ("(a) Contract Agreement; (b) Letter of Acceptance; (g) Instructions to Tenderers; "
+                    "(k) Special Conditions of Contract; (l) General Conditions of Contract") in in_force
+            assert "GCC Sub-Clause 1.5, Volume 2, page 4" in in_force
+            assert "executed Contract Agreement has not been verified" in in_force
+            warnings = []
+            summary = await ArbitrationContextBuilder(env.db)._contract_precedence(draft, warnings)
+            assert summary["status"] == "approved" and summary["revision"] == 1 and warnings == []
+            assert [e["label"] for e in summary["entries"]] == ["(a)", "(b)", "(g)", "(k)", "(l)"]
+            first_hash = stable_generation_input_hash({"draft": draft, "contract_precedence": summary})
+            assert first_hash != bare_hash
+
+            # A proposal awaiting review is announced and not applied.
+            change = (await env.call("POST", f"{BASE}/changes", "client", json=SWAPPED)).json()
+            assert "Addendum No. 1" not in await prompt()
+            summary = await ArbitrationContextBuilder(env.db)._contract_precedence(draft, warnings)
+            assert summary["pending_change"] is True and len(warnings) == 1 and "awaits review" in warnings[0]
+            assert stable_generation_input_hash({"draft": draft, "contract_precedence": summary}) == first_hash
+
+            assert (await env.call("POST", f"{BASE}/changes/{change['change_id']}/decision",
+                                   json={"approve": True, "reason": REASON})).status_code == 200
+            assert "(c) Addendum No. 1" in await prompt()
+            summary = await ArbitrationContextBuilder(env.db)._contract_precedence(draft, [])
+            assert summary["revision"] == 2
+            assert stable_generation_input_hash({"draft": draft, "contract_precedence": summary}) != first_hash
 
     _run(scenario)
