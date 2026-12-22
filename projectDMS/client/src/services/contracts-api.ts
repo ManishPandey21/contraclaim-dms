@@ -654,7 +654,7 @@ export interface PrecedenceOverview {
   can_manage: boolean;
   /** May propose a change: the permission and one of the four roles. */
   can_propose: boolean;
-  /** Super Admin: confirm the recorded order, verify the Contract Agreement, remove a link. */
+  /** Super Admin, or an Organisation Admin of the organisation: confirm the order, verify the Contract Agreement, remove a link. */
   can_review: boolean;
 }
 
@@ -664,7 +664,7 @@ export async function getPrecedenceOverview(contractId = "primary"): Promise<Pre
   return data;
 }
 
-/** Super Admin: confirm the recorded order as the one in force. */
+/** A reviewer (see `can_review`): confirm the recorded order as the one in force. */
 export async function confirmPrecedence(payload: {
   contract_id?: string;
   expected_revision: number;
@@ -689,7 +689,7 @@ export async function proposePrecedenceChange(payload: {
   return data;
 }
 
-/** Super Admin: approve (the change takes effect) or reject a proposed change. */
+/** Whoever may decide it (`pending_change.can_decide`): approve (the change takes effect) or reject. */
 export async function decidePrecedenceChange(
   changeId: string,
   payload: { approve: boolean; reason: string },

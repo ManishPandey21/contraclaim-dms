@@ -184,10 +184,13 @@ class ContractPrecedenceService:
             project_id=key["project_id"],
         )
 
-    def _is_reviewer(self, current_user: Any) -> bool:
-        from ..scope_service import ScopeService
+    async def _is_reviewer(self, current_user: Any, key: Dict[str, str]) -> bool:
+        """Who confirms the order, verifies the Contract Agreement and removes a link.
 
-        return bool(ScopeService(self.db).is_superadmin(current_user))
+        The Super Admin anywhere, and an Organisation Admin for their own
+        organisation (owner's decision, 22 December 2026).
+        """
+        return await self._role(current_user, key) in (SUPER_ADMIN, ORG_ADMIN)
 
     async def _role(self, current_user: Any, key: Dict[str, str]) -> Optional[str]:
         """Which of the four roles the person holds for this organisation, highest first.
@@ -231,9 +234,11 @@ class ContractPrecedenceService:
             return "Another ContraClaim Staff member allocated to this project, or a Super Admin, approves this change."
         return "A Super Admin approves this change."
 
-    def _require_reviewer(self, current_user: Any, what: str) -> None:
-        if not self._is_reviewer(current_user):
-            raise PrecedenceForbidden(f"Only a Super Admin can {what}")
+    async def _require_reviewer(self, current_user: Any, key: Dict[str, str], what: str) -> None:
+        if not await self._is_reviewer(current_user, key):
+            raise PrecedenceForbidden(
+                f"Only a Super Admin, or an Organisation Admin of this organisation, can {what}"
+            )
 
     @staticmethod
     def _text(value: Optional[str], minimum: int, ask: str) -> str:
@@ -353,7 +358,7 @@ class ContractPrecedenceService:
             "can_manage": can_manage,
             "can_propose": can_manage and role is not None,
             # Confirming the order and verifying the Contract Agreement.
-            "can_review": self._is_reviewer(current_user),
+            "can_review": can_manage and role in (SUPER_ADMIN, ORG_ADMIN),
         }
 
     # ------------------------------------------------------------------ #
@@ -369,7 +374,7 @@ class ContractPrecedenceService:
         key = self._key(org_id, project_id, contract_id)
         reason = self._text(reason, 10, "State the reason")
         await self._authorize(current_user, Permissions.CONTRACT_MASTER_MANAGE, key)
-        self._require_reviewer(current_user, "confirm a project's order of priority")
+        await self._require_reviewer(current_user, key, "confirm a project's order of priority")
         profile = await self._profile(key)
         if not profile:
             raise PrecedenceNotFound("No order of priority is recorded for this project")
@@ -634,7 +639,7 @@ class ContractPrecedenceService:
         key = self._key(org_id, project_id, contract_id)
         reason = self._text(reason, 10, "State the reason")
         await self._authorize(current_user, Permissions.CONTRACT_MASTER_MANAGE, key)
-        self._require_reviewer(current_user, "remove a supporting document from the order of priority")
+        await self._require_reviewer(current_user, key, "remove a supporting document from the order of priority")
         profile = await self._profile(key)
         linked = list((profile or {}).get("supporting_documents") or [])
         kept = [d for d in linked if str(d.get("document_id")) != str(document_id)]
@@ -689,7 +694,7 @@ class ContractPrecedenceService:
                            "linked_by": actor["id"], "linked_by_name": actor["name"], "linked_at": now})
             event = "agreement_document_linked"
         elif action == "verify_reviewed":
-            self._require_reviewer(current_user, "mark the executed Contract Agreement as verified")
+            await self._require_reviewer(current_user, key, "mark the executed Contract Agreement as verified")
             if document_id:
                 record["document"] = (await self._documents(key, [document_id]))[0]
             if not record.get("document"):
@@ -709,7 +714,7 @@ class ContractPrecedenceService:
                            "verified_by_name": actor["name"], "verified_at": now})
             event = "agreement_verified_by_review"
         elif action == "confirm_provisions":
-            self._require_reviewer(current_user, "confirm the provisions of the executed Contract Agreement")
+            await self._require_reviewer(current_user, key, "confirm the provisions of the executed Contract Agreement")
             if effect_on_order == "not_assessed":
                 raise PrecedenceGovernanceError(
                     "Say whether the executed agreement changes the order of priority or leaves it as it is"
@@ -720,7 +725,7 @@ class ContractPrecedenceService:
                            "verified_by_name": actor["name"], "verified_at": now})
             event = "agreement_provisions_confirmed"
         elif action == "withdraw":
-            self._require_reviewer(current_user, "withdraw verification of the executed Contract Agreement")
+            await self._require_reviewer(current_user, key, "withdraw verification of the executed Contract Agreement")
             if record.get("status") != AGREEMENT_VERIFIED:
                 raise PrecedenceGovernanceError("The agreement is not recorded as verified")
             record.update({"status": AGREEMENT_UPLOADED if record.get("document") else AGREEMENT_NOT_UPLOADED,

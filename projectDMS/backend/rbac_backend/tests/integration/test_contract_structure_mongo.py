@@ -26,10 +26,11 @@ policy chain; no dependency is overridden. What it pins:
   warned by name about an unverified one; a contents line cannot be marked
   verified.
 
-* a recorded order is confirmed by a Super Admin and is then in force; once
-  in force it is not edited in place: a change is proposed with its contractual
-  reference and justification, changes nothing until a Super Admin approves
-  it, and can be rejected or withdrawn; supporting documents must be held for
+* a recorded order is confirmed by the Super Admin or an Organisation Admin of
+  the organisation and is then in force; once in force it is not edited in
+  place: a change is proposed with its contractual reference and
+  justification, changes nothing until it is approved under the role rules
+  (who approves follows who proposed), and can be rejected or withdrawn; supporting documents must be held for
   the same project; every step is a row of a history that only grows;
 * the executed Contract Agreement's verification is its own record: confirming
   the order never marks it verified, it is verified only against a linked
@@ -63,6 +64,7 @@ pytestmark = pytest.mark.integration
 
 ORG, OTHER_ORG = "org-structure-a", "org-structure-b"
 PROJECT, OTHER_PROJECT = "proj-structure-a1", "proj-structure-b1"
+UNALLOCATED_PROJECT = "proj-structure-a2"
 DOC, OTHER_DOC = str(ObjectId()), str(ObjectId())
 REASON = "Checked against the printed volume, page by page"
 CLIENT_ROLE = ObjectId()
@@ -138,6 +140,7 @@ async def _seed(db: Any) -> None:
     await db.projects.insert_many([
         {"_id": PROJECT, "name": "A1", "organization_id": ORG},
         {"_id": OTHER_PROJECT, "name": "B1", "organization_id": OTHER_ORG},
+        {"_id": UNALLOCATED_PROJECT, "name": "A2", "organization_id": ORG},
     ])
     await db.subscriptions.insert_many([
         {"_id": f"sub-{org}", "organization_id": org, "project_id": None, "package_id": None, "status": "active",
@@ -160,16 +163,18 @@ async def _seed(db: Any) -> None:
               ("projectadmin", "projectadmin", ORG, PROJECT), ("otherorgadmin", "orgadmin", OTHER_ORG, OTHER_PROJECT))],
         *[{"_id": f"user-{name}", "email": f"{name}@example.com", "username": name, "disabled": False,
            "account_type": "contraclaim_staff", "roles": [str(STAFF_ROLE)], "organization_id": None,
-           "organizations": [], "projects": []} for name in ("staff", "staff2", "staffelsewhere")],
+           "organizations": [], "projects": []} for name in ("staff", "staff2", "staffelsewhere", "staffboth")],
     ])
     await db.roles.insert_one(
         {"_id": STAFF_ROLE, "name": "Contract Expert", "scope": "system", "is_active": True, "is_system": False,
          "created_at": now, "updated_at": now, "permissions": STAFF_PERMISSIONS})
     await db.expert_allocations.insert_many([
-        {"_id": f"alloc-{name}", "expert_user_id": f"user-{name}", "status": "active", "organization_id": org,
+        {"_id": f"alloc-{name}-{project}", "expert_user_id": f"user-{name}", "status": "active", "organization_id": org,
          "project_id": project, "assignment_role": "reviewer", "permissions_granted": STAFF_PERMISSIONS}
         for name, org, project in (("staff", ORG, PROJECT), ("staff2", ORG, PROJECT),
-                                   ("staffelsewhere", OTHER_ORG, OTHER_PROJECT))])
+                                   ("staffelsewhere", OTHER_ORG, OTHER_PROJECT),
+                                   # One staff account, two projects in two organisations.
+                                   ("staffboth", ORG, PROJECT), ("staffboth", OTHER_ORG, OTHER_PROJECT))])
     await db.documents.insert_many([_document(DOC), _document(OTHER_DOC)])
     await db.contract_ocr_pages.insert_many(
         [{"document_id": DOC, "page_number": number, "cleaned_text": text} for number, text in PAGES.items()]
@@ -1364,9 +1369,87 @@ def test_who_may_approve_a_change_depends_on_who_proposed_it(monkeypatch) -> Non
                 assert (await decide(change, "superadmin")).status_code == 200, name
                 await reset(change)
 
-            # Confirming the order and verifying the agreement stay with the Super Admin.
-            for name in ("orgadmin", "staff", "projectadmin"):
-                refused = await env.call("POST", f"{BASE}/confirm", name, json={"expected_revision": 1, "reason": REASON})
+            # Confirming the order, verifying the agreement and removing a link: the
+            # Super Admin, and an Organisation Admin for their own organisation only.
+            confirm = {"expected_revision": 1, "reason": REASON}
+            agreement = {"action": "confirm_provisions", "reason": REASON, "effect_on_order": "none",
+                         "statement": "Article 3 of the agreement repeats the order of Sub-Clause 1.5."}
+            for name in ("staff", "projectadmin", "client"):
+                refused = await env.call("POST", f"{BASE}/confirm", name, json=confirm)
                 assert refused.status_code == 403, (name, refused.text)
+                refused = await env.call("POST", f"{BASE}/agreement", name, json=agreement)
+                assert refused.status_code == 403, (name, refused.text)
+            for call in (confirm, agreement):
+                path = f"{BASE}/confirm" if call is confirm else f"{BASE}/agreement"
+                outside = await env.call("POST", path, "otherorgadmin", json=call)
+                assert outside.status_code in (403, 404), outside.text
+            assert (await env.call("GET", BASE, "orgadmin")).json()["can_review"] is True
+            assert (await env.call("GET", BASE, "projectadmin")).json()["can_review"] is False
+            revision = (await env.call("GET", BASE, "orgadmin")).json()["profile"]["revision"]
+            done = await env.call("POST", f"{BASE}/confirm", "orgadmin", json={**confirm, "expected_revision": revision})
+            assert done.status_code == 200 and done.json()["confirmed_by"] == "user-orgadmin", done.text
+            verified = await env.call("POST", f"{BASE}/agreement", "orgadmin", json=agreement)
+            assert verified.status_code == 200 and verified.json()["verified_by"] == "user-orgadmin", verified.text
+
+    _run(scenario)
+
+
+def test_a_staff_account_acts_project_by_project_from_the_allocation_of_each(monkeypatch) -> None:
+    """A staff account may be allocated to several projects, in different organisations.
+
+    What it may do is answered for the project the request names, from the
+    allocation for that project, never from an allocation held elsewhere.
+    """
+
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            here = {"org": ORG, "project": PROJECT}
+            there = {"org": OTHER_ORG, "project": OTHER_PROJECT}
+            for scope in (here, there):
+                assert (await env.call("PUT", "/contract-structure/precedence-profile", json=PROFILE,
+                                       **scope)).status_code == 200
+            body = {**SWAPPED, "supporting_document_ids": []}
+            approve = {"approve": True, "reason": REASON}
+
+            # Allocated to both: proposes in both, each proposal stored for its own project.
+            ids = {}
+            for label, scope in (("here", here), ("there", there)):
+                made = await env.call("POST", f"{BASE}/changes", "staffboth", json=body, **scope)
+                assert made.status_code == 201, (label, made.text)
+                ids[label] = made.json()["change_id"]
+                stored = await env.db.contract_precedence_changes.find_one({"change_id": ids[label]})
+                assert stored["project_id"] == scope["project"] and stored["org_id"] == scope["org"]
+                assert stored["proposed_by_role"] == "contraclaim_staff"
+
+            # Not their own, in either project.
+            for label, scope in (("here", here), ("there", there)):
+                own = await env.call("POST", f"{BASE}/changes/{ids[label]}/decision", "staffboth", json=approve, **scope)
+                assert own.status_code == 403, (label, own.text)
+
+            # A colleague allocated only to the other project cannot approve this one,
+            # under either selection; the colleague allocated here can.
+            url = f"{BASE}/changes/{ids['here']}/decision"
+            assert (await env.call("POST", url, "staffelsewhere", json=approve, **here)).status_code in (403, 404)
+            assert (await env.call("POST", url, "staffelsewhere", json=approve, **there)).status_code == 404
+            assert (await env.call("POST", url, "staff", json=approve, **here)).status_code == 200
+            url = f"{BASE}/changes/{ids['there']}/decision"
+            assert (await env.call("POST", url, "staff", json=approve, **there)).status_code in (403, 404)
+            assert (await env.call("POST", url, "staffelsewhere", json=approve, **there)).status_code == 200
+
+            # A project of the same organisation with no allocation, and a selection
+            # that pairs an allocated project with the wrong organisation: refused.
+            nowhere = await env.call("GET", BASE, "staffboth", org=ORG, project=UNALLOCATED_PROJECT)
+            assert nowhere.status_code in (403, 404), nowhere.text
+            crossed = await env.call("GET", BASE, "staffboth", org=ORG, project=OTHER_PROJECT)
+            assert crossed.status_code in (403, 404), crossed.text
+
+            # An allocation that does not name the permission gives no right to propose,
+            # whatever the account's other allocation grants.
+            await env.db.expert_allocations.update_one(
+                {"_id": f"alloc-staffboth-{OTHER_PROJECT}"}, {"$set": {"permissions_granted": ["dms.document.view"]}})
+            await env.db.contract_precedence_changes.delete_many({})
+            assert (await env.call("POST", f"{BASE}/changes", "staffboth", json=body, **there)).status_code == 403
+            view = await env.call("GET", BASE, "staffboth", **there)
+            assert view.status_code != 200 or view.json()["can_propose"] is False
 
     _run(scenario)

@@ -347,13 +347,13 @@ Every route needs a project selected in the navbar ("All Projects" is refused
 | Route | Needs | Effect |
 |---|---|---|
 | `GET /contract-structure/precedence` | `dms.contract.clause.read` | The recorded order, whether it is in force, any change awaiting review, the Contract Agreement record, linked documents and the history. |
-| `POST /contract-structure/precedence/confirm` | `dms.contract.master.manage` **and** a Super Admin, reason, the revision that was read | Puts the recorded order in force (or records that it was confirmed again). 409 when the revision is stale. Audit `contract_precedence.confirmed`. |
+| `POST /contract-structure/precedence/confirm` | `dms.contract.master.manage` **and** a reviewer (the Super Admin, or an Organisation Admin of that organisation), reason, the revision that was read | Puts the recorded order in force (or records that it was confirmed again). 409 when the revision is stale. Audit `contract_precedence.confirmed`. |
 | `POST /contract-structure/precedence/changes` | `dms.contract.master.manage` **and** one of the four proposing roles (below), contractual reference, justification of twenty characters or more | Stores a proposed order beside the one in force. Changes nothing. One proposal per project at a time; supporting documents must be held for the same project. Audit `contract_precedence.change_proposed`. |
 | `POST /contract-structure/precedence/changes/{id}/decision` | `dms.contract.master.manage` **and** an approver for the proposer's role (below), reason | Approve: the proposal replaces the order in force as the next revision. Reject: nothing changes. 409 when the order in force moved on after the proposal was written. Audit `contract_precedence.change_approved` / `.change_rejected`. |
 | `POST /contract-structure/precedence/changes/{id}/withdraw` | `dms.contract.master.manage`, and the proposer or anyone who may decide it, reason | Closes a proposal awaiting review. Audit `contract_precedence.change_withdrawn`. |
 | `POST /contract-structure/precedence/documents` | `dms.contract.master.manage`, note | Links documents held for the project to its order. The order is not changed. Audit `contract_precedence.document_linked`. |
-| `POST /contract-structure/precedence/documents/unlink` | `dms.contract.master.manage` **and** a Super Admin, reason | Removes a link; the history keeps that it existed. Audit `contract_precedence.document_unlinked`. |
-| `POST /contract-structure/precedence/agreement` | `dms.contract.master.manage`; a Super Admin for every step except linking the uploaded document | The executed Contract Agreement's own verification record (`contract_agreement_verifications`). Audit `contract_agreement.*`. |
+| `POST /contract-structure/precedence/documents/unlink` | `dms.contract.master.manage` **and** a reviewer, reason | Removes a link; the history keeps that it existed. Audit `contract_precedence.document_unlinked`. |
+| `POST /contract-structure/precedence/agreement` | `dms.contract.master.manage`; a reviewer for every step except linking the uploaded document | The executed Contract Agreement's own verification record (`contract_agreement_verifications`). Audit `contract_agreement.*`. |
 
 Rules the code keeps, each pinned by `test_contract_structure_mongo.py`:
 
@@ -384,13 +384,20 @@ Rules the code keeps, each pinned by `test_contract_structure_mongo.py`:
   refuses; an allocation made for one letter or package does not count).
   An account in none of the four roles cannot propose, whatever permission
   its role carries. Confirming a recorded order, verifying the Contract
-  Agreement and removing a document link stay with the Super Admin.
+  Agreement and removing a document link are for the Super Admin and for an
+  Organisation Admin within their own organisation (owner's decision of the
+  same day); a Project Admin and ContraClaim Staff cannot.
+- **A staff account is judged project by project.** It may hold allocations
+  for several projects in different organisations. Each request is answered
+  for the organisation and project it names, from the allocation for that
+  project: an allocation elsewhere, or one that does not name the
+  permission, gives nothing here.
 - **The history only grows.** `contract_precedence_history` receives one row
   per step (recorded, confirmed, proposed, approved, rejected, withdrawn,
   document linked or unlinked, each Contract Agreement step) with the actor,
   the reason and the order as it stood. No route updates or deletes a row.
 - **The executed Contract Agreement is its own record.** Confirming the order
-  never marks it verified. It becomes verified only when a Super Admin records
+  never marks it verified. It becomes verified only when a reviewer records
   a review of an uploaded, linked document, or expressly confirms its relevant
   provisions with a statement; either way the reviewer says whether it changes
   the order. An agreement that changes the order changes nothing by itself: the
