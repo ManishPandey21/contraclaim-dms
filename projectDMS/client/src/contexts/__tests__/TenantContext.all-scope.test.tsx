@@ -163,6 +163,42 @@ describe("All Organisations / All Projects", () => {
     expect(listProjects).not.toHaveBeenCalled();
   });
 
+  it("lets a staff account allocated in two organisations move between them", async () => {
+    getCurrentUserProfile.mockResolvedValue({ roles: [], account_type: "contraclaim_staff" });
+    // Allocated to both Acme projects and to one Borealis project.
+    getMyNavigationScope.mockResolvedValue({ organizations, projects });
+    renderBar();
+
+    expect(optionLabels(await organisationSelect())).toEqual([
+      "All Organisations",
+      "Acme Infrastructure",
+      "Borealis Metro",
+    ]);
+    expect(optionLabels(projectSelect())).toEqual([
+      "All Projects",
+      "North Corridor (Acme Infrastructure)",
+      "South Corridor (Acme Infrastructure)",
+      "Depot (Borealis Metro)",
+    ]);
+    expect(activeScopeHeaders()).toEqual({});
+
+    fireEvent.change(await organisationSelect(), { target: { value: "org-1" } });
+    await waitFor(() =>
+      expect(optionLabels(projectSelect())).toEqual([
+        "All Projects",
+        "North Corridor",
+        "South Corridor",
+      ]),
+    );
+    expect(activeScopeHeaders()).toEqual({ "X-Org-Id": "org-1" });
+
+    fireEvent.change(await organisationSelect(), { target: { value: "org-2" } });
+    await waitFor(() => expect(optionLabels(projectSelect())).toEqual(["All Projects", "Depot"]));
+    fireEvent.change(projectSelect(), { target: { value: "project-3" } });
+    await waitFor(() => expect(projectSelect().value).toBe("project-3"));
+    expect(activeScopeHeaders()).toEqual({ "X-Org-Id": "org-2", "X-Proj-Id": "project-3" });
+  });
+
   it("shows a staff account with no live allocation only the two All options", async () => {
     getCurrentUserProfile.mockResolvedValue({ roles: [], account_type: "contraclaim_staff" });
     getMyNavigationScope.mockResolvedValue({ organizations: [], projects: [] });

@@ -122,6 +122,27 @@ async def test_allocations_combine_without_reaching_an_unallocated_organisation(
     assert "c-1" not in _ids(result["projects"])
 
 
+async def test_project_allocations_in_different_organisations_are_all_offered_and_nothing_else() -> None:
+    scope = _scope(
+        [
+            {"organization_id": "org-a", "project_id": "a-1"},
+            {"organization_id": "org-a", "project_id": "a-2"},
+            {"organization_id": "org-b", "project_id": "b-2"},
+        ]
+    )
+
+    result = await scope.staff_navigation_scope(_staff())
+
+    assert _ids(result["organizations"]) == ["org-a", "org-b"]
+    assert result["projects"] == [
+        {"_id": "a-1", "name": "Metro 01", "organization_id": "org-a"},
+        {"_id": "a-2", "name": "Metro 02", "organization_id": "org-a"},
+        {"_id": "b-2", "name": "Viaduct", "organization_id": "org-b"},
+    ]
+    # org-b is allocated for one project only: its other project stays out.
+    assert "b-1" not in _ids(result["projects"])
+
+
 async def test_a_project_named_under_the_wrong_organisation_is_not_offered() -> None:
     # The allocation says org-a but the project belongs to org-c.
     scope = _scope([{"organization_id": "org-a", "project_id": "c-1"}])
