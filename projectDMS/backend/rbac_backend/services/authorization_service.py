@@ -787,6 +787,11 @@ class AuthorizationService:
         allowed_orgs = self._collect_user_org_ids(current_user)
         allowed_projects = self._collect_user_project_ids(current_user)
 
+        if "superadmin" not in role_names and ScopeService().is_staff(current_user):
+            # A ContraClaim Staff account has no client organisation: its documents
+            # are those of its live allocations that grant viewing documents.
+            return await self._staff_document_query(current_user, query)
+
         if "superadmin" not in role_names:
             if query.get("organization_id"):
                 if query["organization_id"] not in allowed_orgs:
@@ -816,6 +821,42 @@ class AuthorizationService:
                 query["project_id"] = {"$in": sorted(allowed_projects)}
 
         return query
+
+    async def _staff_document_query(self, current_user: Any, query: Dict[str, Any]) -> Dict[str, Any]:
+        """Bound a document listing for a staff account to its live allocations.
+
+        Only allocations that grant ``dms.document.view`` count, and the role must
+        hold that permission too, as ``PolicyService.authorize`` requires for one
+        document. An organisation or project filter narrows the result and never
+        widens it; with no allocation that fits, the listing is refused.
+        """
+        permission = Permissions.DOCUMENT_VIEW
+        organization_id = query.get("organization_id") if isinstance(query.get("organization_id"), str) else None
+        project_id = query.get("project_id") if isinstance(query.get("project_id"), str) else None
+        policy = PolicyService()
+        branches: list[Dict[str, Any]] = []
+        if await policy.has_permission(current_user, permission):
+            for scope in await policy.scope_service.expert_allocation_scopes(current_user, permission=permission):
+                if organization_id is not None and scope["organization_id"] != organization_id:
+                    continue
+                if scope["project_id"] is not None:
+                    if project_id is not None and scope["project_id"] != project_id:
+                        continue
+                    branch = {"organization_id": scope["organization_id"], "project_id": scope["project_id"]}
+                else:
+                    branch = {"organization_id": scope["organization_id"]}
+                    if project_id is not None:
+                        branch["project_id"] = project_id
+                if branch not in branches:
+                    branches.append(branch)
+        if not branches:
+            raise AuthorizationError("No organization scope available for document queries")
+        bounded = {key: value for key, value in query.items() if key not in ("organization_id", "project_id")}
+        if len(branches) == 1:
+            bounded.update(branches[0])
+        else:
+            bounded["$and"] = [*bounded.get("$and", []), {"$or": branches}]
+        return bounded
 
     async def build_authorized_query(
         self, current_user: Any, filters: Optional[Dict[str, Any]] = None

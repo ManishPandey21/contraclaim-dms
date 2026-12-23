@@ -252,6 +252,29 @@ async def _forbid(
     return TenantContextError(status_code=status.HTTP_403_FORBIDDEN, code=CONTEXT_FORBIDDEN, message=message, **echoed)
 
 
+async def _staff_allocated(scope: Any, user: Any, organization_id: str, project_id: Optional[str]) -> bool:
+    """Whether a ContraClaim Staff account may SELECT this organisation or project.
+
+    A staff account belongs to no client, so the membership test above always
+    refuses it. Its only tie to a client is a live expert allocation: one that
+    names the project, or one made for the whole organisation. An allocation made
+    for a single package, letter or drafting request does not open the project.
+
+    Selecting is not permission. Every route still asks for the permission of its
+    action, which the allocation has to name, and bounds its own rows; an account
+    that is not staff never passes here.
+    """
+    if not scope.is_staff(user):
+        return False
+    allocations = await scope.active_expert_allocations(
+        user, organization_id=organization_id, project_id=project_id or None
+    )
+    return any(
+        not (row.get("package_id") or row.get("letter_id") or row.get("drafting_request_id"))
+        for row in allocations
+    )
+
+
 async def resolve_active_scope(db: Any, user: Any, *, organization_id: Any, project_id: Any) -> ActiveScope:
     """Validate a requested selection against the principal's real scope."""
     from ..services.scope_service import ScopeService
@@ -262,7 +285,9 @@ async def resolve_active_scope(db: Any, user: Any, *, organization_id: Any, proj
 
     if not requested_project:
         if requested_org and not scope.is_superadmin(user):
-            if not await scope.is_client_scope_allowed(user, organization_id=requested_org):
+            if not await scope.is_client_scope_allowed(
+                user, organization_id=requested_org
+            ) and not await _staff_allocated(scope, user, requested_org, None):
                 raise await _forbid(db, user, "This organisation is not accessible to your account.", requested_org, "")
         return ActiveScope(db, user, requested_org or None, None)
 
@@ -284,8 +309,10 @@ async def resolve_active_scope(db: Any, user: Any, *, organization_id: Any, proj
             db, user, unusable, requested_org, requested_project,
             audit_reason="The selected project does not belong to the selected organisation.",
         )
-    if not scope.is_superadmin(user) and not await scope.is_client_scope_allowed(
-        user, organization_id=project_org, project_id=requested_project
+    if (
+        not scope.is_superadmin(user)
+        and not await scope.is_client_scope_allowed(user, organization_id=project_org, project_id=requested_project)
+        and not await _staff_allocated(scope, user, project_org, requested_project)
     ):
         raise await _forbid(
             db, user, unusable, requested_org, requested_project,
