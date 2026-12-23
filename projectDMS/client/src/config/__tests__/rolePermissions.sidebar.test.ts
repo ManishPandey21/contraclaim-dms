@@ -66,6 +66,7 @@ const SIDEBAR_PATHS = [
   "/permissions",
   "/plan-settings",
   "/admin/billing-catalog",
+  "/admin/staff-allocations",
   "/admin/legal-words",
   "/subscription-management",
   "/settings",
