@@ -402,3 +402,10 @@ def test_a_heading_printed_without_its_full_stop_is_still_an_item():
     assert items[1].base_clause_no == "11.2.1"
     # A numbered body line that is not the next item stays wording.
     assert "30 Clause 9.9" in items[0].text
+
+
+def test_item_numbers_keep_their_printed_order_with_split_labels() -> None:
+    from backend.rbac_backend.services.contract_clause.structure_service import item_order
+
+    labels = ["35(b)", "10", None, "36", "35", "9", "A", "35(a)", "2"]
+    assert sorted(labels, key=item_order) == ["2", "9", "10", "35", "35(a)", "35(b)", "36", None, "A"]

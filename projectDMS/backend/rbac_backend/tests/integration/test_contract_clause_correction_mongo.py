@@ -1069,6 +1069,11 @@ def test_an_item_holding_two_provisions_is_split_without_losing_a_word(monkeypat
             assert first["verified"] is False and second["verified"] is False
             assert first["original_extraction"]["text"] == text and second["split_from"] == _item("2", "2")
             assert second["amendment_classification"] is None
+            # The review screen still loads, with the new label after its own number.
+            screen = await env.call("GET", f"/contracts/{DOC}/structure", "reader")
+            assert screen.status_code == 200, screen.text
+            assert [item["item_no"] for item in screen.json()["special_condition_items"]
+                    if item["special_conditions_part"] == "2"] == ["1", "2", "2(b)"]
             stale = await env.call("POST", "/contract-structure/items/split", "editor", json={
                 **payload, "new_item_no": "2(c)", "split_at": 3})
             assert stale.status_code == 409
