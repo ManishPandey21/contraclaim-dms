@@ -9,11 +9,11 @@
 # closed. Hashes come from the server's release manifests; no credential or
 # server access is needed to verify them in CI.
 current:
-  release_tag: prod-terms-sidebar-2026-12-23
-  release_sha: fbdc55bbfc94524c5db6df079791ab6795990fa8
-  manifest_sha256: 42251c89553663f20d38f84aafbe8d76a2ff75ba49622dbdfaebf9cbb7fa1d8e
-  receipt_sha256: e1e74e3d1361ba04e02cd158481e95f589a3efb882aa20beb0d251dfa9c77f45
-  promoted_at: "2026-12-23T17:14:47+05:30"
+  release_tag: prod-bench-staff-2026-12-23
+  release_sha: d250e07ab23e713679b8a418b490c40db881aec2
+  manifest_sha256: 32ea5b428292c8858dc1d15619b58ce30fca814ce4fbff1d9497ed05a94dfe1d
+  receipt_sha256: 9d7dcc92418f114079aaffff0618f9169892e7026b1e1e38cfe142865b8e82b2
+  promoted_at: "2026-12-23T23:19:28+05:30"
 history:
   - event: promote
     release_tag: prod-letterbench-2026-11-29
@@ -51,8 +51,18 @@ history:
     release_tag: prod-contract-structure-2026-12-19
     release_sha: 38bb9f0b3536d64a956c46f70d54d361100877fd
     at: "2026-12-19T12:32:43+05:30"
-  # Three releases promoted between 19 and 23 December (052240e5, 9f89bcb9,
-  # f4b434ae) have no production tag yet and are not listed here.
+  - event: promote
+    release_tag: prod-clause-correction-2026-12-21
+    release_sha: 052240e5674fd0baf6cc362df0000c23b2f932cb
+    at: "2026-12-21T00:53:09+05:30"
+  - event: promote
+    release_tag: prod-reindex-navbar-2026-12-21
+    release_sha: 9f89bcb95e0a5574855f6abfb378de1270060c25
+    at: "2026-12-22T00:02:51+05:30"
+  - event: promote
+    release_tag: prod-qdrant-files-2026-12-22
+    release_sha: f4b434aec3a9eaa5f9b8a6cbb70707b865850d7c
+    at: "2026-12-22T12:25:03+05:30"
   - event: promote
     release_tag: prod-precedence-navbar-2026-12-23
     release_sha: 3edcd7ca35c73dda70349e0917c48ab7dfe64ddd
@@ -61,3 +71,7 @@ history:
     release_tag: prod-terms-sidebar-2026-12-23
     release_sha: fbdc55bbfc94524c5db6df079791ab6795990fa8
     at: "2026-12-23T17:14:47+05:30"
+  - event: promote
+    release_tag: prod-bench-staff-2026-12-23
+    release_sha: d250e07ab23e713679b8a418b490c40db881aec2
+    at: "2026-12-23T23:19:28+05:30"
