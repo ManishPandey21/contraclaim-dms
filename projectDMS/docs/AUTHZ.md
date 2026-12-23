@@ -315,6 +315,20 @@ organisation's active projects. The route answers about the caller only and take
 no parameter. It returns names to choose from, not an entitlement: selecting one
 grants nothing, and "All Organisations" / "All Projects" in the navbar is the
 absence of a selection (no `X-Org-Id` / `X-Proj-Id`), never a wider scope.
+The letter workflow's Initiate New Letter form reads the same lists for a staff
+account (and offers the signed-in account as the drafter), instead of calling
+`/organizations` and `/users`, which refuse it.
+
+**Letter Bench availability hint.** `GET /api/letters/bench/availability` answers
+for the caller's own organisation. A staff account has none, so it may name the
+organisation it works in (`organization_id`, the navbar selection) and is
+answered for it only when one of its own live allocations names that
+organisation; Super Admin may name any. Anyone else is answered for their own
+organisation whatever they name, so the canary allow-list cannot be probed. The
+hint decides only whether the screen is shown: every Bench route still checks the
+letter's own organisation, project and the caller against the rollout lists.
+Pinned by `test_letter_bench_pilot_mongo.py`
+(`test_a_staff_drafter_with_no_organisation_sees_the_bench_where_it_is_allocated`).
 
 **Contract evidence.** The contract evidence universe
 (`resolve_authorized_project_universe`) is the set of contract documents whose

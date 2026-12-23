@@ -3,6 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { isAxiosError } from "axios";
 import { toast } from "sonner";
 
+import { useOptionalTenant } from "@/contexts/TenantContext";
+
 import { applyOptimisticPatch, isBenchBusy } from "@/components/letter-bench/benchLogic";
 import {
   answerQuestion,
@@ -31,7 +33,7 @@ import type {
 } from "@/types/letterBench";
 
 export const benchKeys = {
-  availability: ["letter-bench", "availability"] as const,
+  availability: (organizationId = "") => ["letter-bench", "availability", organizationId] as const,
   bench: (letterId: string) => ["letter-bench", "board", letterId] as const,
   step: (letterId: string, stepId: string) => ["letter-bench", "step", letterId, stepId] as const,
   skills: (letterId: string) => ["letter-bench", "skills", letterId] as const,
@@ -55,9 +57,10 @@ function isConflict(error: unknown): boolean {
 
 /** The server decides whether the Bench is on; the client flag can only hide it. */
 export function useBenchAvailability() {
+  const organizationId = useOptionalTenant()?.selectedOrganizationId || "";
   const query = useQuery({
-    queryKey: benchKeys.availability,
-    queryFn: fetchBenchAvailability,
+    queryKey: benchKeys.availability(organizationId),
+    queryFn: () => fetchBenchAvailability(organizationId || undefined),
     staleTime: 5 * 60_000,
     retry: false,
     enabled: !CLIENT_FLAG_OFF,

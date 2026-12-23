@@ -283,7 +283,7 @@ class _FakeService:
     def availability(self, tenant_id):
         return BenchAvailability(enabled=tenant_id == "org1", rollout_mode="canary")
 
-    def availability_for(self, current_user, organization_id=None):
+    async def availability_for(self, current_user, organization_id=None):
         # The real rule (tested in test_letter_bench_service): a non-Super-Admin
         # always gets the answer for its own organisation.
         own = getattr(current_user, "organization_id", None)
