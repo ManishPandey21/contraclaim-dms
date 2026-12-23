@@ -391,3 +391,24 @@ backport_ledger:
     status: complete
     completed_by: 47e22aa6066553a0c6bd445401dc107627e01ba2
     evidence: "38bb9f0b is the merge of #166 into release/contraclaim-rc1 (promoted 2026-12-19T12:32:43+05:30); #167 merged it into main"
+  # Two releases promoted on 23 December 2026 from release/contraclaim-rc1,
+  # each already brought back to main by its own pull request (completed_by is
+  # the main merge that contains the release). These entries land before the
+  # tags are created, because the gate reads the ledger from the base branch.
+  # Tag names approved by the owner on 2026-12-23. The three releases between
+  # prod-contract-structure-2026-12-19 and these (052240e5, 9f89bcb9,
+  # f4b434ae) have no tag and no entry yet.
+  - release_tag: prod-precedence-navbar-2026-12-23
+    production_sha: 3edcd7ca35c73dda70349e0917c48ab7dfe64ddd
+    backport_pr: "#188"
+    owner: ManishPandey21
+    status: complete
+    completed_by: c1bffda36e95aef735797b745010f3accfb74125
+    evidence: "3edcd7ca is the merge of #187 into release/contraclaim-rc1 (promoted 2026-12-23T13:10:40+05:30); #188 merged it into main"
+  - release_tag: prod-terms-sidebar-2026-12-23
+    production_sha: fbdc55bbfc94524c5db6df079791ab6795990fa8
+    backport_pr: "#192"
+    owner: ManishPandey21
+    status: complete
+    completed_by: 32830f8fb38569aaf401c3b54b0ef14f59622937
+    evidence: "fbdc55bb is the merge of #191 into release/contraclaim-rc1 (promoted 2026-12-23T17:14:47+05:30); #192 merged it into main"
