@@ -33,6 +33,7 @@ from ..services.contract_clause.structure_service import (
 )
 from ..services.contract_service import ContractService
 from ..services.policy_service import PolicyService
+from ..utils.error_handler import ContractError
 
 router = APIRouter(tags=["contract-clauses"])
 logger = logging.getLogger(__name__)
@@ -267,10 +268,24 @@ class PrecedenceProfileRequest(BaseModel):
     reason: str = Field(..., min_length=10, max_length=500)
 
 
+async def _contract_document(contract_service, document_id: str, current_user) -> dict:
+    """Load the contract Document, answering a refusal as its own HTTP status.
+
+    ``ContractService`` refuses with ``ContractError``. A ContraClaim Staff account
+    can now pass the navbar selection for an allocated project while holding no
+    contract scope, so the refusal has to reach the caller as 403 on this router
+    itself and not depend on the application's error handler.
+    """
+    try:
+        return await contract_service.get_contract_document(document_id, current_user)
+    except ContractError as exc:
+        raise HTTPException(status_code=exc.http_status, detail=str(exc)) from exc
+
+
 async def _held_contract_document(document_id, contract_service, current_user, selection) -> dict:
     """The contract Document, held to the navbar selection (CL-4A)."""
     selection.require_selection()
-    document = await contract_service.get_contract_document(document_id, current_user)
+    document = await _contract_document(contract_service, document_id, current_user)
     await selection.require_record(document, allow_unscoped=True)
     resolved_id = str(document.get("_id") or document_id)
     return {
@@ -296,7 +311,7 @@ async def run_clause_indexing(
     CL-4A: the contract Document is held to the navbar selection.
     """
     selection.require_selection()
-    document = await contract_service.get_contract_document(document_id, current_user)
+    document = await _contract_document(contract_service, document_id, current_user)
     await selection.require_record(document, allow_unscoped=True)
     resolved_id = str(document.get("_id") or document_id)
     org_id = str(document.get("organization_id") or "")
@@ -338,7 +353,7 @@ async def list_document_clauses(
     CL-4A: the contract Document is held to the navbar selection.
     """
     selection.require_selection()
-    document = await contract_service.get_contract_document(document_id, current_user)
+    document = await _contract_document(contract_service, document_id, current_user)
     await selection.require_record(document, allow_unscoped=True)
     org_id = str(document.get("organization_id") or "")
     project_id = str(document.get("project_id") or "")
@@ -367,7 +382,7 @@ async def authorise_document_clauses(
     is held to the navbar selection, like the other document-level clause routes.
     """
     selection.require_selection()
-    document = await contract_service.get_contract_document(document_id, current_user)
+    document = await _contract_document(contract_service, document_id, current_user)
     await selection.require_record(document, allow_unscoped=True)
     resolved_id = str(document.get("_id") or document_id)
     try:

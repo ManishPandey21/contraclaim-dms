@@ -307,7 +307,9 @@ allocated to as a whole (`_staff_allocated`); an allocation made for one package
 letter or drafting request does not open the project. Selecting is not permission:
 each route still asks `PolicyService` for the permission of its action, which the
 allocation has to name, so a drafter allocated with `dms.document.view` reads
-documents and cannot reach a register its allocation does not name. Document
+documents and cannot reach a register its allocation does not name. Contract
+Master is not opened by this: `ContractService` still judges scope by client
+membership and refuses a staff account with 403. Document
 listings for staff are bounded by `AuthorizationService._staff_document_query` to
 the allocations that grant `dms.document.view`; fields stored on the staff user row
 grant nothing. `tests/test_staff_selection_scope.py` pins this. In practice a client
