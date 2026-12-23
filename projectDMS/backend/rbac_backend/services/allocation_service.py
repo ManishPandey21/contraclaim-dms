@@ -289,7 +289,8 @@ class AllocationService:
             changes = [
                 {"field": field, "before": _jsonable(before.get(field)), "after": _jsonable(after.get(field))}
                 for field in HISTORY_FIELDS
-                if _jsonable(before.get(field)) != _jsonable(after.get(field))
+                # A creation has no "before": listing every field as a change says nothing.
+                if before and _jsonable(before.get(field)) != _jsonable(after.get(field))
             ]
             actor_id = str(event.get("actor_id")) if event.get("actor_id") else None
             entries.append(
