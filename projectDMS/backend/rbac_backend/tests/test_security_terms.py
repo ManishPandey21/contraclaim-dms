@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
 
 from rbac_backend.models.security_terms import SecurityTermsAcceptRequest, SecurityTermsVersionCreate
 from rbac_backend.services.security_terms_service import SecurityTermsService
@@ -37,6 +38,9 @@ class _Coll:
     async def insert_one(self, doc):
         doc = dict(doc)
         doc.setdefault("_id", f"auto-{len(self.docs) + 1}")
+        if doc["_id"] in self.docs:
+            # MongoDB refuses a second document with the same _id.
+            raise DuplicateKeyError(f"E11000 duplicate key error: _id {doc['_id']!r}")
         self.docs[doc["_id"]] = dict(doc)
         return SimpleNamespace(inserted_id=doc["_id"])
 
@@ -50,13 +54,17 @@ class _Coll:
         query = query or {}
         return _Cursor([dict(doc) for doc in self.docs.values() if self._match(doc, query)])
 
-    async def update_one(self, query, update):
+    async def update_one(self, query, update, upsert=False):
         for key, doc in self.docs.items():
             if self._match(doc, query):
                 doc.update(update.get("$set", {}))
                 self.docs[key] = doc
-                return SimpleNamespace(modified_count=1)
-        return SimpleNamespace(modified_count=0)
+                return SimpleNamespace(modified_count=1, upserted_id=None)
+        if upsert:
+            doc = {**query, **update.get("$setOnInsert", {}), **update.get("$set", {})}
+            await self.insert_one(doc)
+            return SimpleNamespace(modified_count=0, upserted_id=doc.get("_id"))
+        return SimpleNamespace(modified_count=0, upserted_id=None)
 
     async def update_many(self, query, update):
         count = 0
@@ -160,3 +168,44 @@ async def test_rejects_acceptance_without_checkbox_confirmation():
         await svc.accept_active(_user(), SecurityTermsAcceptRequest(accepted=False), ip_address=None, user_agent=None)
 
     assert exc.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_same_user_can_accept_again_after_their_organisation_changes():
+    """Production, 23 Dec 2026: "Failed to accept security terms".
+
+    The acceptance is looked up by user AND organisation, but its id was built
+    from the user and the terms only. An account that had accepted, and whose
+    organisation then changed (moved, cleared, or given the Super Admin role,
+    which reads as no organisation), was asked to accept again and the second
+    record collided with the first on _id.
+    """
+    db = _DB()
+    svc = SecurityTermsService(db)
+    request = SecurityTermsAcceptRequest(accepted=True)
+
+    first = await svc.accept_active(_user(org_id="org-A"), request, ip_address=None, user_agent=None)
+    assert (await svc.status_for_user(_user(org_id=None)))["requires_acceptance"] is True
+
+    second = await svc.accept_active(_user(org_id=None), request, ip_address=None, user_agent=None)
+    third = await svc.accept_active(_user(org_id="org-B"), request, ip_address=None, user_agent=None)
+
+    assert len({first["_id"], second["_id"], third["_id"]}) == 3
+    assert (await svc.status_for_user(_user(org_id=None)))["requires_acceptance"] is False
+    assert (await svc.status_for_user(_user(org_id="org-B")))["requires_acceptance"] is False
+    # The earlier acceptance is kept as it was.
+    assert db.security_terms_acceptances.docs[first["_id"]]["org_id"] == "org-A"
+
+
+@pytest.mark.asyncio
+async def test_accepting_twice_in_the_same_organisation_keeps_one_record():
+    db = _DB()
+    svc = SecurityTermsService(db)
+    request = SecurityTermsAcceptRequest(accepted=True)
+
+    first = await svc.accept_active(_user(), request, ip_address="203.0.113.7", user_agent=None)
+    second = await svc.accept_active(_user(), request, ip_address="203.0.113.8", user_agent=None)
+
+    assert first["_id"] == second["_id"]
+    assert len(db.security_terms_acceptances.docs) == 1
+    assert db.security_terms_acceptances.docs[first["_id"]]["ip_address"] == "203.0.113.8"
