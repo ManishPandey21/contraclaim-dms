@@ -4,17 +4,18 @@ import TenantScopeBar from "@/components/layout/TenantScopeBar";
 import { activeScopeHeaders } from "@/services/active-scope";
 import { ALL_ORGS, ALL_PROJECTS, TenantProvider } from "../TenantContext";
 
-const { getCurrentUserProfile, listOrganizations, listProjects } = vi.hoisted(
-  () => ({
+const { getCurrentUserProfile, listOrganizations, listProjects, getMyNavigationScope } =
+  vi.hoisted(() => ({
     getCurrentUserProfile: vi.fn(),
     listOrganizations: vi.fn(),
     listProjects: vi.fn(),
-  }),
-);
+    getMyNavigationScope: vi.fn(),
+  }));
 
 vi.mock("@/services/session-api", () => ({ getCurrentUserProfile }));
 vi.mock("@/services/organizations-api", () => ({ listOrganizations }));
 vi.mock("@/services/projects-api", () => ({ listProjects }));
+vi.mock("@/services/navigation-scope-api", () => ({ getMyNavigationScope }));
 
 const organizations = [
   { _id: "org-1", name: "Acme Infrastructure" },
@@ -58,6 +59,7 @@ describe("All Organisations / All Projects", () => {
     vi.clearAllMocks();
     listOrganizations.mockResolvedValue(organizations);
     listProjects.mockResolvedValue(projects);
+    getMyNavigationScope.mockResolvedValue({ organizations, projects });
   });
 
   it.each([
@@ -81,7 +83,14 @@ describe("All Organisations / All Projects", () => {
         "Borealis Metro",
       ]);
       expect(projectSelect().value).toBe(ALL_PROJECTS);
-      expect(optionLabels(projectSelect())).toEqual(["All Projects"]);
+      // Under "All Organisations" the projects of every authorised organisation
+      // are offered, each labelled with its organisation.
+      expect(optionLabels(projectSelect())).toEqual([
+        "All Projects",
+        "North Corridor (Acme Infrastructure)",
+        "South Corridor (Acme Infrastructure)",
+        "Depot (Borealis Metro)",
+      ]);
       expect(activeScopeHeaders()).toEqual({});
       expect(window.localStorage.getItem("org_id")).toBeNull();
       expect(window.localStorage.getItem("proj_id")).toBeNull();
@@ -117,6 +126,94 @@ describe("All Organisations / All Projects", () => {
     await waitFor(async () => expect((await organisationSelect()).value).toBe(ALL_ORGS));
     expect(activeScopeHeaders()).toEqual({});
     expect(window.localStorage.getItem("org_id")).toBeNull();
+  });
+
+  it("selects a project's organisation with it when picked under All Organisations", async () => {
+    getCurrentUserProfile.mockResolvedValue({ roles: ["superadmin"] });
+    renderBar();
+    await organisationSelect();
+
+    fireEvent.change(projectSelect(), { target: { value: "project-3" } });
+    await waitFor(async () => expect((await organisationSelect()).value).toBe("org-2"));
+    expect(projectSelect().value).toBe("project-3");
+    expect(optionLabels(projectSelect())).toEqual(["All Projects", "Depot"]);
+    expect(activeScopeHeaders()).toEqual({ "X-Org-Id": "org-2", "X-Proj-Id": "project-3" });
+    expect(window.localStorage.getItem("org_id")).toBe("org-2");
+    expect(window.localStorage.getItem("proj_id")).toBe("project-3");
+  });
+
+  it("builds a ContraClaim Staff account's lists from its allocations only", async () => {
+    getCurrentUserProfile.mockResolvedValue({
+      roles: ["Letter Drafter - System"],
+      account_type: "contraclaim_staff",
+    });
+    getMyNavigationScope.mockResolvedValue({
+      organizations: [organizations[1]],
+      projects: [projects[2]],
+    });
+    renderBar();
+
+    expect(optionLabels(await organisationSelect())).toEqual([
+      "All Organisations",
+      "Borealis Metro",
+    ]);
+    expect(optionLabels(projectSelect())).toEqual(["All Projects", "Depot (Borealis Metro)"]);
+    // The client-membership lists refuse a staff account; they are never asked.
+    expect(listOrganizations).not.toHaveBeenCalled();
+    expect(listProjects).not.toHaveBeenCalled();
+  });
+
+  it("lets a staff account allocated in two organisations move between them", async () => {
+    getCurrentUserProfile.mockResolvedValue({ roles: [], account_type: "contraclaim_staff" });
+    // Allocated to both Acme projects and to one Borealis project.
+    getMyNavigationScope.mockResolvedValue({ organizations, projects });
+    renderBar();
+
+    expect(optionLabels(await organisationSelect())).toEqual([
+      "All Organisations",
+      "Acme Infrastructure",
+      "Borealis Metro",
+    ]);
+    expect(optionLabels(projectSelect())).toEqual([
+      "All Projects",
+      "North Corridor (Acme Infrastructure)",
+      "South Corridor (Acme Infrastructure)",
+      "Depot (Borealis Metro)",
+    ]);
+    expect(activeScopeHeaders()).toEqual({});
+
+    fireEvent.change(await organisationSelect(), { target: { value: "org-1" } });
+    await waitFor(() =>
+      expect(optionLabels(projectSelect())).toEqual([
+        "All Projects",
+        "North Corridor",
+        "South Corridor",
+      ]),
+    );
+    expect(activeScopeHeaders()).toEqual({ "X-Org-Id": "org-1" });
+
+    fireEvent.change(await organisationSelect(), { target: { value: "org-2" } });
+    await waitFor(() => expect(optionLabels(projectSelect())).toEqual(["All Projects", "Depot"]));
+    fireEvent.change(projectSelect(), { target: { value: "project-3" } });
+    await waitFor(() => expect(projectSelect().value).toBe("project-3"));
+    expect(activeScopeHeaders()).toEqual({ "X-Org-Id": "org-2", "X-Proj-Id": "project-3" });
+  });
+
+  it("shows a staff account with no live allocation only the two All options", async () => {
+    getCurrentUserProfile.mockResolvedValue({ roles: [], account_type: "contraclaim_staff" });
+    getMyNavigationScope.mockResolvedValue({ organizations: [], projects: [] });
+    renderBar();
+
+    expect(optionLabels(await organisationSelect())).toEqual(["All Organisations"]);
+    expect(optionLabels(projectSelect())).toEqual(["All Projects"]);
+    expect(activeScopeHeaders()).toEqual({});
+  });
+
+  it("does not ask for allocation scope for a client account", async () => {
+    getCurrentUserProfile.mockResolvedValue({ roles: ["orgadmin"], organization_id: "org-1" });
+    renderBar();
+    await screen.findByText("Acme Infrastructure");
+    expect(getMyNavigationScope).not.toHaveBeenCalled();
   });
 
   it("keeps a global role's own choice across a reload", async () => {

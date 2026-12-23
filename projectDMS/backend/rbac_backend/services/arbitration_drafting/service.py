@@ -99,6 +99,15 @@ def stable_generation_input_hash(
         "prompt_version": PROMPT_VERSION,
         "source_policy": SOURCE_POLICY,
     }
+    # A draft generated under one approved order of priority is not reused
+    # after another is approved. Absent for a project with no approved order,
+    # so its hashes are what they were.
+    precedence = context.get("contract_precedence") or {}
+    if precedence.get("status") == "approved":
+        payload["contract_precedence"] = {
+            "revision": precedence.get("revision"),
+            "entries": precedence.get("entries") or [],
+        }
     raw = json.dumps(payload, sort_keys=True, default=str, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -1255,7 +1264,7 @@ class ArbitrationDraftingService:
         if mode == "llm":
             llm = LLMDraftGenerator()
             if llm.available:
-                return llm, llm.model_name, "arbitration_pleadings_llm.v1"
+                return llm, llm.model_name, "arbitration_pleadings_llm.v2"
             context.setdefault("context_warnings", []).append(
                 "LLM draft mode was requested but no model client is configured; "
                 "the deterministic source-grounded draft was used instead."

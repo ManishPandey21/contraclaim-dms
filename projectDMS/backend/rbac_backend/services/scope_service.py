@@ -287,6 +287,81 @@ class ScopeService:
                     scopes.append(scope)
         return scopes
 
+    async def staff_navigation_scope(self, user: Any) -> Dict[str, List[Dict[str, str]]]:
+        """The organisations and projects a staff account may pick in the navbar.
+
+        A ContraClaim Staff account has no organisation of its own; a live expert
+        allocation is its only tie to a client. So its selectable scope is read
+        from those allocations and nothing else: the organisation of each one,
+        and either the project the allocation names or, for an allocation made
+        for the whole organisation, that organisation's active projects.
+
+        It is a list of names to choose from, not an entitlement. Every route
+        still answers permission and row visibility for itself; an account that
+        is not staff, or has no live allocation, gets two empty lists.
+        """
+        empty: Dict[str, List[Dict[str, str]]] = {"organizations": [], "projects": []}
+        if not self.is_staff(user):
+            return empty
+
+        organization_ids: Set[str] = set()
+        organization_wide: Set[str] = set()
+        named_projects: Dict[str, str] = {}
+        for allocation in await self.active_expert_allocations(user):
+            organization_id = str(allocation.get("organization_id") or "").strip()
+            if not organization_id:
+                continue
+            organization_ids.add(organization_id)
+            project_id = str(allocation.get("project_id") or "").strip()
+            if project_id:
+                named_projects[project_id] = organization_id
+            else:
+                organization_wide.add(organization_id)
+        if not organization_ids:
+            return empty
+
+        db = await self._get_db()
+        active = {"$ne": False}
+
+        def candidates(values: Set[str]) -> List[Any]:
+            found: List[Any] = []
+            for value in sorted(values):
+                found.extend(self.object_id_query(value)["$in"])
+            return found
+
+        organizations: List[Dict[str, str]] = []
+        cursor = db.organizations.find({"_id": {"$in": candidates(organization_ids)}, "is_active": active})
+        for organization in await cursor.to_list(length=None):
+            organizations.append(
+                {"_id": str(organization["_id"]), "name": str(organization.get("name") or "")}
+            )
+        live_organizations = {organization["_id"] for organization in organizations}
+
+        clauses: List[Dict[str, Any]] = []
+        if named_projects:
+            clauses.append({"_id": {"$in": candidates(set(named_projects))}})
+        if organization_wide:
+            clauses.append({"organization_id": {"$in": candidates(organization_wide)}})
+        projects: List[Dict[str, str]] = []
+        if clauses:
+            cursor = db.projects.find({"$or": clauses, "is_active": active})
+            for project in await cursor.to_list(length=None):
+                project_id = str(project["_id"])
+                project_org = str(project.get("organization_id") or project.get("organizationId") or "")
+                # A project is offered only under the organisation its allocation
+                # was made for, and only while that organisation is itself live.
+                if project_org not in live_organizations:
+                    continue
+                if project_org not in organization_wide and named_projects.get(project_id) != project_org:
+                    continue
+                projects.append(
+                    {"_id": project_id, "name": str(project.get("name") or ""), "organization_id": project_org}
+                )
+
+        organizations.sort(key=lambda row: (row["name"].lower(), row["_id"]))
+        projects.sort(key=lambda row: (row["name"].lower(), row["_id"]))
+        return {"organizations": organizations, "projects": projects}
+
     @staticmethod
     def object_id_query(value: str) -> Dict[str, Any]:
         candidates: list[Any] = [str(value)]
