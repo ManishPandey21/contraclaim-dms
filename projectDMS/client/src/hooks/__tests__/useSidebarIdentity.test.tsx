@@ -2,6 +2,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   resolveSidebarIdentity,
+  resolveSidebarRoleLabel,
   useSidebarIdentity,
 } from "../useSidebarIdentity";
 
@@ -21,6 +22,7 @@ function IdentityProbe() {
     <div>
       <span>{identity.displayName}</span>
       <span>{identity.initials}</span>
+      <span data-testid="role-names">{JSON.stringify(identity.roleNames)}</span>
     </div>
   );
 }
@@ -74,5 +76,64 @@ describe("useSidebarIdentity", () => {
         { full_name: "Manish Pandey", email: "superadmin@example.com" },
       ),
     ).toMatchObject({ displayName: "Manish Pandey", initials: "MP" });
+  });
+
+  it("passes on the role names the session reports for custom roles", async () => {
+    getCurrentUserProfile.mockResolvedValue({
+      first_name: "Saptarshi",
+      last_name: "Mandal",
+      roles: ["6b23bf0c273ba417a00681ad"],
+      role_names: { "6B23BF0C273BA417A00681AD": " Letter Drafter - System " },
+    });
+
+    render(<IdentityProbe />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("role-names")).toHaveTextContent(
+        '{"6b23bf0c273ba417a00681ad":"Letter Drafter - System"}',
+      );
+    });
+  });
+});
+
+describe("resolveSidebarRoleLabel", () => {
+  const customRoleId = "6b23bf0c273ba417a00681ad";
+
+  it("shows a custom role by its name, not by its id", () => {
+    expect(
+      resolveSidebarRoleLabel([customRoleId], {
+        [customRoleId]: "Letter Drafter - System",
+      }),
+    ).toBe("Letter Drafter - System");
+  });
+
+  it("never shows a raw role id when the name is unknown", () => {
+    expect(resolveSidebarRoleLabel([customRoleId], {})).toBe("User");
+    expect(resolveSidebarRoleLabel([customRoleId])).toBe("User");
+  });
+
+  it("keeps the built-in labels and their order of preference", () => {
+    expect(resolveSidebarRoleLabel(["projectuser", "superadmin"])).toBe(
+      "Super Admin",
+    );
+    expect(
+      resolveSidebarRoleLabel(["orgadmin"], { orgadmin: "orgadmin" }),
+    ).toBe("Organization Admin");
+  });
+
+  it("prefers a built-in role over a custom one held alongside it", () => {
+    expect(
+      resolveSidebarRoleLabel([customRoleId, "orgadmin"], {
+        [customRoleId]: "Letter Drafter - System",
+      }),
+    ).toBe("Organization Admin");
+  });
+
+  it("still words an unlisted role key as before", () => {
+    expect(resolveSidebarRoleLabel(["site_engineer"])).toBe("Site Engineer");
+  });
+
+  it("says User when there is no role at all", () => {
+    expect(resolveSidebarRoleLabel([])).toBe("User");
   });
 });

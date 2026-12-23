@@ -139,6 +139,8 @@ class UserResponse(BaseModel):
     last_login: Optional[datetime]
     organization_name: Optional[str] = None
     project_names: List[str] = Field(default_factory=list)
+    # Role id -> role name, for the roles in ``roles`` that have a role document.
+    role_names: Dict[str, str] = Field(default_factory=dict)
 
 
 class TokenResponse(BaseModel):

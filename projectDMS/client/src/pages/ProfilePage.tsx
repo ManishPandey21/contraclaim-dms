@@ -287,7 +287,7 @@ const ProfilePage = () => {
       <div className="flex flex-col items-center md:flex-row md:items-start gap-8">
         <div className="w-full md:w-1/3">
           <Card>
-            <CardHeader className="items-center text-center">
+            <CardHeader className="flex-col items-center text-center">
               <Avatar className="w-24 h-24">
                 <AvatarImage
                   src={photoPreviewUrl || profile.profile_photo_url || ""}
@@ -295,10 +295,15 @@ const ProfilePage = () => {
                 />
                 <AvatarFallback>{initials || "U"}</AvatarFallback>
               </Avatar>
-              <CardTitle className="mt-4">{`${profile.first_name || ""} ${
+              <CardTitle className="mt-1 max-w-full break-words">{`${profile.first_name || ""} ${
                 profile.last_name || ""
               }`}</CardTitle>
-              <CardDescription>{profile.email}</CardDescription>
+              <CardDescription
+                className="max-w-full break-all"
+                data-testid="profile-card-email"
+              >
+                {profile.email}
+              </CardDescription>
             </CardHeader>
             <CardContent className="text-center">
               <p className="text-sm text-muted-foreground mb-4">Account</p>
