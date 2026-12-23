@@ -233,13 +233,22 @@ class LetterBenchService:
     def availability(self, tenant_id: Optional[str]) -> BenchAvailability:
         return bench_rollout(tenant_id, self.config)
 
-    def availability_for(self, current_user: Any, organization_id: Optional[str] = None) -> BenchAvailability:
-        """The flag for the caller's own organisation. Only Super Admin may ask
-        about another one, so the canary allow-list cannot be probed."""
+    async def availability_for(self, current_user: Any, organization_id: Optional[str] = None) -> BenchAvailability:
+        """The flag for the caller's own organisation, or for one the caller works in.
+
+        Super Admin may ask about any organisation. A ContraClaim Staff account has
+        no organisation of its own: its tie to a client is a live expert allocation,
+        so it may ask about an organisation one of its own allocations names, and no
+        other. Anyone else is answered for their own organisation whatever they name,
+        so the canary allow-list cannot be probed."""
         own = getattr(current_user, "organization_id", None)
         if organization_id and str(organization_id) != str(own or ""):
-            if not self.drafts.policy_service.scope_service.is_superadmin(current_user):
-                organization_id = own
+            scope_service = self.drafts.policy_service.scope_service
+            if not scope_service.is_superadmin(current_user):
+                allocated = await scope_service.staff_navigation_scope(current_user)
+                allowed = {str(row.get("_id") or "") for row in allocated.get("organizations", [])}
+                if str(organization_id) not in allowed:
+                    organization_id = own
         return bench_rollout(organization_id or own, self.config, user_id=_user_id(current_user))
 
     def ensure_enabled(self, tenant_id: Optional[str], current_user: Any, project_id: Optional[str]) -> None:
