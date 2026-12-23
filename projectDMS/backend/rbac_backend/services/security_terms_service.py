@@ -75,6 +75,18 @@ class SecurityTermsService:
             doc["_id"] = doc["id"]
         return doc
 
+    @staticmethod
+    def _acceptance_id(identity: Dict[str, Any]) -> str:
+        material = "\n".join(
+            [
+                str(identity["user_id"]),
+                str(identity["org_id"] or ""),
+                str(identity["terms_version"]),
+                str(identity["terms_hash"]),
+            ]
+        )
+        return f"terms-accept-{hashlib.sha1(material.encode('utf-8')).hexdigest()[:24]}"
+
     async def ensure_default_active(self) -> Dict[str, Any]:
         active = await self.db.terms_versions.find_one({"is_active": True})
         if active:
@@ -214,7 +226,6 @@ class SecurityTermsService:
         if not request.accepted:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Terms must be accepted")
         active = await self.active_version()
-        existing = await self.accepted_for_active(current_user, active)
         now = datetime.utcnow()
         doc = {
             "user_id": self._user_id(current_user),
@@ -226,12 +237,22 @@ class SecurityTermsService:
             "terms_hash": active["terms_hash"],
             "acceptance_method": request.acceptance_method or "checkbox_accept_continue",
         }
-        if existing:
-            doc["_id"] = existing["_id"]
-            await self.db.security_terms_acceptances.update_one({"_id": existing["_id"]}, {"$set": doc})
-        else:
-            doc["_id"] = f"terms-accept-{hashlib.sha1((doc['user_id'] + active['terms_hash']).encode('utf-8')).hexdigest()[:24]}"
-            await self.db.security_terms_acceptances.insert_one(doc)
+        # One acceptance per user, organisation and terms text: the same four
+        # fields the status lookup and the unique index use. The id is built
+        # from all of them. It used to leave the organisation out, so a user
+        # whose organisation had changed since they accepted was asked again
+        # and the new record collided with the old one on _id.
+        identity = {key: doc[key] for key in ("user_id", "org_id", "terms_version", "terms_hash")}
+        await self.db.security_terms_acceptances.update_one(
+            identity,
+            {
+                "$set": {key: value for key, value in doc.items() if key not in identity},
+                "$setOnInsert": {"_id": self._acceptance_id(identity), **identity},
+            },
+            upsert=True,
+        )
+        stored = await self.db.security_terms_acceptances.find_one(identity)
+        doc["_id"] = stored["_id"]
         await self.audit.emit(
             action="security_terms.accepted",
             actor_id=doc["user_id"],
