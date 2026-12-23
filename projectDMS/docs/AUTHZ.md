@@ -306,6 +306,16 @@ account does not browse them. In practice a client user starts the request
 `tests/integration/test_letter_bench_staff_allocation_mongo.py` pins all of this
 with accounts shaped like the pilot's.
 
+**Navbar lists.** `GET /api/organizations` and `GET /api/projects` answer client
+membership, so they refuse a staff account. Its navbar is filled from
+`GET /api/rbac-monetization/expert-allocations/my-navigation-scope`
+(`ScopeService.staff_navigation_scope`): the organisation of each live allocation,
+and the project it names or, for a whole-organisation allocation, that
+organisation's active projects. The route answers about the caller only and takes
+no parameter. It returns names to choose from, not an entitlement: selecting one
+grants nothing, and "All Organisations" / "All Projects" in the navbar is the
+absence of a selection (no `X-Org-Id` / `X-Proj-Id`), never a wider scope.
+
 **Contract evidence.** The contract evidence universe
 (`resolve_authorized_project_universe`) is the set of contract documents whose
 clause text may reach a draft. For a client account it is decided by membership
