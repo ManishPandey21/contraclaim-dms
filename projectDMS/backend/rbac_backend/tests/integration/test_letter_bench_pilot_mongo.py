@@ -81,10 +81,15 @@ PERSONAS: Dict[str, Dict[str, Any]] = {
     "foreign": {"roles": ["pilot_drafting"], "organization_id": ORG_B, "projects": [PROJ_B1],
                 "account_type": STAFF, "allocation": (ORG_B, None)},
     "superadmin": {"roles": ["superadmin"], "organization_id": None, "projects": []},
+    # A staff drafter as production holds one: no organisation of its own, tied
+    # to the client by its allocation only. On the allow-list.
+    "staff_no_org": {"roles": ["pilot_drafting"], "organization_id": None, "projects": [],
+                     "account_type": STAFF, "allocation": (ORG_A, None)},
     # Holds drafting.admin only: must not administer system skills.
     "reporter": {"roles": ["reporter_with_drafting_admin"], "organization_id": ORG_A, "projects": [PROJ_A1]},
 }
-LISTED = ["user-pilot_drafter", "user-listed_non_member", "user-listed_viewer", "user-foreign", "user-reporter"]
+LISTED = ["user-pilot_drafter", "user-listed_non_member", "user-listed_viewer", "user-foreign", "user-reporter",
+          "user-staff_no_org"]
 
 
 def _uri() -> str:
@@ -289,6 +294,26 @@ def test_availability_and_the_registry_follow_the_pilot(monkeypatch) -> None:
             assert probe.json()["enabled"] is False
             assert (await env.call("colleague", "GET", "/api/skills")).status_code == 404
             assert (await env.call("pilot_drafter", "GET", "/api/skills")).status_code == 200
+
+    _run(scenario)
+
+
+def test_a_staff_drafter_with_no_organisation_sees_the_bench_where_it_is_allocated(monkeypatch) -> None:
+    """Production's staff accounts carry no organisation. Without naming one the
+    hint is off; naming the organisation its allocation names turns it on, and
+    naming any other leaves it off."""
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            bare = await env.call("staff_no_org", "GET", "/api/letters/bench/availability")
+            assert bare.json()["enabled"] is False
+            named = await env.call("staff_no_org", "GET", "/api/letters/bench/availability",
+                                   params={"organization_id": ORG_A})
+            assert named.json()["enabled"] is True
+            other = await env.call("staff_no_org", "GET", "/api/letters/bench/availability",
+                                   params={"organization_id": ORG_B})
+            assert other.json()["enabled"] is False
+            # The letter itself is still decided by the letter's own organisation and project.
+            assert (await env.call("staff_no_org", "GET", f"/api/letters/{LETTER_A1}/bench")).status_code == 200
 
     _run(scenario)
 
