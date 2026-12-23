@@ -45,8 +45,11 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import useRBAC from "@/hooks/useRBAC";
-import { useSidebarIdentity } from "@/hooks/useSidebarIdentity";
-import { isRouteAllowedByPermission, labelForRole } from "@/config/rolePermissions";
+import {
+  resolveSidebarRoleLabel,
+  useSidebarIdentity,
+} from "@/hooks/useSidebarIdentity";
+import { isRouteAllowedByPermission } from "@/config/rolePermissions";
 
 const Sidebar = () => {
   const [collapsed, setCollapsed] = useState(false);
@@ -54,25 +57,13 @@ const Sidebar = () => {
   const location = useLocation();
   const { roles, can } = useRBAC();
 
-  const { displayName, initials, profilePhotoUrl } = useSidebarIdentity();
+  const { displayName, initials, profilePhotoUrl, roleNames } =
+    useSidebarIdentity();
 
-  const roleLabel = useMemo(() => {
-    const priority = [
-      "superadmin",
-      "orgadmin",
-      "projectadmin",
-      "contraclaim_billing_admin",
-      "contraclaim_drafting_manager",
-      "doccontroller",
-      "reporter",
-      "settings_manager",
-      "orguser",
-      "projectuser",
-      "limited_user",
-    ];
-    const selected = priority.find((role) => roles.includes(role)) || roles[0];
-    return selected ? labelForRole(selected) : "User";
-  }, [roles]);
+  const roleLabel = useMemo(
+    () => resolveSidebarRoleLabel(roles, roleNames),
+    [roles, roleNames],
+  );
 
   const toggleSidebar = () => {
     setCollapsed(!collapsed);

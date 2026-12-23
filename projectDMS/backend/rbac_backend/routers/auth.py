@@ -426,6 +426,17 @@ class AuthController:
             except Exception:
                 project_names = []
 
+        # Custom roles are stored on the user by id; the client needs their
+        # names to show a role instead of the raw id.
+        role_names: dict[str, str] = {}
+        if getattr(user, "roles", None):
+            try:
+                role_names = await self.user_service.get_role_names(
+                    [str(role) for role in user.roles]
+                )
+            except Exception:
+                role_names = {}
+
         # Derive required fields with safe defaults
         first_name = getattr(user, "first_name", None) or getattr(user, "username", "") or "user"
         last_name = getattr(user, "last_name", None) or "-"
@@ -464,6 +475,7 @@ class AuthController:
             "last_login": last_login,
             "organization_name": org_name,
             "project_names": project_names,
+            "role_names": role_names,
         }
 
 
