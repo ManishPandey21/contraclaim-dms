@@ -36,10 +36,10 @@ Gate 3's execution plan; it is not a licence to ship a page with no error state.
 ## Counts
 
 - Source: `client/src/routes.tsx`
-- Routes: **99**
-- Authenticated routes: **92**
-- Routes owing an empty state: **63**
-- Routes owing a loading state: **92**
+- Routes: **100**
+- Authenticated routes: **93**
+- Routes owing an empty state: **64**
+- Routes owing a loading state: **93**
 
 ## The inventory
 
@@ -49,6 +49,7 @@ Gate 3's execution plan; it is not a licence to ship a page with no error state.
 | `/*` | GET | no | `NotFound` | no | no | n/a |
 | `/admin/billing-catalog` | GET | yes | `BillingCatalogPage` | yes | yes | MISSING - no fault-injection coverage yet |
 | `/admin/legal-words` | GET | yes | `AdminLegalWordsPage` | yes | yes | MISSING - no fault-injection coverage yet |
+| `/admin/staff-allocations` | GET | yes | `StaffAllocationsPage` | yes | yes | `client/src/pages/__tests__/StaffAllocationsPage.test.tsx` |
 | `/arbitration` | GET | yes | `ArbitrationCaseWorkspacePage` | yes | yes | `client/src/pages/__tests__/ArbitrationCaseWorkspacePage.test.tsx` |
 | `/arbitration/cases` | GET | yes | `ArbitrationCaseWorkspacePage` | yes | yes | `client/src/pages/__tests__/ArbitrationCaseWorkspacePage.test.tsx` |
 | `/arbitration/cases/:caseId` | GET | yes | `ArbitrationCaseWorkspacePage` | yes | yes | `client/src/pages/__tests__/ArbitrationCaseWorkspacePage.test.tsx` |

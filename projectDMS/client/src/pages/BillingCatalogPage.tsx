@@ -28,13 +28,10 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useStepUp } from "@/hooks/useStepUp";
 import {
   AdminAddOn,
-  AdminExpertAllocation,
   AdminPlan,
   listAddOns,
-  listExpertAllocations,
   listPlans,
   updateAddOn,
-  updateExpertAllocation,
   updatePlan,
 } from "@/services/monetization-admin-api";
 
@@ -64,26 +61,23 @@ const BillingCatalogPage = () => {
   const { requestToken, StepUpDialog } = useStepUp();
   const [plans, setPlans] = useState<AdminPlan[]>([]);
   const [addons, setAddons] = useState<AdminAddOn[]>([]);
-  const [allocations, setAllocations] = useState<AdminExpertAllocation[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
   // Single edit dialog reused across the three entities.
-  const [editKind, setEditKind] = useState<"plan" | "addon" | "allocation" | null>(null);
+  const [editKind, setEditKind] = useState<"plan" | "addon" | null>(null);
   const [editId, setEditId] = useState<string>("");
   const [form, setForm] = useState<Record<string, string>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [p, a, e] = await Promise.all([
+      const [p, a] = await Promise.all([
         listPlans().catch(() => [] as AdminPlan[]),
         listAddOns().catch(() => [] as AdminAddOn[]),
-        listExpertAllocations().catch(() => [] as AdminExpertAllocation[]),
       ]);
       setPlans(p);
       setAddons(a);
-      setAllocations(e);
     } catch {
       toast.error("Failed to load billing catalog");
     } finally {
@@ -129,17 +123,6 @@ const BillingCatalogPage = () => {
     });
   };
 
-  const openAllocation = (e: AdminExpertAllocation) => {
-    setEditKind("allocation");
-    setEditId(e.id);
-    setForm({
-      assignment_role: e.assignment_role ?? "",
-      status: e.status ?? "",
-      allocation_reason: e.allocation_reason ?? "",
-      work_order_reference: e.work_order_reference ?? "",
-    });
-  };
-
   const setF = (k: string, v: string) => setForm((f) => ({ ...f, [k]: v }));
 
   const onSave = async () => {
@@ -161,7 +144,7 @@ const BillingCatalogPage = () => {
           features: parseJson(form.features, "Features"),
           default_limits: parseJson(form.default_limits, "Default limits"),
         };
-      } else if (editKind === "addon") {
+      } else {
         payload = {
           name: form.name,
           description: form.description || null,
@@ -173,13 +156,6 @@ const BillingCatalogPage = () => {
           features: parseJson(form.features, "Features"),
           limits: parseJson(form.limits, "Limits"),
         };
-      } else {
-        payload = {
-          assignment_role: form.assignment_role || undefined,
-          status: form.status || undefined,
-          allocation_reason: form.allocation_reason || undefined,
-          work_order_reference: form.work_order_reference || undefined,
-        };
       }
 
       const token = await requestToken(
@@ -188,8 +164,7 @@ const BillingCatalogPage = () => {
         "Enter your password to update the billing catalog.",
       );
       if (editKind === "plan") await updatePlan(editId, payload, { stepUpToken: token });
-      else if (editKind === "addon") await updateAddOn(editId, payload, { stepUpToken: token });
-      else await updateExpertAllocation(editId, payload, { stepUpToken: token });
+      else await updateAddOn(editId, payload, { stepUpToken: token });
 
       toast.success("Saved");
       setEditKind(null);
@@ -217,7 +192,7 @@ const BillingCatalogPage = () => {
         <div>
           <h1 className="text-2xl font-bold">Billing Catalog</h1>
           <p className="text-sm text-muted-foreground">
-            Administer plans, add-ons and expert allocations. Changes require step-up.
+            Administer plans and add-ons. Changes require step-up. Staff allocations have their own screen.
           </p>
         </div>
       </div>
@@ -226,7 +201,6 @@ const BillingCatalogPage = () => {
         <TabsList>
           <TabsTrigger value="plans">Plans ({plans.length})</TabsTrigger>
           <TabsTrigger value="addons">Add-ons ({addons.length})</TabsTrigger>
-          <TabsTrigger value="allocations">Expert Allocations ({allocations.length})</TabsTrigger>
         </TabsList>
 
         <TabsContent value="plans">
@@ -296,48 +270,13 @@ const BillingCatalogPage = () => {
             </CardContent>
           </Card>
         </TabsContent>
-
-        <TabsContent value="allocations">
-          <Card>
-            <CardHeader><CardTitle>Expert Allocations</CardTitle></CardHeader>
-            <CardContent>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>ID</TableHead><TableHead>Role</TableHead>
-                    <TableHead>Status</TableHead><TableHead>Work order</TableHead>
-                    <TableHead className="text-right">Edit</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {allocations.map((e) => (
-                    <TableRow key={e.id}>
-                      <TableCell className="font-mono text-xs">{e.id}</TableCell>
-                      <TableCell>{e.assignment_role ?? "—"}</TableCell>
-                      <TableCell>{e.status ?? "—"}</TableCell>
-                      <TableCell>{e.work_order_reference ?? "—"}</TableCell>
-                      <TableCell className="text-right">
-                        <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => openAllocation(e)}>
-                          <Edit className="h-4 w-4" />
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                  {allocations.length === 0 && (
-                    <TableRow><TableCell colSpan={5} className="text-center text-muted-foreground">No expert allocations.</TableCell></TableRow>
-                  )}
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
-        </TabsContent>
       </Tabs>
 
       <Dialog open={editKind !== null} onOpenChange={(o) => !o && setEditKind(null)}>
         <DialogContent className="sm:max-w-[560px] max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>
-              Edit {editKind === "plan" ? "Plan" : editKind === "addon" ? "Add-on" : "Expert Allocation"}
+              Edit {editKind === "plan" ? "Plan" : "Add-on"}
             </DialogTitle>
             <DialogDescription>Saving requires step-up verification.</DialogDescription>
           </DialogHeader>
@@ -381,15 +320,6 @@ const BillingCatalogPage = () => {
                 <Field label="Add-on type"><Input value={form.add_on_type} onChange={(e) => setF("add_on_type", e.target.value)} /></Field>
                 <JsonField label="Features (JSON)" value={form.features} onChange={(v) => setF("features", v)} />
                 <JsonField label="Limits (JSON)" value={form.limits} onChange={(v) => setF("limits", v)} />
-              </>
-            )}
-
-            {editKind === "allocation" && (
-              <>
-                <Field label="Assignment role"><Input value={form.assignment_role} onChange={(e) => setF("assignment_role", e.target.value)} /></Field>
-                <Field label="Status"><Input value={form.status} onChange={(e) => setF("status", e.target.value)} /></Field>
-                <Field label="Allocation reason"><Textarea rows={2} value={form.allocation_reason} onChange={(e) => setF("allocation_reason", e.target.value)} /></Field>
-                <Field label="Work order reference"><Input value={form.work_order_reference} onChange={(e) => setF("work_order_reference", e.target.value)} /></Field>
               </>
             )}
           </div>
