@@ -438,13 +438,18 @@ async def test_a_sender_whose_lease_expired_while_queued_does_not_send_after_tak
             a = await _user(env.db, "holder@example.com")
             b = await _user(env.db, "queued@example.com")
             notification = await _notification(env.db, [a, b])
-            inline = asyncio.gather(
-                env.mail.send_immediate_notification(a, notification),
-                env.mail.send_immediate_notification(b, notification),
+            first = asyncio.create_task(
+                env.mail.send_immediate_notification(a, notification)
             )
-            await asyncio.sleep(
-                0.5
-            )  # A is transmitting, B is waiting for the connection
+            async with asyncio.timeout(10):
+                while server.recipients() != ["holder@example.com"]:
+                    await asyncio.sleep(0.01)
+            # A is transmitting and holds the connection. Started together, B
+            # could reach it first, and the case under test would not arise.
+            inline = asyncio.gather(
+                first, env.mail.send_immediate_notification(b, notification)
+            )
+            await asyncio.sleep(0.5)  # B is waiting for the connection
             await env.db.notification_delivery_logs.update_one(
                 {"user_id": b},
                 {"$set": {"lease_until": datetime.utcnow() - timedelta(seconds=1)}},
