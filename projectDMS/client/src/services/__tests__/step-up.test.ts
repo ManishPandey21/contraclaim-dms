@@ -7,6 +7,7 @@ import {
   clearCachedStepUpToken,
   getCachedStepUpToken,
   requestStepUpToken,
+  runWithStepUp,
 } from "../step-up";
 
 const ACTION = "users.delete";
@@ -61,5 +62,68 @@ describe("step-up verification cache", () => {
     post.mockResolvedValue({ data: { step_up_token: "t", expires_in: 300 } });
     await requestStepUpToken(ACTION, "secret");
     expect(getCachedStepUpToken("organizations.delete")).toBeNull();
+  });
+});
+
+describe("a request the server may ask to be confirmed", () => {
+  const stepUpRefusal = () =>
+    new Error("Step-up verification is required for this action");
+
+  beforeEach(() => {
+    clearCachedStepUpToken();
+    post.mockReset();
+  });
+
+  it("does not ask for a password when the server does not need one", async () => {
+    const requestToken = vi.fn();
+    const run = vi.fn().mockResolvedValue("saved");
+
+    await expect(runWithStepUp(requestToken, "users.security_update", "Confirm", run)).resolves.toBe("saved");
+
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenCalledWith();
+    expect(requestToken).not.toHaveBeenCalled();
+  });
+
+  it("asks once and repeats the request with the proof when the server needs one", async () => {
+    const requestToken = vi.fn().mockResolvedValue("proof");
+    const run = vi.fn().mockRejectedValueOnce(stepUpRefusal()).mockResolvedValue("saved");
+
+    await expect(runWithStepUp(requestToken, "users.security_update", "Confirm", run)).resolves.toBe("saved");
+
+    expect(requestToken).toHaveBeenCalledWith("users.security_update", "Confirm", expect.any(String));
+    expect(run).toHaveBeenNthCalledWith(2, "proof");
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it("passes any other failure on without asking or repeating", async () => {
+    const requestToken = vi.fn();
+    const run = vi.fn().mockRejectedValue(new Error("User not found"));
+
+    await expect(runWithStepUp(requestToken, "users.security_update", "Confirm", run)).rejects.toThrow("User not found");
+
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(requestToken).not.toHaveBeenCalled();
+  });
+
+  it("does not send the request at all when the person cancels", async () => {
+    const requestToken = vi.fn().mockRejectedValue(new Error("Step-up verification was cancelled."));
+    const run = vi.fn().mockRejectedValueOnce(stepUpRefusal());
+
+    await expect(runWithStepUp(requestToken, "users.security_update", "Confirm", run)).rejects.toThrow("cancelled");
+
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it("never sends it a third time, and forgets a proof the server refused", async () => {
+    post.mockResolvedValue({ data: { step_up_token: "stale", expires_in: 300 } });
+    await requestStepUpToken("users.security_update", "secret");
+    const requestToken = vi.fn().mockResolvedValue("stale");
+    const run = vi.fn().mockRejectedValue(stepUpRefusal());
+
+    await expect(runWithStepUp(requestToken, "users.security_update", "Confirm", run)).rejects.toThrow("Step-up");
+
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(getCachedStepUpToken("users.security_update")).toBeNull();
   });
 });

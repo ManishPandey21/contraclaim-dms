@@ -60,3 +60,39 @@ export const requestStepUpToken = async (
   });
   return token;
 };
+
+type RequestToken = (
+  action: string,
+  title?: string,
+  description?: string
+) => Promise<string>;
+
+/**
+ * Runs a request; if the server answers that it needs a password re-check,
+ * asks for the password and runs the request once more with the proof.
+ *
+ * Only for requests the server refuses before changing anything, which is
+ * what a step-up refusal is. Any other failure is passed on untouched, and
+ * the request is never sent a third time.
+ */
+export const runWithStepUp = async <T>(
+  requestToken: RequestToken,
+  action: string,
+  title: string,
+  run: (stepUpToken?: string) => Promise<T>,
+  description = "Enter your password to confirm this change."
+): Promise<T> => {
+  try {
+    return await run();
+  } catch (error) {
+    if (!isStepUpRequiredError(error)) throw error;
+  }
+  const token = await requestToken(action, title, description);
+  try {
+    return await run(token);
+  } catch (error) {
+    // A proof the server no longer honours must not be offered again.
+    if (isStepUpRequiredError(error)) clearCachedStepUpToken(action);
+    throw error;
+  }
+};

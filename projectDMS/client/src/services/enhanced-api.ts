@@ -705,16 +705,32 @@ class EnhancedApiService {
     });
   }
 
-  async updateUser(id: string, userData: UpdateUserData): Promise<User> {
+  // A new password, role, account type, sign-in email or enabled state is
+  // step-up gated server-side (users.security_update); other edits are not.
+  async updateUser(
+    id: string,
+    userData: UpdateUserData,
+    options?: { stepUpToken?: string },
+  ): Promise<User> {
     return this.request<User>(`/users/${id}`, {
       method: "PUT",
       body: JSON.stringify(userData),
+      headers: options?.stepUpToken
+        ? { "X-Step-Up-Token": options.stepUpToken }
+        : undefined,
     });
   }
 
-  async deleteUser(id: string): Promise<{ message: string }> {
+  // Step-up gated server-side (users.delete).
+  async deleteUser(
+    id: string,
+    options?: { stepUpToken?: string },
+  ): Promise<{ message: string }> {
     return this.request<{ message: string }>(`/users/${id}`, {
       method: "DELETE",
+      headers: options?.stepUpToken
+        ? { "X-Step-Up-Token": options.stepUpToken }
+        : undefined,
     });
   }
 

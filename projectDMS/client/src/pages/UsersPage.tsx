@@ -47,6 +47,7 @@ import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { enhancedApi as api } from "@/services/enhanced-api";
 import useRBAC from "@/hooks/useRBAC";
 import { useStepUp } from "@/hooks/useStepUp";
+import { runWithStepUp } from "@/services/step-up";
 import { passwordPolicyError } from "@/utils/passwordPolicy";
 import {
   ACCOUNT_TYPE_LABELS,
@@ -453,7 +454,7 @@ const UsersPage = () => {
     setLoading(true);
     try {
       const backendRole = mapAccessTypeAndRoleToBackendRole();
-      const updatedUser = await api.updateUser(getUserId(editUser), {
+      const changes = {
         username: sanitizedUsername,
         first_name: firstName,
         last_name: lastName,
@@ -465,7 +466,16 @@ const UsersPage = () => {
           normalizeAccountType((editUser as any).account_type)
           ? { account_type: normalizeAccountType(formData.accountType) }
           : {}),
-      });
+      };
+      // The server asks for the password only when the edit changes the
+      // role or the account type; it refuses first and changes nothing.
+      const updatedUser = await runWithStepUp(
+        requestToken,
+        "users.security_update",
+        "Confirm account change",
+        (stepUpToken) =>
+          api.updateUser(getUserId(editUser), changes, { stepUpToken }),
+      );
       setUsers((prevUsers) =>
         prevUsers.map((u) =>
           getUserId(u) === (updatedUser as any).id ||
@@ -495,7 +505,12 @@ const UsersPage = () => {
   const handleDeleteUser = async (userId: string) => {
     setLoading(true);
     try {
-      await api.deleteUser(userId);
+      const token = await requestToken(
+        "users.delete",
+        "Delete user",
+        "Enter your password to confirm deleting this account.",
+      );
+      await api.deleteUser(userId, { stepUpToken: token });
       setUsers((prevUsers) => prevUsers.filter((u) => getUserId(u) !== userId));
       toast({
         title: "User Deleted",
@@ -603,9 +618,16 @@ const UsersPage = () => {
     }
     setLoading(true);
     try {
-      await api.updateUser(getUserId(resetTargetUser), {
-        password: resetPassword,
-      });
+      const token = await requestToken(
+        "users.security_update",
+        "Reset password",
+        "Enter your own password to confirm this reset.",
+      );
+      await api.updateUser(
+        getUserId(resetTargetUser),
+        { password: resetPassword },
+        { stepUpToken: token },
+      );
       toast({
         title: "Password Reset",
         description: `Password updated for ${resetTargetUser.username}`,

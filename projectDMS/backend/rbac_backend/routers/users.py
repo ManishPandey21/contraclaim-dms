@@ -100,6 +100,33 @@ class UserCreatePayload(BaseModel):
 
 # Account types an administrator may set through the users API. `system_service`
 # is never assignable here.
+USER_SECURITY_UPDATE_ACTION = "users.security_update"
+
+
+def security_relevant_changes(update: Any, existing: Any) -> list[str]:
+    """Which parts of ``update`` change how ``existing`` signs in or what it may do."""
+    changed: list[str] = []
+    if getattr(update, "password", None) or getattr(update, "hashed_password", None):
+        changed.append("password")
+    roles = getattr(update, "roles", None)
+    if roles is not None and {str(role) for role in roles} != {
+        str(role) for role in (getattr(existing, "roles", None) or [])
+    }:
+        changed.append("roles")
+    account_type = getattr(update, "account_type", None)
+    if account_type is not None and account_type != (getattr(existing, "account_type", None) or "client_user"):
+        changed.append("account_type")
+    disabled = getattr(update, "disabled", None)
+    if disabled is None and getattr(update, "is_active", None) is not None:
+        disabled = not update.is_active
+    if disabled is not None and bool(disabled) != bool(getattr(existing, "disabled", False)):
+        changed.append("disabled")
+    email = getattr(update, "email", None)
+    if email and str(email).strip().lower() != str(getattr(existing, "email", "") or "").strip().lower():
+        changed.append("email")
+    return changed
+
+
 ASSIGNABLE_ACCOUNT_TYPES = frozenset({"client_user", "contraclaim_staff"})
 
 
@@ -455,7 +482,8 @@ class UserController:
         self,
         user_id: str,
         update_data: UserUpdate,
-        current_user: CurrentUser
+        current_user: CurrentUser,
+        request: Optional[Request] = None,
     ) -> UserResponse:
         """Update user with validation and authorization."""
         try:
@@ -499,6 +527,18 @@ class UserController:
                     getattr(existing_user, "organization_id", None),
                     getattr(existing_user, "projects", []) or [],
                 )
+
+            # A change to who can sign in, or to what they may do, asks the
+            # administrator to prove again that it is them. Judged against the
+            # stored record, so saving a form that merely repeats the current
+            # role does not prompt.
+            # Both what was asked and what validation made of it: neither may
+            # carry such a change past the check.
+            changed = security_relevant_changes(update_data, existing_user) + security_relevant_changes(
+                validated_update, existing_user
+            )
+            if changed and request is not None:
+                await require_step_up(request, current_user, action=USER_SECURITY_UPDATE_ACTION)
 
             # Check for conflicts if updating email or username
             if validated_update.email or validated_update.username:
@@ -1231,12 +1271,13 @@ async def get_user(
 async def update_user(
     user_id: str,
     update_data: UserUpdate,
+    request: Request,
     controller: UserController = Depends(get_user_controller),
     current_user: CurrentUser = Depends(get_current_user),
     _: None = Depends(require_permission("users:update")),
 ):
     """Update user with validation."""
-    return await controller.update_user(user_id, update_data, current_user)
+    return await controller.update_user(user_id, update_data, current_user, request=request)
 
 
 @router.delete("/users/{user_id}")
