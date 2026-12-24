@@ -274,6 +274,11 @@ async def principal_from_access_token(token: str, db) -> Optional[CurrentUser]:
         user = await db.users.find_one({"email": email})
         if not user:
             return None
+        # A disabled account authenticates nothing, on every request: sign-in and
+        # token refresh already refuse it, but a token issued before the account
+        # was disabled would otherwise keep working until it expired.
+        if user.get("disabled"):
+            raise revoked
         user_id_str = str(user["_id"])
 
         # Credential generation (durable, in the user record just loaded): a token
