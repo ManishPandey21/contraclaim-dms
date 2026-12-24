@@ -363,6 +363,32 @@ reported (`stage_signing_conflict`) so the administrator sees it. The Letter
 Bench rollout settings (canary organisation, project and users) are untouched: an
 allocation does not open the Bench to an account the rollout does not name.
 
+**Letters, tasks, reports and concerns follow the selection (CL-4B).** These
+modules are older than the navbar and are opened from notifications and task
+links, so they read the selection through the same module with two rules of
+their own (`ActiveScope.require_visible`, `ActiveScope.require_target`):
+
+| Request | No selection ("All") | Organisation selected | Project selected |
+|---|---|---|---|
+| List (`GET /letters`, `/tasks`, `/tasks/board`, `/concerns/`, report preview and download, audit export and review queue) | bounded by the caller's own scope, as before | pinned to that organisation | pinned to that project |
+| Read one record | as before | 403 `context_forbidden` if it is in another organisation | 403 `context_forbidden` if it is in another project |
+| Create, edit, assign, re-thread, submit, approve, complete, comment, delete | 400 `selection_required` | 400 `selection_required` for a record in a project; allowed for a record that belongs to the organisation and to no project | allowed for that project only, 403 `context_forbidden` otherwise |
+
+A filter in the request may narrow the selection and never leave it (403). The
+route's own authorisation still answers first: a record the caller may not read
+keeps the answer it had, so the selection reveals nothing about it. Letters,
+tasks and concerns use `correspondence_scope`, which also lets a staff account
+allocated to a single letter, package or drafting request select that item's
+project; reports use `active_scope`. Not bound: the drafting-run routes
+(`/letters/{id}/drafting/...`), the Letter Bench routes and arbitration.
+
+The concern routes called two `AuthorizationService` methods that did not exist
+(`build_concern_query`, `check_concern_access`), so listing, reading, editing and
+deleting a concern answered 500. They exist now: the list is bounded by
+`build_scope_query`, a single concern by `authorize_scope` and the `concerns:*`
+permission of the action, and a new concern is stored in the selected
+organisation and project (the page sends neither).
+
 **Navbar lists.** `GET /api/organizations` and `GET /api/projects` answer client
 membership, so they refuse a staff account. Its navbar is filled from
 `GET /api/rbac-monetization/expert-allocations/my-navigation-scope`

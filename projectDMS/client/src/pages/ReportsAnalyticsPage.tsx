@@ -4,6 +4,8 @@ import React, {
   useMemo,
   useState,
 } from "react";
+import { useOptionalTenant } from "@/contexts/TenantContext";
+import { usePinnedPageScope } from "@/hooks/useRegisterProjectScope";
 import {
   BarChart,
   Calendar,
@@ -186,6 +188,25 @@ const ReportsAnalyticsPage = () => {
       selectedReport?.name?.toLowerCase().includes("tag"),
     [selectedReport]
   );
+  // The navbar selection bounds every report on the server (a request that
+  // names another project or organisation is refused), so the page's own
+  // pickers follow it: pinned to a selected project, and to a selected
+  // organisation while "All Projects" is selected.
+  const scopePinned = usePinnedPageScope(
+    selectedOrganizationId,
+    setSelectedOrganizationId,
+    selectedProjectId,
+    setSelectedProjectId,
+  );
+  const navbarOrganizationId = useOptionalTenant()?.selectedOrganizationId || "";
+  useEffect(() => {
+    if (scopePinned || !navbarOrganizationId) return;
+    if (selectedOrganizationId !== navbarOrganizationId) {
+      setSelectedOrganizationId(navbarOrganizationId);
+      setSelectedProjectId("");
+    }
+  }, [scopePinned, navbarOrganizationId, selectedOrganizationId]);
+
   const selectedProject = useMemo(
     () =>
       projects.find(
@@ -698,7 +719,7 @@ const ReportsAnalyticsPage = () => {
             value === ALL_ORGANIZATIONS_VALUE ? "" : value
           )
         }
-        disabled={organizationsLoading}
+        disabled={organizationsLoading || scopePinned || Boolean(navbarOrganizationId)}
       >
         <SelectTrigger className="w-full">
           <SelectValue
@@ -738,7 +759,7 @@ const ReportsAnalyticsPage = () => {
         onValueChange={(value) =>
           setSelectedProjectId(value === ALL_PROJECTS_VALUE ? "" : value)
         }
-        disabled={projectsLoading}
+        disabled={projectsLoading || scopePinned}
       >
         <SelectTrigger className="w-full">
           <SelectValue

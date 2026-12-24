@@ -20,8 +20,9 @@ the same answer every other ``build_scope_query`` listing gives; it is not 403.
 These tests exercise the real controller, the real ``AuthorizationService`` and
 the real ``LetterService`` over an in-memory collection that evaluates the Mongo
 filter, so a clause the service drops is a failing test, not a passing one.
-Letters are deliberately outside ``ActiveScope`` (CL-4B), so the navbar
-selection headers play no part here.
+Since CL-4B the route also pins the list to the navbar selection
+(``test_cl4b_selection_scope.py``). No selection header is sent here, so the
+caller's own scope is the only bound, which is what these tests pin.
 """
 
 from __future__ import annotations
