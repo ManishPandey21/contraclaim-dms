@@ -21,6 +21,7 @@ This service is where a person's decision is recorded and takes effect:
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
@@ -197,6 +198,15 @@ def _squash(text: Optional[str]) -> str:
     import re
 
     return re.sub(r"\s+", " ", text or "").strip().lower()
+
+
+def item_order(item_no: Any) -> tuple:
+    """Printed order of item numbers. A split item has a label such as ``35(b)``: it follows 35."""
+    label = str(item_no or "").strip()
+    number = re.match(r"\d+", label)
+    if number is None:
+        return (1, 0, label)
+    return (0, int(number.group()), label[number.end():])
 
 
 def clean_targets(targets: Optional[Iterable[Dict[str, Any]]]) -> List[Dict[str, Any]]:
@@ -384,7 +394,7 @@ class ContractStructureService:
         await self._authorize(current_user, Permissions.CONTRACT_CLAUSE_READ, org_id, project_id)
         structure = await self.db[self.STRUCTURES].find_one({"document_id": document_id})
         items = await self.db[self.MODIFICATIONS].find({"document_id": document_id}).to_list(length=None)
-        items.sort(key=lambda item: (str(item.get("special_conditions_part") or ""), int(item.get("item_no") or 0)))
+        items.sort(key=lambda item: (str(item.get("special_conditions_part") or ""), item_order(item.get("item_no"))))
         counts: Dict[str, int] = {}
         async for row in self.db[self.CLAUSES].find(
             {"document_id": document_id}, {"contract_section": 1, "special_conditions_part": 1}
