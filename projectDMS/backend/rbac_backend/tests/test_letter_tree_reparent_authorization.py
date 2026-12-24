@@ -24,12 +24,13 @@ from typing import Any
 import httpx
 import pytest
 from bson import ObjectId
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 
 from rbac_backend.core.database import get_database as _original_get_database
 from rbac_backend.core.database import get_db
 from rbac_backend.core.errors import register_domain_error_handler
 from rbac_backend.core.security import get_current_user
+from rbac_backend.core.tenant_context import ActiveScope, correspondence_scope
 from rbac_backend.routers.letters import LetterController, get_letter_controller
 from rbac_backend.routers.letters import router as letters_router
 from rbac_backend.services.authorization_service import AuthorizationService
@@ -182,6 +183,21 @@ def _app(db: _Database, user: Any) -> FastAPI:
     app.dependency_overrides[_original_get_database] = lambda: db
     app.dependency_overrides[get_current_user] = lambda: user
     app.dependency_overrides[get_letter_controller] = _controller
+
+    def _own_project_selected(request: Request) -> ActiveScope:
+        """CL-4B: the navbar has selected the project of the letter the request names.
+
+        That is the selection the browser sends when a letter is moved; the
+        selection rules themselves are pinned in test_cl4b_selection_scope.py.
+        A letter that does not exist selects nothing.
+        """
+        named = str(request.path_params.get("letter_id") or "")
+        row = next((doc for doc in db.letters.docs if str(doc["_id"]) == named), None)
+        if not row:
+            return ActiveScope(db, user, None, None)
+        return ActiveScope(db, user, str(row["organization_id"]), str(row["project_id"]) if row.get("project_id") else None)
+
+    app.dependency_overrides[correspondence_scope] = _own_project_selected
     return app
 
 

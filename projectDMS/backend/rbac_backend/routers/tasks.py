@@ -6,6 +6,7 @@ import logging
 from ..core.database import get_db
 from ..core.permissions import Permissions
 from ..core.security import get_current_user, CurrentUser
+from ..core.tenant_context import ActiveScope, correspondence_scope
 from ..models.task import Task, TaskCreate, TaskUpdate, TaskComment, TaskCommentCreate
 from ..services.policy_service import PolicyService
 
@@ -134,8 +135,10 @@ async def list_tasks(
     db=Depends(get_db),
     current_user: CurrentUser = Depends(get_current_user),
     policy: PolicyService = Depends(get_policy),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
-    """List tasks. Permission-gated and scoped to the caller's org/project."""
+    """List tasks. Permission-gated, scoped to the caller's org/project and pinned to the navbar selection."""
+    organization_id, project_id = await selection.list_filters(organization_id, project_id)
     # Default to the caller's own organization when no explicit scope is given,
     # so "list my tasks" authorizes against the user's scope rather than denying.
     await policy.authorize(
@@ -172,12 +175,14 @@ async def task_board(
     db=Depends(get_db),
     current_user: CurrentUser = Depends(get_current_user),
     policy: PolicyService = Depends(get_policy),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
     """Assignment board: tasks grouped by lifecycle stage (task_type), tenant-scoped.
 
     Powers the Draft / Review / Approve columns on the Tasks page. Returns a
     ``columns`` map keyed by task_type so the client renders without re-grouping.
     """
+    organization_id, project_id = await selection.list_filters(organization_id, project_id)
     await policy.authorize(
         current_user,
         Permissions.TASK_VIEW,
@@ -213,9 +218,17 @@ async def create_task(
     db=Depends(get_db),
     current_user: CurrentUser = Depends(get_current_user),
     policy: PolicyService = Depends(get_policy),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
-    """Create a task. Org/project default to the caller's context when omitted."""
+    """Create a task in the navbar selection. Org/project default to it when omitted."""
     payload = body.model_dump(exclude_unset=True)
+    # A new task belongs to the selection unless the body places it; either way
+    # it must be the selected project (or organisation), never "All".
+    if not payload.get("project_id") and selection.project_id:
+        payload.setdefault("organization_id", selection.organization_id)
+        payload["project_id"] = selection.project_id
+    if not payload.get("organization_id") and selection.organization_id:
+        payload["organization_id"] = selection.organization_id
     if not payload.get("organization_id") and getattr(current_user, "organization_id", None):
         payload["organization_id"] = current_user.organization_id
     if not payload.get("project_id") and getattr(current_user, "project_id", None):
@@ -230,6 +243,7 @@ async def create_task(
         organization_id=payload.get("organization_id"),
         project_id=payload.get("project_id"),
     )
+    await selection.require_target(payload)
 
     task = Task(**payload)
     res = await db.tasks.insert_one(task.model_dump(by_alias=True))
@@ -246,8 +260,10 @@ async def get_task(
     db=Depends(get_db),
     current_user: CurrentUser = Depends(get_current_user),
     policy: PolicyService = Depends(get_policy),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
     task = await _load_authorized(task_id, Permissions.TASK_VIEW, db, current_user, policy)
+    await selection.require_visible(task)
     return Task(**task)
 
 
@@ -258,8 +274,10 @@ async def update_task(
     db=Depends(get_db),
     current_user: CurrentUser = Depends(get_current_user),
     policy: PolicyService = Depends(get_policy),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
     existing = await _load_authorized(task_id, Permissions.TASK_EDIT, db, current_user, policy)
+    await selection.require_target(existing)
     update_data = body.model_dump(exclude_unset=True)
     update_data["updated_at"] = datetime.utcnow()
     updated = await db.tasks.find_one_and_update(
@@ -280,9 +298,11 @@ async def add_task_comment(
     db=Depends(get_db),
     current_user: CurrentUser = Depends(get_current_user),
     policy: PolicyService = Depends(get_policy),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
     """Append a comment to a task. Permission-gated and tenant-scoped."""
-    await _load_authorized(task_id, Permissions.TASK_EDIT, db, current_user, policy)
+    held = await _load_authorized(task_id, Permissions.TASK_EDIT, db, current_user, policy)
+    await selection.require_target(held)
     author_name = " ".join(
         part for part in (
             getattr(current_user, "first_name", None),
@@ -311,7 +331,9 @@ async def delete_task(
     db=Depends(get_db),
     current_user: CurrentUser = Depends(get_current_user),
     policy: PolicyService = Depends(get_policy),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
-    await _load_authorized(task_id, Permissions.TASK_DELETE, db, current_user, policy)
+    held = await _load_authorized(task_id, Permissions.TASK_DELETE, db, current_user, policy)
+    await selection.require_target(held)
     await db.tasks.delete_one({"_id": task_id})
     return {"message": "Task deleted successfully"}

@@ -1,3 +1,4 @@
+import { requestErrorText } from "@/services/active-scope";
 import React, { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -85,7 +86,7 @@ const AppraisalRegisters: React.FC<Props> = ({ reportId, organizationId, project
       toast.success(`Created ${total} register entries`);
       await load();
     } catch (e: any) {
-      toast.error(e?.response?.data?.detail || "Failed to create registers");
+      toast.error(requestErrorText(e, "Failed to create registers", "register"));
     } finally {
       setCreating(false);
     }
@@ -115,7 +116,7 @@ const AppraisalRegisters: React.FC<Props> = ({ reportId, organizationId, project
       });
       toast.success("Task created from finding");
     } catch (e: any) {
-      toast.error(e?.response?.data?.detail || "Failed to create task");
+      toast.error(requestErrorText(e, "Failed to create task", "task"));
     }
   };
 
@@ -129,7 +130,7 @@ const AppraisalRegisters: React.FC<Props> = ({ reportId, organizationId, project
       });
       toast.success("Claim raised from risk");
     } catch (e: any) {
-      toast.error(e?.response?.data?.detail || "Failed to raise claim");
+      toast.error(requestErrorText(e, "Failed to raise claim", "claim"));
     }
   };
 

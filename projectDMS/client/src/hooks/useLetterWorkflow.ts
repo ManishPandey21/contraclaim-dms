@@ -1,3 +1,4 @@
+import { requestErrorText } from "@/services/active-scope";
 import { useState, useEffect, useCallback } from "react";
 import { api } from "@/services/api";
 import { getCurrentUserProfile, SessionProfile } from "@/services/session-api";
@@ -402,7 +403,7 @@ export const useLetterWorkflow = () => {
           setProjects([]);
         }
       } catch (e: any) {
-        setError(e?.response?.data?.detail || "Failed to load initial data");
+        setError(requestErrorText(e, "Failed to load initial data", "letter"));
       } finally {
         setIsLoading(false);
       }
@@ -424,7 +425,7 @@ export const useLetterWorkflow = () => {
       );
       setLetters(normalized as any);
     } catch (e: any) {
-      setError(e?.response?.data?.detail || "Failed to load letters");
+      setError(requestErrorText(e, "Failed to load letters", "letter"));
     } finally {
       setIsLoading(false);
     }
@@ -452,7 +453,7 @@ export const useLetterWorkflow = () => {
 
         return created as any;
       } catch (e: any) {
-        setError(e?.response?.data?.detail || "Failed to create letter");
+        setError(requestErrorText(e, "Failed to create letter", "letter"));
         throw e;
       } finally {
         setIsLoading(false);
@@ -483,7 +484,7 @@ export const useLetterWorkflow = () => {
 
         return updated as any;
       } catch (e: any) {
-        setError(e?.response?.data?.detail || "Failed to update letter");
+        setError(requestErrorText(e, "Failed to update letter", "letter"));
         throw e;
       } finally {
         setIsLoading(false);
@@ -515,7 +516,7 @@ export const useLetterWorkflow = () => {
         setIsRequestInputDialogOpen(false);
         return data;
       } catch (e: any) {
-        setError(e?.response?.data?.detail || "Failed to create input request");
+        setError(requestErrorText(e, "Failed to create input request", "letter"));
         throw e;
       } finally {
         setIsLoading(false);

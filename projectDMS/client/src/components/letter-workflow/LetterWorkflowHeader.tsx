@@ -1,3 +1,4 @@
+import { requestErrorText } from "@/services/active-scope";
 import React, { useCallback, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -152,9 +153,7 @@ export const LetterWorkflowHeader: React.FC<LetterWorkflowHeaderProps> = ({
         });
       } catch (error: any) {
         const description =
-          error?.response?.data?.detail ??
-          error?.message ??
-          "Unable to create letter.";
+          requestErrorText(error, "Unable to create letter.", "letter");
         toast({
           title: "Failed to create letter",
           description,
@@ -196,9 +195,7 @@ export const LetterWorkflowHeader: React.FC<LetterWorkflowHeaderProps> = ({
         });
       } catch (error: any) {
         const description =
-          error?.response?.data?.detail ??
-          error?.message ??
-          "Unable to send input request.";
+          requestErrorText(error, "Unable to send input request.", "letter");
         toast({
           title: "Failed to send request",
           description,
@@ -273,9 +270,7 @@ export const LetterWorkflowHeader: React.FC<LetterWorkflowHeaderProps> = ({
       setIsAssignDrafterDialogOpen(false);
     } catch (error: any) {
       const description =
-        error?.response?.data?.detail ??
-        error?.message ??
-        `Unable to assign ${assignmentType}.`;
+        requestErrorText(error, `Unable to assign ${assignmentType}.`, "letter");
       toast({
         title: `Failed to assign ${assignmentType}`,
         description,
