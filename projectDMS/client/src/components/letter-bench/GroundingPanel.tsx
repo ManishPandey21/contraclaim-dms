@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { ShieldAlert, ShieldCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { GroundingStatement, GroundingStatus } from "@/types/letterBench";
-import { BLOCKING_GROUNDING, unresolvedStatements } from "./benchLogic";
+import { BLOCKING_GROUNDING, groundingSummary, openPlaceholders, unresolvedStatements } from "./benchLogic";
 
 const STATUS: Record<GroundingStatus, { label: string; className: string }> = {
   unsupported: { label: "Unsupported", className: "border-red-700 bg-red-50 text-red-900 dark:bg-red-950 dark:text-red-100" },
@@ -21,10 +21,13 @@ const BLOCKING = BLOCKING_GROUNDING;
 
 const StatementRow: React.FC<{ statement: GroundingStatement }> = ({ statement }) => {
   const tone = STATUS[statement.status];
+  // The drafter's own directions also carry this status; only a recorded basis is a confirmation.
+  const label =
+    statement.status === "user_confirmed" && !statement.confirmation_basis ? "From the drafter's directions" : tone.label;
   return (
     <li className="rounded border bg-card p-2.5 text-sm" data-testid="grounding-statement">
       <div className="mb-1 flex flex-wrap items-center gap-2">
-        <span className={cn("rounded border px-1.5 py-0.5 text-[11px] font-medium", tone.className)}>{tone.label}</span>
+        <span className={cn("rounded border px-1.5 py-0.5 text-[11px] font-medium", tone.className)}>{label}</span>
         <span className="text-[11px] text-muted-foreground">{statement.classification.replace(/_/g, " ")}</span>
       </div>
       <p className="font-serif leading-6 text-foreground">{statement.text}</p>
@@ -67,11 +70,11 @@ const StatementRow: React.FC<{ statement: GroundingStatement }> = ({ statement }
 export const GroundingPanel: React.FC<{ grounding?: GroundingStatement[] }> = ({ grounding }) => {
   const statements = (grounding ?? []).filter((s) => s.material || s.status !== "not_applicable");
   if (!grounding || !grounding.length) return null;
-  const open = unresolvedStatements(grounding);
+  const held = unresolvedStatements(grounding).length + openPlaceholders(grounding).length > 0;
   return (
     <section aria-label="Factual grounding" className="mx-4 mb-4 rounded-md border p-3">
       <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-        {open.length ? (
+        {held ? (
           <ShieldAlert className="h-4 w-4 text-red-700" aria-hidden="true" />
         ) : (
           <ShieldCheck className="h-4 w-4 text-emerald-700" aria-hidden="true" />
@@ -79,9 +82,7 @@ export const GroundingPanel: React.FC<{ grounding?: GroundingStatement[] }> = ({
         Factual grounding
       </h3>
       <p className="mt-0.5 text-xs text-muted-foreground">
-        {open.length
-          ? `${open.length} statement(s) are not backed by the sources. The draft cannot be approved until they are resolved.`
-          : "Every factual statement is backed by a source, a user input or a recorded confirmation."}
+        {groundingSummary(grounding)}
       </p>
       {statements.length > 0 && (
         <ul className="mt-2 space-y-2">
