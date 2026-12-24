@@ -1,6 +1,18 @@
 import { api } from "./api";
 
-const STEP_UP_CACHE_MS = 9 * 60 * 1000;
+// A verification is reused for the same action until shortly before the
+// server stops honouring it. The server says how long that is; the fallback
+// is for a response that does not.
+const STEP_UP_FALLBACK_SECONDS = 300;
+const STEP_UP_SAFETY_MARGIN_MS = 30 * 1000;
+
+const cacheLifetimeMs = (expiresInSeconds: unknown) => {
+  const seconds =
+    typeof expiresInSeconds === "number" && expiresInSeconds > 0
+      ? expiresInSeconds
+      : STEP_UP_FALLBACK_SECONDS;
+  return Math.max(0, seconds * 1000 - STEP_UP_SAFETY_MARGIN_MS);
+};
 
 type CachedStepUpToken = {
   token: string;
@@ -37,14 +49,14 @@ export const requestStepUpToken = async (
   action: string,
   password: string
 ): Promise<string> => {
-  const { data } = await api.post<{ step_up_token: string }>("/step-up", {
-    action,
-    password,
-  });
+  const { data } = await api.post<{ step_up_token: string; expires_in?: number }>(
+    "/step-up",
+    { action, password }
+  );
   const token = data.step_up_token;
   tokenCache.set(action, {
     token,
-    expiresAt: Date.now() + STEP_UP_CACHE_MS,
+    expiresAt: Date.now() + cacheLifetimeMs(data.expires_in),
   });
   return token;
 };

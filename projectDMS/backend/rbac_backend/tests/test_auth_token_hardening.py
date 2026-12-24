@@ -163,7 +163,7 @@ async def test_token_predating_min_iat_floor_is_rejected(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_step_up_token_cannot_authenticate_session():
-    step_up = StepUpService().create_token(user_id="user-1", action="*")
+    step_up = StepUpService().create_token(user_id="user-1", action="documents.delete")
     request = _FakeRequest(headers={"authorization": f"Bearer {step_up}"})
     with pytest.raises(HTTPException) as exc:
         await get_current_user(request, _FakeDB(_USER_DOC))
@@ -659,7 +659,7 @@ def test_oidc_id_token_without_an_expiry_is_refused():
 
 def test_a_step_up_token_for_one_user_cannot_authorise_another():
     service = StepUpService()
-    token = service.create_token(user_id="user-1", action="*")
+    token = service.create_token(user_id="user-1", action="documents.delete")
 
     service.verify_token(token=token, user_id="user-1", action="documents.delete")
     with pytest.raises(HTTPException) as exc:

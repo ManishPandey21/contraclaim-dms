@@ -26,7 +26,7 @@ from ..utils.validation import validate_email, validate_input
 from ..utils.error_handler import BaseDomainError, handle_exceptions, AuthenticationError
 from ..utils.rate_limiter import RateLimiter
 from ..utils.audit_logger import AuditLogger
-from ..services.step_up_service import StepUpService, STEP_UP_TTL_MINUTES
+from ..services.step_up_service import StepUpService, step_up_ttl_seconds
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -66,13 +66,14 @@ def _clear_auth_cookie(response: Response) -> None:
 
 class StepUpRequest(BaseModel):
     password: str = Field(..., min_length=1, max_length=200)
-    action: str = Field(default="*", max_length=120)
+    #: The one action the token will be good for. There is no "any action".
+    action: str = Field(..., min_length=1, max_length=120)
 
 
 class StepUpResponse(BaseModel):
     step_up_token: str
     token_type: str = "step_up"
-    expires_in: int = STEP_UP_TTL_MINUTES * 60
+    expires_in: int
 
 
 class CsrfTokenResponse(BaseModel):
@@ -624,6 +625,7 @@ async def get_current_user_info(
 @handle_exceptions
 async def issue_step_up_token(
     payload: StepUpRequest,
+    request: Request,
     db=Depends(get_db),
     current_user: CurrentUser = Depends(get_current_user),
 ):
@@ -632,5 +634,6 @@ async def issue_step_up_token(
         current_user=current_user,
         password=payload.password,
         action=payload.action,
+        session_id=getattr(request.state, "auth_session_id", None),
     )
-    return StepUpResponse(step_up_token=token)
+    return StepUpResponse(step_up_token=token, expires_in=step_up_ttl_seconds())

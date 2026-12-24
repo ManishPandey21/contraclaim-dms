@@ -151,6 +151,8 @@ class Settings(BaseSettings):
     # Whether an Authorization: Bearer token may authenticate a request. The
     # browser application authenticates by cookie only.
     AUTH_BEARER_TOKENS_ENABLED: bool = Field(default=True, validation_alias="AUTH_BEARER_TOKENS_ENABLED")
+    # How long a password re-check stays good for the one action it names.
+    AUTH_STEP_UP_TTL_SECONDS: int = Field(default=300, ge=30, validation_alias="AUTH_STEP_UP_TTL_SECONDS")
     AUTH_COOKIE_NAME: str = Field(default="cc_access_token", validation_alias="AUTH_COOKIE_NAME")
     AUTH_COOKIE_SECURE: bool = Field(default=False, validation_alias="AUTH_COOKIE_SECURE")
     AUTH_COOKIE_SAMESITE: str = Field(default="lax", validation_alias="AUTH_COOKIE_SAMESITE")
@@ -951,6 +953,8 @@ class Settings(BaseSettings):
                 )
             if self.AUTH_REFRESH_SESSIONS_ENABLED:
                 production_errors.extend(self.renewable_session_configuration_errors())
+            if int(self.AUTH_STEP_UP_TTL_SECONDS) > 600:
+                production_errors.append("AUTH_STEP_UP_TTL_SECONDS must not exceed 600 in production")
             if str(self.AUTH_COOKIE_SAMESITE or "").lower() not in {"lax", "strict", "none"}:
                 production_errors.append("AUTH_COOKIE_SAMESITE must be one of: lax, strict, none")
             database_url = str(self.DATABASE_URL or "").lower()

@@ -254,7 +254,7 @@ def test_repeated_connections_share_one_key_and_clean_up(monkeypatch) -> None:
 # Token type
 # ---------------------------------------------------------------------------
 def test_step_up_token_is_refused(monkeypatch) -> None:
-    step_up = StepUpService().create_token(user_id=USER_ID, action="*")
+    step_up = StepUpService().create_token(user_id=USER_ID, action="documents.delete")
     with _socket_app(monkeypatch) as notifications:
         _refused(notifications, "/ws/notifications", cookies={settings.AUTH_COOKIE_NAME: step_up})
 
@@ -267,7 +267,7 @@ def test_signed_non_access_token_is_refused(monkeypatch, token_type) -> None:
 
 
 def test_step_up_token_in_the_cookie_is_refused(monkeypatch) -> None:
-    step_up = StepUpService().create_token(user_id=USER_ID, action="*")
+    step_up = StepUpService().create_token(user_id=USER_ID, action="documents.delete")
     with _socket_app(monkeypatch) as notifications:
         _refused(notifications, "/ws/notifications", cookies={settings.AUTH_COOKIE_NAME: step_up})
 
