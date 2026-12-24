@@ -146,6 +146,12 @@ def _signed(payload: Dict[str, Any]) -> str:
     return jwt.encode(body, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 
+def _open(client: TestClient, token: str):
+    """Open the socket the way a browser does: the session cookie, nothing in the URL."""
+    client.cookies.set(settings.AUTH_COOKIE_NAME, token)
+    return client.websocket_connect("/ws/notifications")
+
+
 def _connects(notifications: _Notifications, url: str, cookies=None) -> bool:
     """Open the socket, prove it is live with ping/pong, return whether it was accepted."""
     client = TestClient(app)
@@ -175,7 +181,7 @@ def _refused(notifications: _Notifications, url: str, cookies=None) -> None:
 def test_valid_access_token_connects_under_the_principals_id(monkeypatch) -> None:
     with _socket_app(monkeypatch) as notifications:
         client = TestClient(app)
-        with client.websocket_connect(f"/ws/notifications?token={_access_token()}") as socket:
+        with _open(client, _access_token()) as socket:
             socket.send_text("ping")
             assert socket.receive_text() == "pong"
             assert set(notifications.manager._connections) == {USER_ID}
@@ -190,9 +196,34 @@ def test_auth_cookie_path_still_connects(monkeypatch) -> None:
         )
 
 
+def test_a_token_in_the_url_is_refused_even_when_it_is_valid(monkeypatch) -> None:
+    """A URL is written to access logs and browser history; a credential must never ride in one."""
+    with _socket_app(monkeypatch) as notifications:
+        _refused(notifications, f"/ws/notifications?token={_access_token()}")
+
+
+def test_a_token_in_the_url_is_refused_alongside_a_valid_cookie(monkeypatch) -> None:
+    """Refusing the whole handshake is what makes a client that still sends one visible."""
+    with _socket_app(monkeypatch) as notifications:
+        _refused(
+            notifications,
+            f"/ws/notifications?token={_access_token()}",
+            cookies={settings.AUTH_COOKIE_NAME: _access_token()},
+        )
+
+
+def test_an_empty_token_parameter_is_refused_too(monkeypatch) -> None:
+    with _socket_app(monkeypatch) as notifications:
+        _refused(
+            notifications,
+            "/ws/notifications?token=",
+            cookies={settings.AUTH_COOKIE_NAME: _access_token()},
+        )
+
+
 def test_active_session_connects(monkeypatch) -> None:
     with _socket_app(monkeypatch, redis=_Redis(live_sessions={"sess-live"})) as notifications:
-        assert _connects(notifications, f"/ws/notifications?token={_access_token(session_id='sess-live')}")
+        assert _connects(notifications, "/ws/notifications", cookies={settings.AUTH_COOKIE_NAME: _access_token(session_id='sess-live')})
 
 
 def test_token_without_user_id_claim_keys_on_the_resolved_principal(monkeypatch) -> None:
@@ -200,7 +231,7 @@ def test_token_without_user_id_claim_keys_on_the_resolved_principal(monkeypatch)
     token = _signed({"sub": EMAIL, "type": "access"})
     with _socket_app(monkeypatch) as notifications:
         client = TestClient(app)
-        with client.websocket_connect(f"/ws/notifications?token={token}") as socket:
+        with _open(client, token) as socket:
             socket.send_text("ping")
             assert socket.receive_text() == "pong"
             assert set(notifications.manager._connections) == {USER_ID}
@@ -209,7 +240,8 @@ def test_token_without_user_id_claim_keys_on_the_resolved_principal(monkeypatch)
 def test_repeated_connections_share_one_key_and_clean_up(monkeypatch) -> None:
     with _socket_app(monkeypatch) as notifications:
         client = TestClient(app)
-        url = f"/ws/notifications?token={_access_token()}"
+        client.cookies.set(settings.AUTH_COOKIE_NAME, _access_token())
+        url = "/ws/notifications"
         with client.websocket_connect(url) as first, client.websocket_connect(url) as second:
             for socket in (first, second):
                 socket.send_text("ping")
@@ -224,14 +256,14 @@ def test_repeated_connections_share_one_key_and_clean_up(monkeypatch) -> None:
 def test_step_up_token_is_refused(monkeypatch) -> None:
     step_up = StepUpService().create_token(user_id=USER_ID, action="*")
     with _socket_app(monkeypatch) as notifications:
-        _refused(notifications, f"/ws/notifications?token={step_up}")
+        _refused(notifications, "/ws/notifications", cookies={settings.AUTH_COOKIE_NAME: step_up})
 
 
 @pytest.mark.parametrize("token_type", ["refresh", "password_reset", "invite"])
 def test_signed_non_access_token_is_refused(monkeypatch, token_type) -> None:
     token = _signed({"sub": EMAIL, "user_id": USER_ID, "type": token_type})
     with _socket_app(monkeypatch) as notifications:
-        _refused(notifications, f"/ws/notifications?token={token}")
+        _refused(notifications, "/ws/notifications", cookies={settings.AUTH_COOKIE_NAME: token})
 
 
 def test_step_up_token_in_the_cookie_is_refused(monkeypatch) -> None:
@@ -246,12 +278,12 @@ def test_step_up_token_in_the_cookie_is_refused(monkeypatch) -> None:
 def test_token_below_the_revocation_floor_is_refused(monkeypatch) -> None:
     floor = int(time.time()) + 3600
     with _socket_app(monkeypatch, redis=_Redis(min_iat=floor)) as notifications:
-        _refused(notifications, f"/ws/notifications?token={_access_token()}")
+        _refused(notifications, "/ws/notifications", cookies={settings.AUTH_COOKIE_NAME: _access_token()})
 
 
 def test_logged_out_session_is_refused(monkeypatch) -> None:
     with _socket_app(monkeypatch, redis=_Redis(live_sessions=())) as notifications:
-        _refused(notifications, f"/ws/notifications?token={_access_token(session_id='sess-gone')}")
+        _refused(notifications, "/ws/notifications", cookies={settings.AUTH_COOKIE_NAME: _access_token(session_id='sess-gone')})
 
 
 # ---------------------------------------------------------------------------
@@ -259,13 +291,13 @@ def test_logged_out_session_is_refused(monkeypatch) -> None:
 # ---------------------------------------------------------------------------
 def test_unknown_or_deleted_account_is_refused(monkeypatch) -> None:
     with _socket_app(monkeypatch, users=()) as notifications:
-        _refused(notifications, f"/ws/notifications?token={_access_token()}")
+        _refused(notifications, "/ws/notifications", cookies={settings.AUTH_COOKIE_NAME: _access_token()})
 
 
 def test_disabled_account_is_refused(monkeypatch) -> None:
     disabled = dict(_ACTIVE_USER, disabled=True)
     with _socket_app(monkeypatch, users=(disabled,)) as notifications:
-        _refused(notifications, f"/ws/notifications?token={_access_token()}")
+        _refused(notifications, "/ws/notifications", cookies={settings.AUTH_COOKIE_NAME: _access_token()})
 
 
 # ---------------------------------------------------------------------------
@@ -274,7 +306,7 @@ def test_disabled_account_is_refused(monkeypatch) -> None:
 def test_token_naming_nobody_is_refused_and_never_keyed_none(monkeypatch) -> None:
     token = _signed({"type": "access"})
     with _socket_app(monkeypatch) as notifications:
-        _refused(notifications, f"/ws/notifications?token={token}")
+        _refused(notifications, "/ws/notifications", cookies={settings.AUTH_COOKIE_NAME: token})
         assert "None" not in notifications.manager._connections
 
 
@@ -282,13 +314,13 @@ def test_token_with_only_a_user_id_claim_is_refused(monkeypatch) -> None:
     """HTTP builds the principal from ``sub``; a bare ``user_id`` names nobody there."""
     token = _signed({"user_id": USER_ID, "type": "access"})
     with _socket_app(monkeypatch) as notifications:
-        _refused(notifications, f"/ws/notifications?token={token}")
+        _refused(notifications, "/ws/notifications", cookies={settings.AUTH_COOKIE_NAME: token})
 
 
 @pytest.mark.parametrize("token", ["", "not-a-jwt", "a.b.c"])
 def test_missing_or_malformed_token_is_refused(monkeypatch, token) -> None:
     with _socket_app(monkeypatch) as notifications:
-        _refused(notifications, f"/ws/notifications?token={token}")
+        _refused(notifications, "/ws/notifications", cookies={settings.AUTH_COOKIE_NAME: token})
 
 
 def test_expired_token_is_refused(monkeypatch) -> None:
@@ -299,7 +331,7 @@ def test_expired_token_is_refused(monkeypatch) -> None:
         algorithm=settings.ALGORITHM,
     )
     with _socket_app(monkeypatch) as notifications:
-        _refused(notifications, f"/ws/notifications?token={token}")
+        _refused(notifications, "/ws/notifications", cookies={settings.AUTH_COOKIE_NAME: token})
 
 
 def test_token_signed_with_another_key_is_refused(monkeypatch) -> None:
@@ -310,7 +342,7 @@ def test_token_signed_with_another_key_is_refused(monkeypatch) -> None:
         algorithm=settings.ALGORITHM,
     )
     with _socket_app(monkeypatch) as notifications:
-        _refused(notifications, f"/ws/notifications?token={token}")
+        _refused(notifications, "/ws/notifications", cookies={settings.AUTH_COOKIE_NAME: token})
 
 
 # ---------------------------------------------------------------------------
@@ -330,7 +362,7 @@ def test_session_store_outage_closes_try_again_later(monkeypatch) -> None:
         monkeypatch.setattr(settings, "AUTH_SESSION_FAIL_CLOSED", True)
         client = TestClient(app)
         with pytest.raises(WebSocketDisconnect) as exc:
-            with client.websocket_connect(f"/ws/notifications?token={_access_token()}") as socket:
+            with _open(client, _access_token()) as socket:
                 socket.send_text("ping")
                 socket.receive_text()
         assert exc.value.code == 1013

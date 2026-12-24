@@ -106,6 +106,10 @@ class Settings(BaseSettings):
     SECRET_KEY: str = Field(default="", validation_alias="SECRET_KEY")
     ALGORITHM: str = Field(default="HS256", validation_alias="ALGORITHM")
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=30, validation_alias="ACCESS_TOKEN_EXPIRE_MINUTES")
+    # Lifetime of a browser session's access token, and of the session-store
+    # entry behind it. One setting for login, refresh and SSO, so the three
+    # cannot drift apart; production bounds it (validate_runtime_configuration).
+    AUTH_ACCESS_TOKEN_TTL_SECONDS: int = Field(default=3600, validation_alias="AUTH_ACCESS_TOKEN_TTL_SECONDS")
     AUTH_COOKIE_NAME: str = Field(default="cc_access_token", validation_alias="AUTH_COOKIE_NAME")
     AUTH_COOKIE_SECURE: bool = Field(default=False, validation_alias="AUTH_COOKIE_SECURE")
     AUTH_COOKIE_SAMESITE: str = Field(default="lax", validation_alias="AUTH_COOKIE_SAMESITE")
@@ -833,6 +837,10 @@ class Settings(BaseSettings):
                 production_errors.append("SECRET_KEY must be at least 32 characters in production")
             if not self.AUTH_COOKIE_SECURE:
                 production_errors.append("AUTH_COOKIE_SECURE must be true in production")
+            if not 60 <= int(self.AUTH_ACCESS_TOKEN_TTL_SECONDS) <= 3600:
+                production_errors.append(
+                    "AUTH_ACCESS_TOKEN_TTL_SECONDS must be between 60 and 3600 in production"
+                )
             if str(self.AUTH_COOKIE_SAMESITE or "").lower() not in {"lax", "strict", "none"}:
                 production_errors.append("AUTH_COOKIE_SAMESITE must be one of: lax, strict, none")
             database_url = str(self.DATABASE_URL or "").lower()

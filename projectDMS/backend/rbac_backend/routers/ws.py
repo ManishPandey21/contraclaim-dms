@@ -27,9 +27,14 @@ async def websocket_notifications(
     """WebSocket endpoint for real-time notifications.
 
     Authentication strategy:
-      * Preferred: token query parameter containing the JWT access token
-      * Production: HttpOnly auth cookie set by the API login flow
+      * The HttpOnly auth cookie set by the API login flow, and nothing else
       * Development only: user_id query parameter when ALLOW_DEV_HEADERS=True
+
+    A ``token`` query parameter is refused outright, valid or not, and even
+    beside a valid cookie: a URL is written to access logs and kept in browser
+    history, so a credential must never travel in one. Refusing the handshake
+    (rather than ignoring the parameter) keeps a client that still sends one
+    from working by accident.
 
     A token opens the socket exactly when it would authenticate an HTTP request:
     ``principal_from_access_token`` is the check ``get_current_user`` runs (token
@@ -37,7 +42,12 @@ async def websocket_notifications(
     account is refused as ``get_current_active_user`` refuses it. The connection
     is keyed by the resolved principal's id, never by an unchecked token claim.
     """
-    token = websocket.query_params.get("token") or websocket.cookies.get(settings.AUTH_COOKIE_NAME)
+    if "token" in websocket.query_params:
+        logger.warning("WebSocket refused: a credential was sent in the URL")
+        await websocket.close(code=UNAUTHENTICATED_CLOSE)
+        return
+
+    token = websocket.cookies.get(settings.AUTH_COOKIE_NAME)
     user_id: Optional[str] = None
 
     if token:

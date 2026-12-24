@@ -32,6 +32,11 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+def access_token_ttl_seconds() -> int:
+    """Lifetime of an access token and of its session-store entry, in seconds."""
+    return max(1, int(settings.AUTH_ACCESS_TOKEN_TTL_SECONDS))
+
+
 def _set_auth_cookie(response: Response, token: str, max_age: int) -> None:
     response.set_cookie(
         key=settings.AUTH_COOKIE_NAME,
@@ -194,7 +199,8 @@ class AuthController:
             await self.auth_service.reset_failed_attempts(user.id)
 
             # Create access token bound to a single session token
-            access_token_expires = timedelta(minutes=60)  # Configurable
+            access_token_ttl = access_token_ttl_seconds()
+            access_token_expires = timedelta(seconds=access_token_ttl)
             session_id = await self.auth_service.create_user_session(
                 user.id, client_ip, user_agent, access_token_expires
             )
@@ -202,7 +208,6 @@ class AuthController:
                 data={
                     "sub": user.email,
                     "user_id": str(user.id),
-                    "roles": user.roles,
                     "session_id": session_id,
                     # The generation of the password just verified (same document).
                     CREDENTIAL_VERSION_CLAIM: user.credential_version,
@@ -227,7 +232,7 @@ class AuthController:
             return LoginResponse(
                 access_token=access_token,
                 token_type="bearer",
-                expires_in=3600,
+                expires_in=access_token_ttl,
                 user=user_info
             )
 
@@ -293,12 +298,12 @@ class AuthController:
                 )
 
             # Create new access token
-            access_token_expires = timedelta(minutes=60)
+            access_token_ttl = access_token_ttl_seconds()
+            access_token_expires = timedelta(seconds=access_token_ttl)
             access_token = create_access_token(
                 data={
                     "sub": user.email,
                     "user_id": str(user.id),
-                    "roles": user.roles,
                     "session_id": session_id,
                     CREDENTIAL_VERSION_CLAIM: current_user.credential_version,
                 },
@@ -317,7 +322,7 @@ class AuthController:
             return TokenResponse(
                 access_token=access_token,
                 token_type="bearer",
-                expires_in=3600
+                expires_in=access_token_ttl
             )
 
         except (BaseDomainError, HTTPException):

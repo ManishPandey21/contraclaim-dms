@@ -24,7 +24,7 @@ from ..core.security import create_access_token
 from ..services.authentication_service import AuthenticationService
 from ..services.credential_fields import CREDENTIAL_VERSION_CLAIM, credential_version
 from ..services.oidc_service import OidcError, OidcService, resolve_or_provision_user
-from .auth import _set_auth_cookie
+from .auth import _set_auth_cookie, access_token_ttl_seconds
 from ..utils.error_handler import BaseDomainError
 
 logger = logging.getLogger(__name__)
@@ -98,7 +98,8 @@ async def sso_callback(
         raise HTTPException(status_code=502, detail="SSO sign-in failed")
 
     user_id = str(user.get("_id") or user.get("id") or "")
-    expires = timedelta(minutes=60)
+    ttl_seconds = access_token_ttl_seconds()
+    expires = timedelta(seconds=ttl_seconds)
     auth_service = AuthenticationService()
     session_id = await auth_service.create_user_session(
         user_id,
@@ -110,7 +111,6 @@ async def sso_callback(
         {
             "sub": user.get("email"),
             "user_id": user_id,
-            "roles": user.get("roles", []),
             "session_id": session_id,
             CREDENTIAL_VERSION_CLAIM: credential_version(user),
         },
@@ -118,7 +118,7 @@ async def sso_callback(
     )
 
     redirect = RedirectResponse(settings.OIDC_POST_LOGIN_REDIRECT or "/", status_code=307)
-    _set_auth_cookie(redirect, token, 3600)
+    _set_auth_cookie(redirect, token, ttl_seconds)
     redirect.delete_cookie(_STATE_COOKIE, path="/")
     redirect.delete_cookie(_NONCE_COOKIE, path="/")
     return redirect
