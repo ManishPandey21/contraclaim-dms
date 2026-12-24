@@ -2,8 +2,9 @@
 
 **Bullet, verbatim:** "Fresh install path is tested against real MongoDB."
 
-**Catalogue coverage: 22 of 22 migrations**, as of the run of 2026-11-14 recorded
-in "The 22-migration catalogue" below. The mapping that follows is the original
+**Catalogue coverage: 23 of 23 migrations**, as of the run of 2026-12-24 recorded
+in "The 23-migration catalogue" at the end of this file. The 22-migration run of
+2026-11-14 is kept below as measured. The mapping that follows is the original
 19-migration staging run and is kept as measured.
 
 **Disposition: SATISFIED by the R-A8Q Stage B staging run, 2026-09-08.** No new
@@ -201,3 +202,127 @@ The script starts its own MongoDB on a private docker network, reads no
 `DATABASE_URL`, env file or compose project, removes what it started, and
 changes no tracked file. It exits non-zero without an evidence block if any
 step is not exactly as expected.
+
+## The 23-migration catalogue: run of 2026-12-24
+
+**Disposition: migration path re-earned for 23 of 23.** One migration was added
+after the 2026-11-14 run: `20261225_0001 auth_sessions_indexes`, which creates
+the two indexes of the new `auth_sessions` collection and changes no existing
+collection. It was applied, with the other 22, to an empty MongoDB by
+`scripts/gate6_fresh_install.sh`. The output below is that script's evidence
+block, unedited.
+
+### Where it ran, and what that means
+
+- **Not on the staging host.** As on 2026-11-14, it ran in an ephemeral cloud
+  development container, executed by the coding agent working on the branch
+  named in the block. It relies on the release owner's instruction of
+  2026-11-14 that a disposable, empty `mongo:8.0` is acceptable evidence for
+  this bullet; no new instruction was sought for this run, and the same script
+  runs unchanged on staging if a staging execution is wanted as well.
+- **Backend image.** Built from `backend/Dockerfile` at the commit named in the
+  block, with the same single build-time difference as before: the container's
+  outbound TLS is intercepted by a proxy, so its CA bundle was bind-mounted for
+  the `pip install` instruction only. A bind mount leaves no file in the image,
+  and no source file differs from the commit. That is why the block says the
+  image was supplied rather than built by the run.
+- **The new migration, read back.** The script's own checks name the three
+  Letter Bench migrations only. For the new one, the post-run fingerprint the
+  script takes of every collection (step log `11-fingerprint-after`) shows
+  `auth_sessions` with 0 documents and the indexes `_id_`,
+  `auth_sessions_user_active` (`user_id`, `revoked_at`, `created_at` descending)
+  and `auth_sessions_purge_ttl` (`purge_at`), and the ledger holds 23 rows.
+
+### What this run did not re-measure
+
+The same as on 2026-11-14: the script does not start the application, so the
+permission-catalogue and application-serving measurements remain the 2026-09-08
+ones. The new migration touches neither the `permissions` collection nor any
+collection the Gate 2 and Gate 3 suites read.
+
+### Evidence block
+
+```text
+GATE 6 BULLET 2 - FRESH INSTALL RUN  gate6-20261224t215823z-8245
+Result            PASS - 23/23 migrations applied to an empty MongoDB
+Date (UTC)        2026-12-24T21:58:57Z
+Host              Linux 6.18.44-fc-v5705 x86_64; docker 29.10.2
+Commit            2cab1bd03dfa1b910fd203f79feb2030dfb20887 (claude/project-thread-u6ytqd); uncommitted backend changes: 0
+Backend image     contraclaim-gate6-backend:2cab1bd03dfa-sandboxca sha256:c12fd1116728b86de00da3a48cbb8a0c2ba232084ac6195c53edbfc7842ba5bc
+                  supplied (GATE6_BACKEND_IMAGE)
+MongoDB           mongo:8.0 sha256:409c6c0c62512e19f2b24460e17d5114ed147d555ef4b782d72c902cb816c81c
+                  server version 8.0.40; replica set read back from rs.status().set: gate6rs
+                  disposable container on a private network: no published port, no host bind mount
+
+Empty before anything ran
+  databases=["admin","config","local"]
+  user_databases=0
+  target_database=gate6_fresh_install
+  target_collections=0
+  ledger_rows=0
+  EMPTY=YES
+Target read back from inside the backend container
+  configured_host=gate6-20261224t215823z-8245-mongo
+  database=gate6_fresh_install
+  server_me=gate6-20261224t215823z-8245-mongo:27017
+  server_set=gate6rs
+
+Commands (each in a new backend container: docker run --rm --network <private> -e DATABASE_URL=mongodb://<disposable>:27017/gate6_fresh_install?replicaSet=gate6rs -e MONGODB_DATABASE=gate6_fresh_install -e MONGODB_REPLICA_SET=gate6rs -e ENVIRONMENT=development contraclaim-gate6-backend:2cab1bd03dfa-sandboxca)
+  1. python -m rbac_backend.scripts.migrate_database --list
+       exit 0   total=23 applied=0 pending=23 applied_not_in_catalogue=0
+  2. python -m rbac_backend.scripts.migrate_database --fail-on-warning
+       exit 0   total=23 applied=0 dry_run=23 skipped=0 warnings=0 notices=2; database still empty afterwards
+  3. python -m rbac_backend.scripts.migrate_database --apply --fail-on-warning
+       exit 0   total=23 applied=23 dry_run=0 skipped=0 warnings=0 notices=2
+  4. python -m rbac_backend.scripts.migrate_database --apply --fail-on-warning   (second apply)
+       exit 0   total=23 applied=0 dry_run=0 skipped=23 warnings=0 notices=0
+       collections=154 indexes=525 documents=30, identical before and after
+  5. python -m rbac_backend.scripts.migrate_database --list
+       exit 0   total=23 applied=23 pending=0 applied_not_in_catalogue=0
+
+Letter Bench migrations 20261114_0001 to _0003, read with mongosh: 28 passed, 0 failed
+  PASS  collection skills exists
+  PASS  collection skill_versions exists
+  PASS  collection skill_bindings exists
+  PASS  collection letter_position_boards exists
+  PASS  collection letter_skill_steps exists
+  PASS  index skills.skill_owner_key_unique  -  key={"owner_scope":1,"skill_key":1} unique=true partialFilterExpression=null
+  PASS  index skill_versions.skill_version_unique  -  key={"skill_key":1,"version":1} unique=true partialFilterExpression=null
+  PASS  index skill_versions.skill_version_status  -  key={"skill_key":1,"status":1} unique=false partialFilterExpression=null
+  PASS  index skill_bindings.skill_binding_scope_unique  -  key={"organization_id":1,"project_id":1,"skill_key":1} unique=true partialFilterExpression=null
+  PASS  index letter_position_boards.bench_board_letter_unique  -  key={"letter_id":1} unique=true partialFilterExpression=null
+  PASS  index letter_position_boards.bench_board_scope_time  -  key={"organization_id":1,"project_id":1,"updated_at":-1} unique=false partialFilterExpression=null
+  PASS  index letter_position_boards.bench_board_document_unique  -  key={"organization_id":1,"incoming_document_id":1} unique=true partialFilterExpression={"incoming_document_id":{"$type":"string"}}
+  PASS  index letter_position_boards.bench_board_trigger_unique  -  key={"organization_id":1,"trigger.type":1,"trigger.id":1} unique=true partialFilterExpression={"trigger.id":{"$type":"string"}}
+  PASS  index letter_skill_steps.bench_step_letter_time  -  key={"letter_id":1,"created_at":1} unique=false partialFilterExpression=null
+  PASS  index letter_skill_steps.bench_step_idempotency_unique  -  key={"letter_id":1,"skill_key":1,"skill_hash":1,"input_hash":1} unique=true partialFilterExpression=null
+  PASS  index letter_skill_steps.bench_step_id_unique  -  key={"step_id":1} unique=true partialFilterExpression=null
+  PASS  partial unique indexes expected  -  2 declared
+  PASS  skill_versions holds exactly the three system skills  -  3 rows
+  PASS  skill indian-infra-contract-letters seeded at 1.0.0, published, system-owned  -  version=1.0.0 status=published owner_scope=system
+  PASS  skill indian-infra-letter-analysis seeded at 1.0.0, published, system-owned  -  version=1.0.0 status=published owner_scope=system
+  PASS  skill indian-infra-variations seeded at 1.0.0, published, system-owned  -  version=1.0.0 status=published owner_scope=system
+  PASS  skills holds exactly the three system skills  -  3 rows
+  PASS  skill indian-infra-contract-letters active, latest published 1.0.0
+  PASS  skill indian-infra-letter-analysis active, latest published 1.0.0
+  PASS  skill indian-infra-variations active, latest published 1.0.0
+  PASS  ledger records 20261114_0001
+  PASS  ledger records 20261114_0002
+  PASS  ledger records 20261114_0003
+Seeded skills (key, version, content hash) - equal to the files bundled in the image: YES
+  indian-infra-contract-letters 1.0.0 818a6ad8f429feedbac0732bce835af5948992af029e2ddc6a507f9847151754
+  indian-infra-letter-analysis 1.0.0 4fb6f430b50aa8e166ebe044f500597a794aa36f26e9f6020947ae841fe9be53
+  indian-infra-variations 1.0.0 49bb0d50e9a05301004d567904ad00b4fd5a4fefe50cf30df20b41823e1f62ad
+Unique indexes probed with real inserts (probe rows removed afterwards): 9 passed, 0 failed
+  PASS  two boards without a document are both accepted
+  PASS  two boards with a null document are both accepted
+  PASS  first board for a document is accepted
+  PASS  second board for the same document is refused  -  E11000 bench_board_document_unique
+  PASS  first board for a trigger record is accepted
+  PASS  second board for the same trigger record is refused  -  E11000 bench_board_trigger_unique
+  PASS  second board for the same letter is refused  -  E11000 bench_board_letter_unique
+  PASS  a second 1.0.0 of a seeded skill is refused  -  E11000 skill_version_unique
+  PASS  probe rows removed  -  0 left
+
+Step logs         /tmp/gate6-out
+```
