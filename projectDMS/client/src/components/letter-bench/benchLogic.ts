@@ -256,11 +256,44 @@ export const BENCH_MIN_HEIGHT = 420;
 
 /** Height that fills the viewport below the element's top edge, never less than a usable minimum. */
 export function fillHeight(viewportHeight: number, top: number): number {
-  return Math.max(BENCH_MIN_HEIGHT, Math.round(viewportHeight - Math.max(0, top)));
+  return Math.max(BENCH_MIN_HEIGHT, Math.floor(viewportHeight - Math.max(0, top)));
 }
 
 /** On a phone the Bench takes the whole screen instead of the sliver the app shell leaves it. */
 export const BENCH_FULLSCREEN_MAX = 640;
+/**
+ * The same on a short window (a small laptop, or a browser zoomed far in): below
+ * this height the app's top bar would leave the panes too little room, and the
+ * page would have to scroll as well as its panes.
+ */
+export const BENCH_FULLSCREEN_SHORT = 560;
+
+export function needsWholeScreen(viewportWidth: number, viewportHeight: number): boolean {
+  if (viewportWidth <= 0 || viewportHeight <= 0) return false;
+  return viewportWidth < BENCH_FULLSCREEN_MAX || viewportHeight < BENCH_FULLSCREEN_SHORT;
+}
+
+/** Narrowest a side-by-side pane may be dragged, in pixels. */
+export const BENCH_PANE_MIN_WIDTH = 320;
+
+/**
+ * The range the letter/positions divider may move in, as a share of the
+ * container: never past the fixed limits, and never so far that a pane is
+ * narrower than it can be read at this width.
+ */
+export function splitRange(containerWidth: number, min: number, max: number): { min: number; max: number } {
+  if (containerWidth <= 0) return { min, max };
+  const floor = Math.min(50, (BENCH_PANE_MIN_WIDTH / containerWidth) * 100);
+  const low = Math.max(min, Math.ceil(floor));
+  return { min: low, max: Math.max(low, Math.min(max, 100 - low)) };
+}
+
+/** F6 moves between the Bench's regions; Shift+F6 goes back. */
+export function nextRegionIndex(current: number, count: number, backwards: boolean): number {
+  if (count <= 0) return -1;
+  if (current < 0) return backwards ? count - 1 : 0;
+  return (current + (backwards ? -1 : 1) + count) % count;
+}
 
 /**
  * Bring an element into view by scrolling ONLY its own Bench pane. Unlike

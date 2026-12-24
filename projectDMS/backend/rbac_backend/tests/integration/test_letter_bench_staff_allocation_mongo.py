@@ -419,6 +419,60 @@ def test_the_letter_screen_transitions_follow_the_same_chain(monkeypatch) -> Non
     _run(scenario)
 
 
+def test_the_reviewer_and_the_approver_send_a_letter_back_without_editing_it(monkeypatch) -> None:
+    """Each returns the letter from their own stage; nobody else may, and the text stays as it was."""
+
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            path, body = f"/api/letters/{LETTER}/send-back", {"comment": "Cite the clause."}
+            text = "We do not accept the claim."
+
+            async def stored() -> Dict[str, Any]:
+                return await env.db.letters.find_one({"_id": ObjectId(LETTER)})
+
+            await env.db.letters.update_one({"_id": ObjectId(LETTER)}, {"$set": {"content": text, "status": "Draft"}})
+            early = await env.call("reviewer", "POST", path, json=body)
+            assert early.status_code == 409, early.text
+
+            run = {"draft_run_id": RUN}
+            assert (await env.call("drafter", "POST", f"/api/letters/{LETTER}/submit", json=run)).status_code == 200
+            for persona in ("drafter", "approver", "narrow_allocation", "unallocated", "sibling_only"):
+                refused = await env.call(persona, "POST", path, json=body)
+                assert refused.status_code == 403, (persona, refused.status_code, refused.text)
+            for wrong, code in (({"comment": " "}, 422), ({"comment": "No.", "reject": True}, 409)):
+                refused = await env.call("reviewer", "POST", path, json=wrong)
+                assert refused.status_code == code, refused.text
+            assert (await stored())["status"] == "Review"
+
+            returned = await env.call("reviewer", "POST", path, json=body)
+            assert returned.status_code == 200, returned.text
+            letter = await stored()
+            assert (letter["status"], letter["content"]) == ("Draft", text)
+            assert letter["status_history"][-1]["comment"] == "Cite the clause."
+            assert letter["status_history"][-1]["actor_id"] == "user-reviewer"
+
+            again = await env.call("drafter", "POST", f"/api/letters/{LETTER}/submit", json=run)
+            assert again.status_code == 200, again.text
+            approved = await env.call(
+                "reviewer", "POST", f"/api/letters/{LETTER}/approve", json={**run, "comment": "Checked."}
+            )
+            assert approved.status_code == 200, approved.text
+            assert (await stored())["status_history"][-1]["comment"] == "Checked."
+
+            for persona in ("drafter", "reviewer"):
+                refused = await env.call(persona, "POST", path, json=body)
+                assert refused.status_code == 403, (persona, refused.status_code, refused.text)
+            back = await env.call("approver", "POST", path, json=body)
+            assert back.status_code == 200, back.text
+            assert (await stored())["status"] == "Review"
+            assert (await env.call("reviewer", "POST", f"/api/letters/{LETTER}/approve", json=run)).status_code == 200
+            rejected = await env.call("approver", "POST", path, json={"reject": True})
+            assert rejected.status_code == 200, rejected.text
+            assert (await stored())["status"] == "Rejected"
+
+    _run(scenario)
+
+
 def test_three_different_people_walk_the_approval_chain(monkeypatch) -> None:
     async def scenario() -> None:
         async with _env(monkeypatch) as env:

@@ -543,8 +543,8 @@ export const useLetterWorkflow = () => {
   );
 
   const approveLetter = useCallback(
-    async (id: string) => {
-      await api.post(`/letters/${id}/approve`, {}, headerFor(id));
+    async (id: string, comment?: string) => {
+      await api.post(`/letters/${id}/approve`, comment ? { comment } : {}, headerFor(id));
       await fetchLetters();
     },
     [fetchLetters, headerFor]
@@ -553,6 +553,16 @@ export const useLetterWorkflow = () => {
   const completeLetter = useCallback(
     async (id: string) => {
       await api.post(`/letters/${id}/complete`, {}, headerFor(id));
+      await fetchLetters();
+    },
+    [fetchLetters, headerFor]
+  );
+
+  // Returns a letter from the stage it waits in, or rejects it at final
+  // approval, without saving its text: reviewers and approvers hold no edit right.
+  const sendBackLetter = useCallback(
+    async (id: string, payload: { comment?: string; reject?: boolean }) => {
+      await api.post(`/letters/${id}/send-back`, payload, headerFor(id));
       await fetchLetters();
     },
     [fetchLetters, headerFor]
@@ -694,6 +704,7 @@ export const useLetterWorkflow = () => {
     submitForReview,
     approveLetter,
     completeLetter,
+    sendBackLetter,
     moveLetterToStrategy,
     addComment,
     reassign,

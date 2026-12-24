@@ -156,3 +156,83 @@
     @apply w-80 bg-white border-l border-gray-200 p-4 overflow-y-auto;
   }
 }
+
+/*
+ * Scrollbars for working panes: wide enough to grab, and dark enough against
+ * their track to be seen (the thumb is at least 3:1 against it). Put
+ * `cc-scrollbars` on a container; every scrolling element inside follows.
+ */
+@layer components {
+  .cc-scrollbars::-webkit-scrollbar,
+  .cc-scrollbars ::-webkit-scrollbar {
+    width: 14px;
+    height: 14px;
+  }
+  .cc-scrollbars::-webkit-scrollbar-track,
+  .cc-scrollbars ::-webkit-scrollbar-track {
+    background: #e2e8f0;
+  }
+  .cc-scrollbars::-webkit-scrollbar-thumb,
+  .cc-scrollbars ::-webkit-scrollbar-thumb {
+    min-height: 44px;
+    min-width: 44px;
+    border: 2px solid #e2e8f0;
+    border-radius: 7px;
+    background: #64748b;
+  }
+  .cc-scrollbars::-webkit-scrollbar-thumb:hover,
+  .cc-scrollbars ::-webkit-scrollbar-thumb:hover {
+    background: #475569;
+  }
+  .cc-scrollbars::-webkit-scrollbar-thumb:active,
+  .cc-scrollbars ::-webkit-scrollbar-thumb:active {
+    background: #1e293b;
+  }
+  .cc-scrollbars::-webkit-scrollbar-corner,
+  .cc-scrollbars ::-webkit-scrollbar-corner {
+    background: #e2e8f0;
+  }
+  .dark .cc-scrollbars::-webkit-scrollbar-track,
+  .dark .cc-scrollbars ::-webkit-scrollbar-track,
+  .dark .cc-scrollbars ::-webkit-scrollbar-corner {
+    background: #1e293b;
+  }
+  .dark .cc-scrollbars::-webkit-scrollbar-thumb,
+  .dark .cc-scrollbars ::-webkit-scrollbar-thumb {
+    border-color: #1e293b;
+    background: #94a3b8;
+  }
+
+  /* Firefox has no scrollbar pseudo-elements: its standard properties do the same. */
+  @supports not selector(::-webkit-scrollbar) {
+    .cc-scrollbars,
+    .cc-scrollbars * {
+      scrollbar-width: auto;
+      scrollbar-color: #64748b #e2e8f0;
+    }
+    .dark .cc-scrollbars,
+    .dark .cc-scrollbars * {
+      scrollbar-color: #94a3b8 #1e293b;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .cc-scrollbars::-webkit-scrollbar-thumb,
+    .cc-scrollbars ::-webkit-scrollbar-thumb {
+      background: ButtonText;
+    }
+  }
+
+  /*
+   * The Letter Bench is read for hours. Inside it, secondary text, the main
+   * action colour and the edges of fields are darkened to meet the contrast
+   * needed to read them (4.5:1 for text, 3:1 for the edge of a control).
+   */
+  :root:not(.dark) .letter-bench {
+    --muted-foreground: 215 25% 32%;
+    --primary: 212 100% 38%;
+    --ring: 212 100% 38%;
+    --border: 214 24% 80%;
+    --input: 215 16% 47%;
+  }
+}
