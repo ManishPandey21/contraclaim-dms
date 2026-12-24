@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import SessionsCard from "@/components/profile/SessionsCard";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/components/ui/use-toast";
 import ProfileScopeSubscriptionCard from "@/components/profile/ProfileScopeSubscriptionCard";
@@ -191,6 +192,8 @@ const ProfilePage = () => {
     }
   };
 
+  const [sessionsVersion, setSessionsVersion] = useState(0);
+
   const handleUpdatePassword = async () => {
     if (!currentPassword || !newPassword || !confirmPassword) {
       toast({
@@ -218,13 +221,22 @@ const ProfilePage = () => {
       return;
     }
     try {
-      await api.changeMyPassword({
+      const changed = await api.changeMyPassword({
         current_password: currentPassword,
         new_password: newPassword,
       });
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
+      if ((changed as { signed_in?: boolean })?.signed_in) {
+        // The server kept this browser signed in and ended every other session.
+        toast({
+          title: "Password updated",
+          description: "You are still signed in here. Every other device has been signed out.",
+        });
+        setSessionsVersion((version) => version + 1);
+        return;
+      }
       toast({
         title: "Password updated",
         description: "Your password has been changed. Please sign in again.",
@@ -430,6 +442,7 @@ const ProfilePage = () => {
                   </Button>
                 </CardFooter>
               </Card>
+              <SessionsCard key={sessionsVersion} />
             </TabsContent>
 
             <TabsContent value="preferences" className="mt-6">

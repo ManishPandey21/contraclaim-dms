@@ -527,6 +527,33 @@ const UsersPage = () => {
     }
   };
 
+  // Step-up gated server-side (users.sessions.revoke).
+  const handleEndSessions = async (userId: string) => {
+    setLoading(true);
+    try {
+      const token = await requestToken(
+        "users.sessions.revoke",
+        "Sign out everywhere",
+        "Enter your password to sign this user out on every device.",
+      );
+      await api.endUserSessions(userId, { stepUpToken: token });
+      toast({
+        title: "Signed out everywhere",
+        description: "The user has been signed out on every device and can sign in again.",
+      });
+    } catch (error: any) {
+      if (error?.message !== "cancelled") {
+        toast({
+          title: "Error",
+          description: error.message || "Failed to end the user's sessions.",
+          variant: "destructive",
+        });
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
   // Lock/unlock are step-up gated server-side (users:lock / users:unlock).
   // requestToken pops the password dialog; a cancel rejects with "cancelled".
   const handleLockToggle = async (userId: string, lock: boolean) => {
@@ -1086,6 +1113,13 @@ const UsersPage = () => {
                                   onClick={() => handleOpenReset(user)}
                                 >
                                   Reset Password
+                                </DropdownMenuItem>
+                              )}
+                              {can("users:update") && (
+                                <DropdownMenuItem
+                                  onClick={() => handleEndSessions(getUserId(user))}
+                                >
+                                  Sign Out Everywhere
                                 </DropdownMenuItem>
                               )}
                               {can("users:lock") && (
