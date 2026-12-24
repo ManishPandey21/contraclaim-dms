@@ -191,7 +191,7 @@ def _token(persona: str) -> str:
 
 
 def _app() -> FastAPI:
-    from rbac_backend.routers import letter_bench, letter_drafting, letters, notifications, rbac_monetization
+    from rbac_backend.routers import letter_bench, letter_drafting, letters, notifications, rbac_monetization, search
 
     app = FastAPI()
     app.include_router(rbac_monetization.router, prefix="/api")
@@ -199,6 +199,7 @@ def _app() -> FastAPI:
     app.include_router(letter_drafting.router, prefix="/api")
     app.include_router(letters.router, prefix="/api")
     app.include_router(notifications.router, prefix="/api")
+    app.include_router(search.router, prefix="/api")
     assert not app.dependency_overrides
     return app
 
@@ -470,6 +471,55 @@ def test_the_drafter_opens_a_bench_from_a_document_of_the_allocated_project_only
             reviewer = await env.call("reviewer", "POST", "/api/letters/bench/open",
                                       json={"incoming_document_id": DOC})
             assert reviewer.status_code == 403, reviewer.text
+
+    _run(scenario)
+
+
+@pytest.mark.parametrize("persona", ["drafter", "reviewer", "approver"])
+def test_the_letter_picker_finds_the_documents_of_the_allocated_project_only(monkeypatch, persona) -> None:
+    """The "Reply to a letter" list is filled by the document search."""
+
+    async def found(env: Env, params: Any = None, **kwargs: Any) -> set:
+        response = await env.call(persona, "GET", "/api/search/documents", params=params, **kwargs)
+        assert response.status_code == 200, response.text
+        assert response.json()["total"] == len(response.json()["results"])
+        return {row["_id"] for row in response.json()["results"]}
+
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            assert await found(env) == {DOC}
+            assert await found(env, {"projects": PILOT}) == {DOC}
+            # A filter narrows the selection, it never widens it.
+            refused = await env.call(persona, "GET", "/api/search/documents", params={"projects": SIBLING})
+            assert refused.status_code == 403, refused.text
+
+    _run(scenario)
+
+
+def test_an_organisation_wide_allocation_finds_every_document_of_that_organisation(monkeypatch) -> None:
+    organisation = {"X-Org-Id": ORG, "X-Proj-Id": ""}
+
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await env.db.documents.insert_one(
+                {"_id": "doc-foreign", "organization_id": OTHER_ORG, "project_id": FOREIGN, "subject": "Foreign"})
+            await env.db.expert_allocations.update_one({"_id": "alloc-drafter"}, {"$set": {"project_id": None}})
+            for params, expected in (({}, {DOC, SIBLING_DOC, ORG_DOC}), ({"projects": SIBLING}, {SIBLING_DOC})):
+                response = await env.call("drafter", "GET", "/api/search/documents", params=params, headers=organisation)
+                assert response.status_code == 200, response.text
+                assert {row["_id"] for row in response.json()["results"]} == expected
+
+    _run(scenario)
+
+
+@pytest.mark.parametrize("persona", REFUSED)
+def test_without_a_live_allocation_the_letter_picker_shows_nothing(monkeypatch, persona) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            for path in ("/api/search/documents", "/api/search/suggestions?q=de"):
+                response = await env.call(persona, "GET", path)
+                assert response.status_code == 403 or not (
+                    response.json().get("results") or response.json().get("suggestions")), (persona, path, response.text)
 
     _run(scenario)
 

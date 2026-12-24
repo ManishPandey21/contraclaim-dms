@@ -9,7 +9,9 @@ import pytest
 from fastapi import HTTPException
 
 from rbac_backend.models.letter_bench import (
+    AnalysedAssertion,
     Assertion,
+    LetterAnalysisOutput,
     PositionBoard,
     ReplyParagraph,
     SkillStep,
@@ -24,6 +26,7 @@ from rbac_backend.services.letter_drafting.prompts import (
 from rbac_backend.services.skills.executor import (
     SkillExecutor,
     SkillStepError,
+    output_keys_text,
     parse_json_object,
     step_input_hash,
 )
@@ -292,6 +295,48 @@ async def test_executor_falls_back_deterministically_and_marks_degraded(reply) -
     assert result.degraded and result.error
     assert result.model is None
     assert result.output["classification"] == "insufficient_information"
+
+
+def test_output_keys_name_the_keys_of_nested_objects() -> None:
+    """Production, 24 Dec 2026: the model was told ``assertions: List[AnalysedAssertion]``
+    and nothing about its keys, answered with ``assertion``, and lost the whole reply."""
+    text = output_keys_text(LetterAnalysisOutput)
+    for key in AnalysedAssertion.model_fields:
+        assert f"  - {key}" in text
+    assert "quoted_text (required)" in text
+    assert "AnalysedAssertion" not in text
+
+
+async def _run_twice(*replies):
+    seen: list[str] = []
+
+    async def llm(prompt: str, max_tokens: int) -> str:
+        seen.append(prompt)
+        return replies[len(seen) - 1]
+
+    result = await SkillExecutor(PromptRegistry(None), llm=llm).run(
+        version=system_skill_version(ANALYSIS_SKILL_KEY), role="engineer", prompt_key=SKILL_STEP_PROMPT_KEY,
+        payload=dict(PAYLOAD), fallback=LetterAnalysisOutput,
+    )
+    return result, seen
+
+
+async def test_a_reply_in_the_wrong_form_is_asked_for_once_more() -> None:
+    result, seen = await _run_twice(
+        '{"assertions": [{"assertion": "SECRET WORDS OF THE LETTER"}]}',
+        '{"assertions": [{"quoted_text": "The notice stands."}]}',
+    )
+    assert not result.degraded and result.error is None
+    assert result.output["assertions"][0]["quoted_text"] == "The notice stands."
+    assert "assertions.0.quoted_text: missing" in seen[1]
+    # What the model repeated from the letter does not come back into the prompt.
+    assert "SECRET WORDS" not in seen[1]
+
+
+async def test_a_second_unusable_reply_is_degraded_and_not_asked_again() -> None:
+    result, seen = await _run_twice("no json", '{"assertions": [{}]}')
+    assert result.degraded and result.error.startswith("ValidationError")
+    assert len(seen) == 2
 
 
 async def test_executor_refuses_unknown_schema() -> None:

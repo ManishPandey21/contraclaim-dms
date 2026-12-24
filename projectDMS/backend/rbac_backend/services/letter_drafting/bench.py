@@ -79,7 +79,7 @@ from ..skills.system_skills import ANALYSIS_SKILL_KEY, LETTERS_SKILL_KEY
 from . import bench_logic as logic
 from .approval_binding import with_contributors
 from .clause_checker import normalize_cited_clause
-from .context import condense_text
+from .context import condense_text, named_clause_numbers
 from .incoming_analyzer import (
     MAX_BENCH_TEXT_CHARS,
     clean_incoming_text,
@@ -1709,6 +1709,7 @@ class LetterBenchService:
         notes: List[str] = []
         degraded: List[str] = []
         left_stale: List[str] = []
+        clause_sources = await self._clause_wording(board, letter, current_user, notes)
 
         for assertion in sorted(board.assertions, key=lambda item: item.order):
             current = by_assertion.get(assertion.assertion_id)
@@ -1731,6 +1732,8 @@ class LetterBenchService:
                 and not step.stale
             ]
             fallback_output = logic.fallback_paragraph(assertion, board.role)
+            relied_on = named_clause_numbers(assertion.user_direction, assertion.quoted_text)
+            wording = [source for source in clause_sources if source.clause_number in relied_on]
             step = await self._execute(
                 letter_id=letter_id,
                 version=version,
@@ -1746,6 +1749,8 @@ class LetterBenchService:
                     # written from the old result must not be served from the cache.
                     "evaluations": [canonical_hash(item.output) for item in evaluations],
                     "clause_checks": [check.model_dump() for check in assertion.clause_checks],
+                    # The wording, so that a corrected clause is not answered from the cache.
+                    "clause_wording": [canonical_hash([source.source_id, source.text]) for source in wording],
                 },
                 payload={
                     "verdict_label": VERDICT_LABELS.get(assertion.verdict or "", "Undecided"),
@@ -1761,9 +1766,15 @@ class LetterBenchService:
                     )
                     or "None.",
                     "sources": "\n".join(
-                        f"- Clause {check.clause_number}" + (f" ({check.title})" if check.title else "")
-                        for check in assertion.clause_checks
-                        if check.state == "found"
+                        [
+                            *(f"- {source.label}: {_untrusted(source.text)}" for source in wording),
+                            *(
+                                f"- Clause {check.clause_number}" + (f" ({check.title})" if check.title else "")
+                                for check in assertion.clause_checks
+                                if check.state == "found"
+                                and check.clause_number not in {source.clause_number for source in wording}
+                            ),
+                        ]
                     )
                     or "No contract clause sources are available. Use [CONFIRM: ...] for clause wording.",
                 },
@@ -1888,7 +1899,7 @@ class LetterBenchService:
                 board_version=board.board_version + 1,
                 skill_manifest_hash=canonical_hash(skill_chain),
                 degraded_reasons=[
-                    f"Template wording was used for {', '.join(degraded)} because the language model was unavailable."
+                    f"Template wording was used for {', '.join(degraded)} because the language model gave no usable answer."
                 ]
                 if degraded
                 else [],
@@ -1936,11 +1947,11 @@ class LetterBenchService:
                 {"_id": ObjectId(str(letter_id))},
                 {"$set": {"content": run.draft_artifact.draft_letter, "updated_at": _now()}},
             )
-        clause_sources: Dict[str, List[str]] = {}
+        sources_by_clause: Dict[str, List[str]] = {}
         for source in run.sources:
             if source.clause_number:
                 key = normalize_cited_clause(source.clause_number) or source.clause_number
-                clause_sources.setdefault(key, []).append(source.source_id)
+                sources_by_clause.setdefault(key, []).append(source.source_id)
 
         def _done(fresh: PositionBoard) -> None:
             fresh.reply_paragraphs = list(paragraphs)
@@ -1960,13 +1971,33 @@ class LetterBenchService:
                 if paragraph and paragraph.step_id and paragraph.step_id not in assertion.step_ids:
                     assertion.step_ids.append(paragraph.step_id)
                 assertion.source_ids = sorted(
-                    {sid for ref in assertion.clause_refs for sid in clause_sources.get(normalize_cited_clause(ref) or ref, [])}
+                    {sid for ref in assertion.clause_refs for sid in sources_by_clause.get(normalize_cited_clause(ref) or ref, [])}
                 )
             for link in fresh.chain:
                 if link.kind == "drafting" and link.status != "unavailable":
                     link.status, link.skill_version, link.reason = "done", letters_skill_version, None
 
         await self._mutate(letter_id, _done, user_id)
+
+    async def _clause_wording(
+        self, board: PositionBoard, letter: Any, current_user: Any, notes: List[str]
+    ) -> List[Any]:
+        """Wording of every clause the positions or the sender rely on.
+
+        Without it the writer has only clause numbers, and each sentence about a
+        clause the drafter named is reported as unsupported.
+        """
+        numbers = named_clause_numbers(
+            *(a.user_direction for a in board.assertions), *(a.quoted_text for a in board.assertions)
+        )
+        if not numbers or board.model_blocked_reason:
+            return []
+        try:
+            return list(await self.drafts.clause_sources(letter, numbers, current_user))
+        except Exception as exc:  # the reply is still written, with placeholders
+            logger.warning("bench: clause wording could not be read: %s", exc)
+            notes.append("The wording of the clauses relied on could not be read. Check every clause by hand.")
+            return []
 
     async def _validators_for(self, skill_key: str, board: PositionBoard) -> List[str]:
         version, _binding, _reason = await self.registry.resolve(skill_key, board.organization_id, board.project_id)

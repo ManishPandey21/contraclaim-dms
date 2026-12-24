@@ -205,7 +205,7 @@ def fallback_analysis(
         ],
         relief_sought=[item for item in [analysis.action_requested, analysis.amount_claimed] if item],
         strengths_and_weaknesses=[
-            "Not assessed: the language model was unavailable. Review notice timing, form and evidence manually."
+            "Not assessed: the language model gave no usable answer. Review notice timing, form and evidence manually."
         ],
         implications_and_risks=[
             item
@@ -313,13 +313,19 @@ def fallback_paragraph(assertion: Assertion, role: str) -> ReplyParagraphOutput:
 # --------------------------------------------------------------------------- #
 # Framing, assembly, plan
 # --------------------------------------------------------------------------- #
+def _written_date(value: Optional[str]) -> Optional[str]:
+    """A stored date as a letter writes it, 02.11.2026; anything else as it stands."""
+    match = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})(?:T.*)?", str(value or "").strip())
+    return f"{match.group(3)}.{match.group(2)}.{match.group(1)}" if match else value
+
+
 def framing_paragraphs(board: PositionBoard, existing: Sequence[ReplyParagraph]) -> Dict[str, ReplyParagraph]:
     """The deterministic parts of the letters skill's structure. A part the user
     has edited is kept as they left it."""
     meta = board.incoming_meta or {}
     kept: Dict[str, ReplyParagraph] = {p.part: p for p in existing if p.part != "point" and p.edited_by_user}
     reference = meta.get("letter_no") or "[CONFIRM: your letter reference]"
-    dated = meta.get("letter_date") or "[CONFIRM: date]"
+    dated = _written_date(meta.get("letter_date")) or "[CONFIRM: date]"
     subject = meta.get("subject") or "[CONFIRM: subject]"
     party = {"contractor": "Contractor", "employer": "Employer", "engineer": "Engineer"}[board.role]
     need_info = [a for a in board.assertions if a.verdict == "need_information"]
