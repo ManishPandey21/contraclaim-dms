@@ -65,6 +65,7 @@ from rbac_backend.core.security import CurrentUser
 from rbac_backend.routers.letters import get_letter_context_documents
 from rbac_backend.services.document_service import DocumentService
 from rbac_backend.services.letter_service import LetterService
+from rbac_backend.tests.selection_fixtures import selection
 
 ORG_A = "org-A"
 ORG_B = "org-B"
@@ -415,6 +416,11 @@ UNRECOGNISED_ROLE_ACTOR = _user(
 )
 
 
+#: CL-4B: with "All Projects" selected a read is held to nothing by the navbar, so
+#: what these tests pin is the route's own authority check and nothing else.
+NOTHING_SELECTED = selection(None, None, None)
+
+
 class _Controller:
     """The router's controller seam.
 
@@ -448,6 +454,7 @@ async def _call(current_user: CurrentUser, letter_row: Optional[Dict[str, Any]] 
         letter_id=LETTER_ID,
         controller=controller,
         current_user=current_user,
+        selection=NOTHING_SELECTED,
     )
 
 
@@ -496,6 +503,7 @@ async def test_parent_letter_authorisation_does_not_transfer_to_a_foreign_docume
         letter_id=LETTER_ID,
         controller=controller,
         current_user=PROJECT_A_ACTOR,
+        selection=NOTHING_SELECTED,
     )
 
     assert controller.get_letter_calls, "the parent letter must still be authorised"

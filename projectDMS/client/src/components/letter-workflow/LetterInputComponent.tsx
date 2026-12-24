@@ -1,3 +1,4 @@
+import { requestErrorText } from "@/services/active-scope";
 import React, { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
@@ -43,7 +44,7 @@ const LetterInputComponent: React.FC<LetterInputComponentProps> = ({
       setInputResponse('');
     } catch (error: any) {
       const description =
-        error?.response?.data?.detail ?? error?.message ?? "Failed to send input response";
+        requestErrorText(error, "Failed to send input response", "letter");
       toast.error(description);
     } finally {
       setSubmitting(false);

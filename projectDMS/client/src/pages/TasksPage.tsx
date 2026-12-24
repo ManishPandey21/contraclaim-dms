@@ -1,4 +1,5 @@
 
+import { requestErrorText } from "@/services/active-scope";
 import React, { useState, useEffect, useCallback } from 'react';
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
@@ -230,7 +231,7 @@ const TasksPage = () => {
       setAssignProfile("");
       await reloadBoard();
     } catch (error: any) {
-      toast.error(error?.response?.data?.detail ?? "Failed to assign drafter");
+      toast.error(requestErrorText(error, "Failed to assign drafter", "task"));
     } finally {
       setIsAssigning(false);
     }
@@ -297,8 +298,8 @@ const TasksPage = () => {
       setTaskComment("");
       await reloadTasks();
       toast.success("Comment added");
-    } catch {
-      toast.error("Failed to add comment");
+    } catch (error) {
+      toast.error(requestErrorText(error, "Failed to add comment", "task"));
     } finally {
       setIsAddingComment(false);
     }
@@ -368,8 +369,8 @@ const TasksPage = () => {
       await updateTask(taskId, { assigned_to: userId });
       await reloadBoard();
       toast.success("Task reassigned");
-    } catch {
-      toast.error("Failed to reassign task");
+    } catch (error) {
+      toast.error(requestErrorText(error, "Failed to reassign task", "task"));
     }
   };
 
@@ -415,7 +416,7 @@ const TasksPage = () => {
       setIsNewTaskDialogOpen(false);
     } catch (error) {
       toast.error(editingTask ? "Failed to update task" : "Failed to create task", {
-        description: "Please try again later"
+        description: requestErrorText(error, "Please try again later", "task")
       });
     } finally {
       setIsSubmitting(false);
@@ -461,8 +462,8 @@ const TasksPage = () => {
     try {
       await updateTask(task.id, { status: backendStatus });
       await reloadTasks();
-    } catch {
-      toast.error("Failed to update status");
+    } catch (error) {
+      toast.error(requestErrorText(error, "Failed to update status", "task"));
     }
   };
 
@@ -471,8 +472,8 @@ const TasksPage = () => {
       await deleteTask(task.id);
       await reloadTasks();
       toast.success("Task deleted");
-    } catch {
-      toast.error("Failed to delete task");
+    } catch (error) {
+      toast.error(requestErrorText(error, "Failed to delete task", "task"));
     }
   };
 

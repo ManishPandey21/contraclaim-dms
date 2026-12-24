@@ -1,3 +1,4 @@
+import { requestErrorText } from "@/services/active-scope";
 import React, { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -54,7 +55,7 @@ const ClaimTaskDialog: React.FC<Props> = ({ claim, open, onOpenChange, onCreated
       onOpenChange(false);
       onCreated?.();
     } catch (e: any) {
-      toast.error(e?.response?.data?.detail || "Failed to create task");
+      toast.error(requestErrorText(e, "Failed to create task", "task"));
     } finally {
       setSaving(false);
     }

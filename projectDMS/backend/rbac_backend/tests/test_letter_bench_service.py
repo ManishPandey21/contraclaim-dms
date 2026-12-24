@@ -196,6 +196,15 @@ def _bench(monkeypatch, llm: StubLLM, *, clause_index: bool = True, config: Any 
             ]
             return context, sources, []
 
+        async def clause_sources_by_number(self, letter, numbers, current_user):
+            return [
+                SourceEvidence(
+                    source_id="S-clause-20.2", source_type="contract_clause", allowed_use="clause",
+                    label="Clause 20.2 Claims for Payment and/or EOT", clause_number="20.2",
+                    text="The claiming Party shall give a Notice within 28 days.",
+                )
+            ] if "20.2" in numbers else []
+
     monkeypatch.setattr(service_module, "DraftContextBuilder", _ContextBuilder)
     executor = SkillExecutor(PromptRegistry(None), llm=llm)
     service = LetterBenchService(db, draft_service=drafts, executor=executor, config=config)
@@ -668,6 +677,17 @@ async def test_compose_writes_one_paragraph_per_assertion_into_a_governed_run(mo
     assert len(blockers) == 1 and "confirmation placeholder" in blockers[0]
     # Submit-for-review binds by hash: the letter body is exactly the governed artifact.
     assert db.letters.docs[0]["content"] == letter
+
+
+async def test_the_writer_is_given_the_wording_of_the_clauses_relied_on(monkeypatch) -> None:
+    llm = StubLLM(analysis={"assertions": []})
+    service, _, _ = _bench(monkeypatch, llm)
+    letter_id = await _opened(service)
+    await _composed(service, letter_id)
+    written = [prompt for prompt in llm.calls if "write the reply paragraph" in prompt]
+    with_wording = [p for p in written if "shall give a Notice within 28 days" in p]
+    assert len(with_wording) == 1  # only the point that relies on 20.2
+    assert "Sub-Clause 20.2" in with_wording[0].split("<assertion>")[1]
 
 
 class _GroundedLLM(StubLLM):

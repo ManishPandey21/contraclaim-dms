@@ -900,6 +900,63 @@ class AuthorizationService:
         }.get(action_normalized, "parties:read")
         await self.require_permission(current_user, perm)
 
+    # ------------------------------------------------------------------
+    # Concerns
+    # ------------------------------------------------------------------
+    _CONCERN_PERMISSIONS: Dict[str, str] = {
+        "read": "concerns:read",
+        "view": "concerns:read",
+        "update": "concerns:update",
+        "edit": "concerns:update",
+        "delete": "concerns:delete",
+    }
+
+    async def build_concern_query(
+        self, current_user: Any, filters: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """The concern-listing query, bounded by the caller's scope.
+
+        ``organization_id`` / ``project_id`` in ``filters`` narrow and never
+        authorise: ``build_scope_query`` intersects them with the caller's own
+        organisation and projects and denies everything outside. The remaining
+        filters are plain field matches; ``search`` is matched as literal text.
+        """
+        if current_user is None:
+            raise AuthorizationError("Authentication required for concern access")
+        filters = dict(filters or {})
+
+        def _named(key: str) -> Optional[str]:
+            text = str(filters.get(key) or "").strip()
+            return text or None
+
+        query: Dict[str, Any] = build_scope_query(
+            current_user,
+            organization_id=_named("organization_id"),
+            project_id=_named("project_id"),
+        )
+        for key in ("party_id", "status", "priority"):
+            value = filters.get(key)
+            if value:
+                query[key] = getattr(value, "value", value)
+        search = _named("search")
+        if search:
+            pattern = {"$regex": re.escape(search), "$options": "i"}
+            query["$or"] = [{"name": pattern}, {"description": pattern}, {"email": pattern}]
+        return query
+
+    async def check_concern_access(self, current_user: Any, concern: Any, action: str) -> None:
+        """Scope first, then the permission of the action, for one concern."""
+        if current_user is None:
+            raise AuthorizationError("Authentication required for concern access")
+        organization_id = getattr(concern, "organization_id", None)
+        project_id = getattr(concern, "project_id", None)
+        if isinstance(concern, dict):
+            organization_id = concern.get("organization_id")
+            project_id = concern.get("project_id")
+        authorize_scope(current_user, organization_id=organization_id, project_id=project_id)
+        permission = self._CONCERN_PERMISSIONS.get((action or "read").lower(), "concerns:read")
+        await self.require_permission(current_user, permission)
+
     async def check_project_access(
         self, current_user: Any, project: Any, action: str
     ) -> None:

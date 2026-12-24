@@ -140,6 +140,15 @@ class DraftRunService:
         self.planning_builder = PlanningSheetBuilder()
         self.guardrails = AIOutputGuardrailService.from_settings(settings)
 
+    async def clause_sources(self, letter: Any, numbers: List[str], current_user: Any) -> List[SourceEvidence]:
+        """Governing wording of the clauses a reply relies on (see DraftContextBuilder)."""
+        builder = DraftContextBuilder(
+            document_service=DocumentService(self.db),
+            conversation_service=ConversationService(self.letter_service),
+            db=self.db,
+        )
+        return await builder.clause_sources_by_number(letter, numbers, current_user)
+
     async def create_run(
         self,
         letter_id: str,

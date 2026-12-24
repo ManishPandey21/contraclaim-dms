@@ -191,7 +191,7 @@ def _token(persona: str) -> str:
 
 
 def _app() -> FastAPI:
-    from rbac_backend.routers import letter_bench, letter_drafting, letters, notifications, rbac_monetization
+    from rbac_backend.routers import letter_bench, letter_drafting, letters, notifications, rbac_monetization, search
 
     app = FastAPI()
     app.include_router(rbac_monetization.router, prefix="/api")
@@ -199,8 +199,13 @@ def _app() -> FastAPI:
     app.include_router(letter_drafting.router, prefix="/api")
     app.include_router(letters.router, prefix="/api")
     app.include_router(notifications.router, prefix="/api")
+    app.include_router(search.router, prefix="/api")
     assert not app.dependency_overrides
     return app
+
+
+#: "All Organisations" / "All Projects": the browser sends no selection.
+ALL_SELECTED = {"X-Org-Id": "", "X-Proj-Id": ""}
 
 
 class Env:
@@ -218,7 +223,12 @@ class Env:
                                json={"stage": stage})
 
     async def listed(self, persona: str, **params: str) -> List[str]:
-        response = await self.call(persona, "GET", "/api/letters", params=params)
+        """Everything the account may list: "All Organisations" / "All Projects" in the navbar.
+
+        Since CL-4B the list is pinned to a selection that was made, so the
+        account's whole reach is what it lists with nothing selected.
+        """
+        response = await self.call(persona, "GET", "/api/letters", params=params, headers=ALL_SELECTED)
         assert response.status_code == 200, response.text
         body = response.json()
         rows = body.get("items") or body.get("letters") or body.get("data") or [] if isinstance(body, dict) else body
@@ -285,6 +295,14 @@ def test_allocated_staff_list_only_the_allocated_project(monkeypatch, persona) -
             assert await env.listed(persona, project_id=PILOT) == [LETTER]
             assert await env.listed(persona, project_id=SIBLING) == []
             assert await env.listed(persona, organization_id=OTHER_ORG) == []
+            # With the allocated project selected the list is that project's, and
+            # a filter that leaves the selection is refused, not answered empty.
+            selected = await env.call(persona, "GET", "/api/letters")
+            assert selected.status_code == 200, selected.text
+            assert [str(row.get("id") or row.get("_id")) for row in selected.json()] == [LETTER]
+            outside = await env.call(persona, "GET", "/api/letters", params={"project_id": SIBLING})
+            assert outside.status_code == 403, outside.text
+            assert outside.json()["detail"]["code"] == "context_forbidden"
 
     _run(scenario)
 
@@ -322,8 +340,14 @@ def test_an_organisation_wide_allocation_reaches_every_project_of_that_organisat
         async with _env(monkeypatch) as env:
             assert await env.listed("org_wide") == sorted([LETTER, SIBLING_LETTER, ORG_LETTER])
             for letter_id in (LETTER, SIBLING_LETTER, ORG_LETTER):
-                assert (await env.call("org_wide", "GET", f"/api/letters/{letter_id}")).status_code == 200
-            assert (await env.call("org_wide", "GET", f"/api/letters/{FOREIGN_LETTER}")).status_code in {403, 404}
+                opened = await env.call("org_wide", "GET", f"/api/letters/{letter_id}", headers=ALL_SELECTED)
+                assert opened.status_code == 200, (letter_id, opened.text)
+            foreign = await env.call("org_wide", "GET", f"/api/letters/{FOREIGN_LETTER}", headers=ALL_SELECTED)
+            assert foreign.status_code in {403, 404}
+            # With the pilot project selected, the sibling project's letter is outside the selection.
+            outside = await env.call("org_wide", "GET", f"/api/letters/{SIBLING_LETTER}")
+            assert outside.status_code == 403, outside.text
+            assert outside.json()["detail"]["code"] == "context_forbidden"
 
     _run(scenario)
 
@@ -447,6 +471,55 @@ def test_the_drafter_opens_a_bench_from_a_document_of_the_allocated_project_only
             reviewer = await env.call("reviewer", "POST", "/api/letters/bench/open",
                                       json={"incoming_document_id": DOC})
             assert reviewer.status_code == 403, reviewer.text
+
+    _run(scenario)
+
+
+@pytest.mark.parametrize("persona", ["drafter", "reviewer", "approver"])
+def test_the_letter_picker_finds_the_documents_of_the_allocated_project_only(monkeypatch, persona) -> None:
+    """The "Reply to a letter" list is filled by the document search."""
+
+    async def found(env: Env, params: Any = None, **kwargs: Any) -> set:
+        response = await env.call(persona, "GET", "/api/search/documents", params=params, **kwargs)
+        assert response.status_code == 200, response.text
+        assert response.json()["total"] == len(response.json()["results"])
+        return {row["_id"] for row in response.json()["results"]}
+
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            assert await found(env) == {DOC}
+            assert await found(env, {"projects": PILOT}) == {DOC}
+            # A filter narrows the selection, it never widens it.
+            refused = await env.call(persona, "GET", "/api/search/documents", params={"projects": SIBLING})
+            assert refused.status_code == 403, refused.text
+
+    _run(scenario)
+
+
+def test_an_organisation_wide_allocation_finds_every_document_of_that_organisation(monkeypatch) -> None:
+    organisation = {"X-Org-Id": ORG, "X-Proj-Id": ""}
+
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await env.db.documents.insert_one(
+                {"_id": "doc-foreign", "organization_id": OTHER_ORG, "project_id": FOREIGN, "subject": "Foreign"})
+            await env.db.expert_allocations.update_one({"_id": "alloc-drafter"}, {"$set": {"project_id": None}})
+            for params, expected in (({}, {DOC, SIBLING_DOC, ORG_DOC}), ({"projects": SIBLING}, {SIBLING_DOC})):
+                response = await env.call("drafter", "GET", "/api/search/documents", params=params, headers=organisation)
+                assert response.status_code == 200, response.text
+                assert {row["_id"] for row in response.json()["results"]} == expected
+
+    _run(scenario)
+
+
+@pytest.mark.parametrize("persona", REFUSED)
+def test_without_a_live_allocation_the_letter_picker_shows_nothing(monkeypatch, persona) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            for path in ("/api/search/documents", "/api/search/suggestions?q=de"):
+                response = await env.call(persona, "GET", path)
+                assert response.status_code == 403 or not (
+                    response.json().get("results") or response.json().get("suggestions")), (persona, path, response.text)
 
     _run(scenario)
 

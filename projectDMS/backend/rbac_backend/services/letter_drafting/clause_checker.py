@@ -26,9 +26,12 @@ logger = logging.getLogger(__name__)
 
 # "GCC 8.4", "SCC Clause 9.2", "Sub-Clause 8.4(a)" -> "8.4" / "9.2" / "8.4(a)"
 _PREFIX_RE = re.compile(
-    r"^(?:gcc|scc|pcc|er)?\s*(?:sub[-\s]?clause|clause|article|section)?\s*",
+    r"^(?:gcc|scc|pcc|er)?\s*(?:sub[-\s]?clauses?|clauses?|articles?|sections?)?\s*",
     re.IGNORECASE,
 )
+# "17.5(b)" -> clause "17.5", item "b". The contract is stored one row per
+# printed clause, so a cited item is normally inside its clause's row.
+_ITEM_RE = re.compile(r"^(\d+(?:\.\d+)*)\s*\(\s*([a-z]{1,4}|\d{1,2})\s*\)", re.IGNORECASE)
 _STOPWORDS = {
     "the", "and", "for", "with", "shall", "this", "that", "from", "have",
     "been", "will", "under", "upon", "any", "all", "such", "may", "not",
@@ -64,6 +67,18 @@ def normalize_cited_clause(value: Optional[str]) -> Optional[str]:
         return None
     cleaned = _PREFIX_RE.sub("", str(value).strip()).strip(" .;:,")
     return cleaned or None
+
+
+def parent_and_item(number: Optional[str]) -> Optional[tuple]:
+    """("17.5", "b") for "17.5(b)"; None when no item is cited."""
+    match = _ITEM_RE.match(number or "")
+    return (match.group(1), match.group(2)) if match else None
+
+
+def _item_start(text: str, item: str) -> Optional[int]:
+    """Where the item's own marker stands in the clause wording, "(b)" or "b)"."""
+    found = re.search(rf"(?:(?<=\s)|^|(?<=[:;.]))\(?{re.escape(item)}\)(?=\s)", text, re.IGNORECASE)
+    return found.start() if found else None
 
 
 def _terms(*texts: Optional[str]) -> set:
@@ -111,6 +126,8 @@ class ClauseCheckingAgent:
                 if number
             }
         )
+        parents = {item[0] for item in map(parent_and_item, cited) if item}
+        cited = sorted({*cited, *parents})
         records = await self._load_records(org_id, project_id, clause_numbers=cited)
         # "Not found" is only said about a project that HAS an index. When none
         # of the cited numbers matched, that has to be asked separately: the
@@ -203,6 +220,11 @@ class ClauseCheckingAgent:
 
         number = normalize_cited_clause(evaluation.clause_number) or ""
         items = modifications.get(number) or []
+        if not items and (cited_item := parent_and_item(number)):
+            # Special Conditions name the clause; an item cited from it is
+            # affected with it, so they are shown for the clause.
+            number = cited_item[0]
+            items = modifications.get(number) or []
         if not items:
             return evaluation
         rules = discipline_rules_from_record(profile_record) if profile_record else []
@@ -382,6 +404,27 @@ class ClauseCheckingAgent:
                 }
             )
         matches = by_no.get(normalized or "", [])
+        item_quote: Optional[str] = None
+        cited_item = parent_and_item(normalized)
+        if not matches and cited_item:
+            parent, item = cited_item
+            matches = by_no.get(parent, [])
+            holder = next((m for m in matches if not _is_modifier(m)), matches[0] if matches else None)
+            text = str((holder or {}).get("cleaned_text") or "")
+            start = _item_start(text, item)
+            if holder is not None and start is None:
+                return evaluation.model_copy(
+                    update={
+                        "exists_in_contract": False,
+                        "drafter_comment": (
+                            f"Clause {parent} is in the project's clause index, but no item ({item}) was "
+                            "found in its wording — confirm the reference before relying on it."
+                        ),
+                        "legal_or_commercial_review_required": True,
+                    }
+                )
+            if start is not None:
+                item_quote = text[start : start + 240]
         if not matches:
             return evaluation.model_copy(
                 update={
@@ -406,10 +449,13 @@ class ClauseCheckingAgent:
 
         modifiers = [m for m in matches if _is_modifier(m)]
         comment: Optional[str] = evaluation.drafter_comment
+        if item_quote:
+            comment = f"Read as an item of clause {base.get('clause_no')}."
         review_required = evaluation.legal_or_commercial_review_required
         if modifiers:
             modifier_types = sorted({_modifier_label(m) for m in modifiers})
-            comment = (
+            comment = f"{comment} " if item_quote else ""
+            comment += (
                 f"{'/'.join(modifier_types)} modifies clause "
                 f"{base.get('clause_no')} — check the modified wording before citing the base clause."
             )
@@ -419,7 +465,7 @@ class ClauseCheckingAgent:
             update={
                 "exists_in_contract": True,
                 "clause_title": evaluation.clause_title or base.get("clause_title"),
-                "quoted_text": evaluation.quoted_text or (clause_text[:240] or None),
+                "quoted_text": evaluation.quoted_text or item_quote or (clause_text[:240] or None),
                 "applicable_to_issue": applicable,
                 "drafter_comment": comment,
                 "legal_or_commercial_review_required": review_required,

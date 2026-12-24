@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from textwrap import shorten
+import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ...models.letter import Letter
@@ -29,10 +30,45 @@ def condense_text(value: Optional[str], width: int = 600) -> Optional[str]:
 
 
 from ..publication_policy import consumable_fact_text, consumable_summary
+from .clause_checker import normalize_cited_clause, parent_and_item
+
+_NAMED_CLAUSES = re.compile(
+    r"\b(?:sub-?clauses?|clauses?|GCC|SCC|PCC|COPA)\s*"
+    r"((?:\d+(?:\.\d+)*(?:\s?\([a-z0-9]{1,3}\))*(?:\s*(?:,|and|&|to|or|read with)\s*(?:sub-?clauses?\s*)?(?=\d))?)+)",
+    re.IGNORECASE,
+)
+_CLAUSE_NUMBER = re.compile(r"\d+(?:\.\d+)*(?:\s?\([a-z0-9]{1,3}\))*", re.IGNORECASE)
+
+
+def named_clause_numbers(*texts: Optional[str]) -> List[str]:
+    """Clause numbers a text names, in order, one per clause.
+
+    Every number of a list counts ("Sub-Clauses 17.8 and 17.9"), and an item is
+    read as its clause ("17.5(b)" as 17.5), because the clause is the record.
+    """
+    numbers: List[str] = []
+    for text in texts:
+        for listed in _NAMED_CLAUSES.findall(text or ""):
+            for cited in _CLAUSE_NUMBER.findall(listed):
+                number = normalize_cited_clause(re.sub(r"\s+", "", cited)) or ""
+                item = parent_and_item(number)
+                number = item[0] if item else number
+                if number and number not in numbers:
+                    numbers.append(number)
+    return numbers
 
 
 class DraftContextBuilder:
     """Builds a scoped v2 context bundle and deterministic source ledger."""
+
+    #: Eligible rows ranked for a draft. A volume holds several hundred
+    #: authorised clauses, so a small cap here hides most of the contract.
+    CLAUSE_ROWS_RANKED = 3000
+    #: Clauses offered by ranking, besides the ones the request names.
+    RANKED_CLAUSES = 6
+    #: Clauses the request names are always offered, up to this many.
+    NAMED_CLAUSES = 20
+    NAMED_CLAUSE_CHARS = 4000
 
     def __init__(
         self,
@@ -273,6 +309,25 @@ class DraftContextBuilder:
             warnings.append(f"Contract evidence unavailable: {exc}")
             return None
 
+    async def clause_sources_by_number(
+        self, letter: Letter, numbers: Sequence[str], current_user: Any
+    ) -> List[SourceEvidence]:
+        """The governing wording of the named clauses, and of what amends them.
+
+        The same universe and the same authorisation as a draft run: a clause
+        that may not be evidence there is not shown to the writer here either.
+        """
+        org_id = str(getattr(letter, "organization_id", "") or "")
+        project_id = str(getattr(letter, "project_id", "") or "")
+        wanted = [number for number in numbers if number]
+        if not wanted:
+            return []
+        warnings: List[str] = []
+        universe = await self._contract_evidence_universe(org_id, project_id, current_user, warnings)
+        request = DraftRunCreateRequest(clauses_to_consider=wanted)
+        found = await self._clause_record_sources(letter, request, org_id, project_id, universe, warnings)
+        return [source for source in found if source.clause_number in set(wanted)]
+
     async def _clause_record_sources(
         self,
         letter: Letter,
@@ -323,19 +378,49 @@ class DraftContextBuilder:
             if part
         ).lower()
         terms = {t for t in query_text.split() if len(t) > 3}
+        named = list(
+            dict.fromkeys(
+                [
+                    *(n for n in (normalize_cited_clause(c) for c in request.clauses_to_consider) if n),
+                    *named_clause_numbers(
+                        *request.clauses_to_consider,
+                        request.points,
+                        request.subject or letter.subject,
+                        request.purpose,
+                        request.background_facts,
+                        *(answer.answer for answer in request.user_direction_answers),
+                    ),
+                ]
+            )
+        )[: self.NAMED_CLAUSES]
         try:
-            cursor = self.db.contract_clauses.find(
-                {
-                    "org_id": org_id,
-                    "project_id": project_id,
-                    "is_current": True,
-                    "is_authorised_for_ai": True,
-                    "document_id": {"$in": eligible},
-                }
-            ).limit(60)
+            governing = {
+                "org_id": org_id,
+                "project_id": project_id,
+                "is_current": True,
+                "is_authorised_for_ai": True,
+                "document_id": {"$in": eligible},
+            }
             # A cover or contents line of a file whose structure is confirmed
             # is not a provision, whatever its authorisation flag says.
-            records = [doc async for doc in cursor if not doc.get("excluded_from_ai")]
+            records = [
+                doc
+                async for doc in self.db.contract_clauses.find(governing).limit(self.CLAUSE_ROWS_RANKED)
+                if not doc.get("excluded_from_ai")
+            ]
+            if named:
+                # Asked for by number as well, so that a clause the request
+                # relies on is found however many rows the contract has.
+                known = {str(doc.get("_id")) for doc in records}
+                records.extend(
+                    [
+                        doc
+                        async for doc in self.db.contract_clauses.find(
+                            {**governing, "clause_no": {"$in": named}}
+                        ).limit(self.NAMED_CLAUSES * 10)
+                        if not doc.get("excluded_from_ai") and str(doc.get("_id")) not in known
+                    ]
+                )
         except Exception as exc:
             warnings.append(f"Clause record retrieval skipped: {exc}")
             return []
@@ -351,17 +436,19 @@ class DraftContextBuilder:
                 )
             ).lower()
             hits = sum(1 for term in terms if term in haystack)
-            requested = any(
-                record.get("clause_no") == wanted.strip()
-                for wanted in request.clauses_to_consider
-            )
+            requested = record.get("clause_no") in named
             score = hits / max(len(terms), 1) + (1.0 if requested else 0.0)
             if score > 0:
                 scored.append((score, record))
         scored.sort(key=lambda item: item[0], reverse=True)
         sources: List[SourceEvidence] = []
-        for score, record in scored[:6]:
-            text = condense_text(record.get("cleaned_text"), 1000)
+        relied_on = [item for item in scored if item[1].get("clause_no") in named]
+        ranked = [item for item in scored if item[1].get("clause_no") not in named]
+        for score, record in [*relied_on, *ranked[: max(self.RANKED_CLAUSES - len(relied_on), 0)]]:
+            # A clause the reply relies on is quoted in full: its second stage or
+            # its time limit is often past the first thousand characters.
+            relied = record.get("clause_no") in named
+            text = condense_text(record.get("cleaned_text"), self.NAMED_CLAUSE_CHARS if relied else 1000)
             clause_no = record.get("clause_no")
             pages = [p for p in [record.get("page_start"), record.get("page_end")] if p]
             sources.append(
@@ -447,7 +534,7 @@ class DraftContextBuilder:
                 seen.add(key)
                 effect = str(item.get("effect") or "").replace("_", " ")
                 scope = f" ({item['part_scope']})" if item.get("part_scope") else ""
-                text = condense_text(item.get("text"), 1000)
+                text = condense_text(item.get("text"), self.NAMED_CLAUSE_CHARS)
                 pages = [p for p in [item.get("page_start"), item.get("page_end")] if p]
                 sources.append(
                     SourceEvidence(

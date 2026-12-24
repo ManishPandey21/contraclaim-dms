@@ -18,7 +18,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, Optional, get_args, get_origin
 
 from pydantic import BaseModel, ValidationError
 
@@ -86,12 +86,54 @@ def parse_json_object(raw: str) -> Dict[str, Any]:
     return value
 
 
-def output_keys_text(schema: type[BaseModel]) -> str:
+def _nested_model(annotation: Any) -> Optional[type[BaseModel]]:
+    """The model inside ``List[X]``, ``Optional[X]`` or ``X`` itself, if there is one."""
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return annotation
+    for argument in get_args(annotation):
+        found = _nested_model(argument)
+        if found is not None:
+            return found
+    return None
+
+
+def output_keys_text(schema: type[BaseModel], indent: str = "") -> str:
+    """Every key the reply is validated against, the keys of nested objects included.
+
+    A nested object used to be named by its class only. The model then had to
+    guess its keys, and a wrong guess failed validation of the whole reply.
+    """
     lines = []
     for name, info in schema.model_fields.items():
-        annotation = str(info.annotation).replace("typing.", "")
-        lines.append(f"- {name}: {annotation}")
+        nested = _nested_model(info.annotation)
+        required = " (required)" if info.is_required() else ""
+        if nested is None:
+            annotation = str(info.annotation).replace("typing.", "")
+            lines.append(f"{indent}- {name}{required}: {annotation}")
+            continue
+        many = get_origin(info.annotation) is list
+        shape = "a list of objects, each with exactly these keys" if many else "an object with exactly these keys"
+        lines.append(f"{indent}- {name}{required}: {shape}:")
+        lines.append(output_keys_text(nested, indent + "  "))
     return "\n".join(lines)
+
+
+def _correction(exc: Exception) -> str:
+    """What was wrong with a reply, by place and rule only.
+
+    The model's own values are left out: they can repeat the incoming letter,
+    which must not re-enter the prompt outside its untrusted block.
+    """
+    if isinstance(exc, ValidationError):
+        problems = "; ".join(
+            f"{'.'.join(str(part) for part in item['loc'])}: {item['type']}" for item in exc.errors()[:10]
+        )
+    else:
+        problems = "the reply was not one JSON object"
+    return (
+        "\n\nYour previous reply could not be used: " + problems + ". "
+        "Return the whole JSON object again, with exactly the keys listed under OUTPUT."
+    )
 
 
 async def _default_llm(prompt: str, max_tokens: int) -> str:
@@ -148,7 +190,12 @@ class SkillExecutor:
                 raise SkillStepError(skip_llm)
             prompt = attach_skill_block(render_prompt(record, payload), compiled)
             raw = await self.llm(prompt, max_tokens)
-            output = schema.model_validate(parse_json_object(raw))
+            try:
+                output = schema.model_validate(parse_json_object(raw))
+            except (SkillStepError, ValidationError) as unusable:
+                # The model answered, but not in the agreed form: ask once more.
+                raw = await self.llm(prompt + _correction(unusable), max_tokens)
+                output = schema.model_validate(parse_json_object(raw))
         except (SkillStepError, ValidationError, KeyError, IndexError) as exc:
             error = f"{type(exc).__name__}: {str(exc)[:300]}"
         except Exception as exc:  # provider/network failure

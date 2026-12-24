@@ -6,6 +6,7 @@ import {
   buildSegments,
   deadlineText,
   deadlineTone,
+  degradedReason,
   decidedCount,
   fillHeight,
   isBenchBusy,
@@ -178,5 +179,23 @@ describe("status helpers", () => {
     expect(decidedCount([assertion({ verdict: "none" }), assertion()])).toBe(1);
     expect(fillHeight(720, 67)).toBe(653);
     expect(fillHeight(300, 67)).toBe(420);
+  });
+});
+
+describe("degradedReason", () => {
+  it("does not call an unusable answer an outage", () => {
+    const text = degradedReason("ValidationError: 5 validation errors for LetterAnalysisOutput");
+    expect(text).toContain("not in a usable form");
+    expect(text).not.toContain("unavailable");
+    expect(degradedReason("SkillStepError: Model reply was not valid JSON: x")).toContain("not in a usable form");
+  });
+  it("says when the service did not answer", () => {
+    expect(degradedReason("SkillStepError: Language model unavailable")).toContain("unavailable");
+    expect(degradedReason(null)).toContain("unavailable");
+  });
+  it("shows why a letter was not sent to the model", () => {
+    expect(
+      degradedReason("SkillStepError: This letter contains instruction-like text, so it was not sent to the language model.")
+    ).toBe("This letter contains instruction-like text, so it was not sent to the language model.");
   });
 });

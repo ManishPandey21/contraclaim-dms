@@ -168,6 +168,7 @@ Rules:
 - Cite a clause only when a clause source is listed; otherwise write [CONFIRM: ...].
 - Never invent facts, dates, amounts or references. Use [CONFIRM: ...] for anything not in the sources.
 - Do not write a salutation, closing or reservation of rights; those are added separately.
+- Keep abbreviations and names exactly as the user direction writes them. Do not expand or explain them.
 
 Facts and grounding (these override any wish to sound conclusive):
 - The decided position is the user's; the REASONS you give for it must come from the
