@@ -300,9 +300,21 @@ Where it is consulted:
 | `AuthorizationService.build_letter_query` | A staff account with no client scope lists the letters of the allocations that grant `drafting.request.view`; request filters only narrow |
 
 The tenant-context routes (`core/tenant_context.py`: Documents, Contract Master,
-registers) still answer membership with `is_client_scope_allowed`, so a staff
-account does not browse them. In practice a client user starts the request
-(`drafting.request.create`); staff work on the letter it creates.
+registers) answer membership with `is_client_scope_allowed`, which a staff account
+never passes. `resolve_active_scope` therefore also admits a staff account to the
+project a live allocation names, or to any project of an organisation it is
+allocated to as a whole (`_staff_allocated`); an allocation made for one package,
+letter or drafting request does not open the project. Selecting is not permission:
+each route still asks `PolicyService` for the permission of its action, which the
+allocation has to name, so a drafter allocated with `dms.document.view` reads
+documents and cannot reach a register its allocation does not name. Contract
+Master is not opened by this: `ContractService` still judges scope by client
+membership and refuses a staff account with 403. Document
+listings for staff are bounded by `AuthorizationService._staff_document_query` to
+the allocations that grant `dms.document.view`; fields stored on the staff user row
+grant nothing. `tests/test_staff_selection_scope.py` pins this. In practice a client
+user starts the request (`drafting.request.create`); staff work on the letter it
+creates.
 `tests/integration/test_letter_bench_staff_allocation_mongo.py` pins all of this
 with accounts shaped like the pilot's.
 
