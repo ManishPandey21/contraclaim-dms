@@ -60,8 +60,8 @@ export const SkillRail: React.FC<SkillRailProps> = ({
   const evaluations = chain.filter((link) => link.kind === "evaluation");
 
   return (
-    <nav aria-label="Skill chain" className="flex items-center gap-2 overflow-x-auto px-4 py-2">
-      <span className="shrink-0 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+    <nav aria-label="Skill chain" className="flex items-center gap-2 overflow-x-auto px-3 py-1">
+      <span className="shrink-0 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
         Skill chain
       </span>
       <ol className="flex items-stretch gap-1.5">
@@ -118,9 +118,9 @@ export const SkillRail: React.FC<SkillRailProps> = ({
                   }${target ? `, on ${target}` : ""}. ${linkStatusLabel(link)}${
                     link.reason ? `. ${link.reason}` : ""
                   }`}
-                  className="flex min-h-9 items-center gap-1.5 whitespace-nowrap rounded-full py-1 pl-2.5 pr-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
+                  className="flex min-h-8 items-center gap-1.5 whitespace-nowrap rounded-full py-0.5 pl-2 pr-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
                 >
-                  <span className="flex h-5 w-5 items-center justify-center rounded-full bg-foreground/10 text-[11px] font-bold">
+                  <span className="flex h-5 w-5 items-center justify-center rounded-full bg-foreground/10 text-xs font-bold">
                     {index + 1}
                   </span>
                   <span className="font-medium">{link.label}</span>
@@ -181,7 +181,7 @@ export const SkillRail: React.FC<SkillRailProps> = ({
           variant="outline"
           size="sm"
           onClick={onAdd}
-          className="h-9 shrink-0 rounded-full"
+          className="h-8 shrink-0 rounded-full"
           aria-label="Add a skill to the chain"
           aria-keyshortcuts="/"
         >
