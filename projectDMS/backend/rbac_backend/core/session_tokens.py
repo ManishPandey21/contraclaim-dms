@@ -69,6 +69,40 @@ def refresh_digest_key() -> bytes:
     return (configured or _derived("contraclaim/refresh-token-digest")).encode("utf-8")
 
 
+def csrf_key() -> bytes:
+    configured = str(settings.AUTH_CSRF_KEY or "")
+    return (configured or _derived("contraclaim/session-csrf")).encode("utf-8")
+
+
+def session_id_named_by(token: Any) -> Optional[str]:
+    """The session an access token names, expired or not; ``None`` unless we signed it.
+
+    For deciding which session a CSRF token must belong to, never for
+    authenticating: the signature and profile are checked, the lifetime is not.
+    """
+    if not isinstance(token, str) or not token or len(token) > 4096:
+        return None
+    try:
+        header = jwt.get_unverified_header(token)
+        if header.get("alg") != ALGORITHM or header.get("typ") != TOKEN_TYPE:
+            return None
+        secret = signing_keys().get(header.get("kid") or "")
+        if not secret:
+            return None
+        claims = jwt.decode(
+            token,
+            secret,
+            algorithms=[ALGORITHM],
+            issuer=settings.AUTH_TOKEN_ISSUER,
+            audience=settings.AUTH_TOKEN_AUDIENCE,
+            options={"require": ["sid"], "verify_exp": False, "verify_iat": False},
+        )
+    except jwt.PyJWTError:
+        return None
+    session_id = claims.get("sid")
+    return session_id if isinstance(session_id, str) and session_id else None
+
+
 def access_ttl_seconds() -> int:
     return max(1, int(settings.AUTH_SESSION_ACCESS_TTL_SECONDS))
 

@@ -5,7 +5,7 @@ Three cookies, all host-only (no ``Domain``), ``SameSite=Lax``:
 * the access token, ``HttpOnly``, sent to every path;
 * the refresh token, ``HttpOnly``, sent only to the authentication routes, so
   ordinary API traffic never carries it;
-* the CSRF token, readable by the page (``core/csrf.py``).
+* the CSRF token, readable by the page and bound to the session (``core/csrf.py``).
 
 Over HTTPS the names carry the ``__Host-`` / ``__Secure-`` prefixes, which make
 the browser itself refuse a copy set without ``Secure``, with a ``Domain``, or
@@ -21,7 +21,7 @@ from typing import Optional
 from fastapi import Response
 
 from .config import settings
-from .csrf import clear_csrf_cookie, set_csrf_cookie
+from .csrf import clear_csrf_cookie, clear_session_csrf_cookie, set_session_csrf_cookie
 
 REFRESH_COOKIE_PATH = "/api/auth"
 
@@ -45,6 +45,7 @@ def _seconds_until(moment: datetime, now: datetime) -> int:
 def set_session_cookies(
     response: Response,
     *,
+    session_id: str,
     access_token: str,
     access_ttl_seconds: int,
     refresh_token: str,
@@ -68,7 +69,7 @@ def set_session_cookies(
         path=REFRESH_COOKIE_PATH,
         **common,
     )
-    set_csrf_cookie(response, max_age=session_seconds)
+    set_session_csrf_cookie(response, session_id, session_seconds)
 
 
 def clear_session_cookies(response: Response, *, legacy_name: Optional[str] = None) -> None:
@@ -80,4 +81,6 @@ def clear_session_cookies(response: Response, *, legacy_name: Optional[str] = No
         response.delete_cookie(key=legacy_name, path="/", domain=settings.AUTH_COOKIE_DOMAIN)
         if settings.AUTH_COOKIE_DOMAIN:
             response.delete_cookie(key=legacy_name, path="/")
-    clear_csrf_cookie(response)
+    clear_session_csrf_cookie(response)
+    if legacy_name:
+        clear_csrf_cookie(response)

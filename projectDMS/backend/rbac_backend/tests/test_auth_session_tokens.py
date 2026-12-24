@@ -175,6 +175,7 @@ GOOD = dict(
     AUTH_SIGNING_KEYS=json.dumps(KEYS),
     AUTH_SIGNING_ACTIVE_KID="2027-02",
     AUTH_REFRESH_DIGEST_KEY="d" * 40,
+    AUTH_CSRF_KEY="c" * 40,
 )
 
 
@@ -209,6 +210,9 @@ def test_the_switch_is_off_unless_it_is_turned_on() -> None:
         ({"AUTH_REFRESH_DIGEST_KEY": ""}, "AUTH_REFRESH_DIGEST_KEY must be at least 32"),
         ({"AUTH_REFRESH_DIGEST_KEY": "s" * 40}, "AUTH_REFRESH_DIGEST_KEY must not reuse"),
         ({"AUTH_REFRESH_DIGEST_KEY": "a" * 40}, "AUTH_REFRESH_DIGEST_KEY must not reuse"),
+        ({"AUTH_CSRF_KEY": "short"}, "AUTH_CSRF_KEY must be at least 32"),
+        ({"AUTH_CSRF_KEY": "d" * 40}, "AUTH_CSRF_KEY must not reuse"),
+        ({"AUTH_CSRF_KEY": "s" * 40}, "AUTH_CSRF_KEY must not reuse"),
         ({"AUTH_SESSION_ACCESS_TTL_SECONDS": 3600}, "AUTH_SESSION_ACCESS_TTL_SECONDS must be between"),
         ({"AUTH_REFRESH_RETRY_WINDOW_SECONDS": 300}, "AUTH_REFRESH_RETRY_WINDOW_SECONDS must not exceed 30"),
         ({"AUTH_SESSION_IDLE_SECONDS": 7200}, "AUTH_SESSION_IDLE_SECONDS must not exceed 3600"),
@@ -230,5 +234,5 @@ def test_production_start_up_applies_these_checks_only_when_the_switch_is_on() -
     assert "AUTH_REFRESH_DIGEST_KEY" in _production_errors(AUTH_REFRESH_SESSIONS_ENABLED=True)
     assert "AUTH_SIGNING_KEYS" not in _production_errors()
     configured = {key: value for key, value in GOOD.items() if key != "SECRET_KEY"}
-    for name in ("AUTH_SIGNING_KEYS", "AUTH_REFRESH_DIGEST_KEY", "AUTH_SESSION_"):
+    for name in ("AUTH_SIGNING_KEYS", "AUTH_REFRESH_DIGEST_KEY", "AUTH_CSRF_KEY", "AUTH_SESSION_"):
         assert name not in _production_errors(**configured)

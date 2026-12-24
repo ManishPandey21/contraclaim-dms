@@ -592,8 +592,19 @@ async def logout(
 
 
 @router.get("/csrf-token", response_model=CsrfTokenResponse)
-async def get_csrf_token(response: Response):
+async def get_csrf_token(request: Request, response: Response):
     """Issue a signed CSRF token cookie for browser clients."""
+    if settings.AUTH_REFRESH_SESSIONS_ENABLED:
+        # With renewable sessions a CSRF token belongs to a session. A browser
+        # that holds one gets that session's token; one that does not has
+        # nothing a token could protect yet.
+        from ..core.csrf import session_id_from_cookies, set_session_csrf_cookie
+
+        session_id = session_id_from_cookies(request.cookies, "/api/csrf-token")
+        if session_id:
+            max_age = int(settings.AUTH_SESSION_ABSOLUTE_SECONDS)
+            return CsrfTokenResponse(csrf_token=set_session_csrf_cookie(response, session_id, max_age))
+        return CsrfTokenResponse(csrf_token="")
     token = create_csrf_token()
     set_csrf_cookie(response, token=token)
     return CsrfTokenResponse(csrf_token=token)

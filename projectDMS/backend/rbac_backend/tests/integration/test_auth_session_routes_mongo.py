@@ -10,6 +10,9 @@ What it pins, as a browser would observe it:
   refresh cookie is sent to the authentication routes alone;
 * renewal needs no access token, needs the CSRF token, and replaces the
   refresh token every time;
+* the CSRF token belongs to one session: a token from another session, or a
+  cookie and header planted together, is refused, and so is any unsafe
+  request that does not come from the application's own pages;
 * a refresh token used twice ends the session for everyone holding it;
 * renewing is not activity: an untouched tab still reaches its idle limit,
   and nothing extends a session beyond its absolute limit;
@@ -56,7 +59,8 @@ EMAIL = "pat@example.com"
 PASSWORD = "correct horse battery staple"
 ACCESS_COOKIE = "cc_access"
 REFRESH_COOKIE = "cc_refresh"
-CSRF_COOKIE = "cc_csrf_token"
+CSRF_COOKIE = "cc_csrf"
+ORIGIN = "http://testserver"
 
 
 class _Audit:
@@ -96,7 +100,10 @@ class _Harness:
         return self.db[SESSIONS_COLLECTION]
 
     def browser(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://testserver")
+        """A browser on the application's own page: every request states that origin."""
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app), base_url=ORIGIN, headers={"Origin": ORIGIN}
+        )
 
     async def add_user(self, email: str = EMAIL, **fields: Any) -> ObjectId:
         document = {
@@ -369,6 +376,94 @@ async def test_a_cross_site_origin_cannot_renew_a_session(monkeypatch) -> None:
             "/api/auth/refresh", headers={**_csrf(browser), "Origin": "https://attacker.example"}
         )
         assert response.status_code == 403
+
+
+async def test_a_csrf_token_from_another_session_is_refused(monkeypatch) -> None:
+    async with _application(monkeypatch) as harness:
+        await harness.add_user("mallory@example.com")
+        async with harness.browser() as victim, harness.browser() as attacker:
+            await harness.sign_in(victim)
+            await harness.sign_in(attacker, "mallory@example.com")
+            planted = attacker.cookies.get(CSRF_COOKIE)  # genuine, but for the attacker's own session
+            before = (await harness.session_record(victim))["refresh_digest"]
+
+            # The attacker manages to plant both halves of the double submit.
+            victim.cookies.set(CSRF_COOKIE, planted)
+            for path in ("/api/auth/refresh", "/api/auth/logout", "/api/auth/logout-others"):
+                response = await victim.post(path, headers={"X-CSRF-Token": planted})
+                assert response.status_code == 403, path
+                assert response.json()["detail"] == "Invalid CSRF token"
+
+            record = await harness.session_record(victim)
+            assert record["refresh_digest"] == before and record["revoked_at"] is None
+
+
+async def test_a_token_of_the_earlier_unbound_kind_is_refused(monkeypatch) -> None:
+    from rbac_backend.core.csrf import create_csrf_token
+
+    async with _application(monkeypatch) as harness, harness.browser() as browser:
+        await harness.sign_in(browser)
+        unbound = create_csrf_token()
+        browser.cookies.set(CSRF_COOKIE, unbound)
+        assert (await browser.post("/api/auth/refresh", headers={"X-CSRF-Token": unbound})).status_code == 403
+
+
+@pytest.mark.parametrize(
+    "source, allowed",
+    [
+        ({"Origin": ORIGIN}, True),
+        ({"Referer": f"{ORIGIN}/letters/4963"}, True),
+        ({}, False),
+        ({"Origin": "https://attacker.example"}, False),
+        ({"Origin": "null"}, False),
+        ({"Referer": "https://attacker.example/page"}, False),
+        ({"Origin": ORIGIN, "Sec-Fetch-Site": "cross-site"}, False),
+        ({"Origin": ORIGIN, "Sec-Fetch-Site": "same-origin"}, True),
+    ],
+    ids=["origin", "referer-only", "unstated", "foreign-origin", "null-origin", "foreign-referer",
+         "cross-site-fetch", "same-origin-fetch"],
+)
+async def test_unsafe_requests_must_come_from_the_applications_own_pages(monkeypatch, source, allowed) -> None:
+    async with _application(monkeypatch) as harness, harness.browser() as browser:
+        await harness.sign_in(browser)
+        cookies = "; ".join(f"{name}={value}" for name, value in browser.cookies.items())
+        token = browser.cookies.get(CSRF_COOKIE)
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=harness.app), base_url=ORIGIN) as raw:
+            # Signing in: no session yet, so the source of the request is the protection.
+            signed_in = await raw.post(
+                "/api/auth/login", json={"email": EMAIL, "password": PASSWORD}, headers=source
+            )
+            assert (signed_in.status_code == 200) is allowed, signed_in.text
+            # An ordinary unsafe request with a perfectly good CSRF token.
+            ended = await raw.post(
+                "/api/auth/logout-others", headers={**source, "Cookie": cookies, "X-CSRF-Token": token}
+            )
+            assert (ended.status_code == 200) is allowed, ended.text
+            # The earlier sign-out route is exempt from the token, not from this.
+            out = await raw.post("/api/logout", headers={**source, "Cookie": cookies})
+            assert (out.status_code == 200) is allowed, out.text
+
+
+async def test_a_page_that_lost_its_csrf_token_can_get_it_again(monkeypatch) -> None:
+    async with _application(monkeypatch) as harness, harness.browser() as browser:
+        await harness.sign_in(browser)
+        browser.cookies.delete(CSRF_COOKIE)
+        assert (await browser.post("/api/auth/logout-others")).status_code == 403
+
+        reissued = (await browser.get("/api/auth/csrf")).json()["csrf_token"]
+        assert reissued == browser.cookies.get(CSRF_COOKIE)
+        assert (await browser.post("/api/auth/logout-others", headers=_csrf(browser))).status_code == 200
+
+        # The route older pages call answers with the same kind of token.
+        browser.cookies.delete(CSRF_COOKIE)
+        older = (await browser.get("/api/csrf-token")).json()["csrf_token"]
+        assert older and older == browser.cookies.get(CSRF_COOKIE)
+        assert (await browser.post("/api/auth/logout-others", headers=_csrf(browser))).status_code == 200
+
+        async with harness.browser() as signed_out:
+            assert (await signed_out.get("/api/auth/csrf")).status_code == 401
+            assert (await signed_out.get("/api/csrf-token")).json()["csrf_token"] == ""
 
 
 async def test_a_refresh_token_used_twice_ends_the_session_for_every_holder(monkeypatch) -> None:

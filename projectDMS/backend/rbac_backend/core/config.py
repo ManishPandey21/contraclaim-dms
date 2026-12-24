@@ -134,6 +134,9 @@ class Settings(BaseSettings):
     # copy of the session collection cannot be turned back into usable tokens
     # with any other key the application holds.
     AUTH_REFRESH_DIGEST_KEY: str = Field(default="", validation_alias="AUTH_REFRESH_DIGEST_KEY")
+    # Key for the CSRF token of a renewable session, which is bound to that
+    # session. Its own secret for the same reason as the digest key.
+    AUTH_CSRF_KEY: str = Field(default="", validation_alias="AUTH_CSRF_KEY")
     # Access-token signing keys as a JSON object of key id to secret, and the
     # id of the one that signs. Every listed key verifies, so a key is rotated
     # by adding the new one, switching the active id, then removing the old
@@ -773,6 +776,11 @@ class Settings(BaseSettings):
             errors.append("AUTH_REFRESH_DIGEST_KEY must be at least 32 characters when renewable sessions are on")
         if digest_key and (digest_key in other_secrets or digest_key in keys.values()):
             errors.append("AUTH_REFRESH_DIGEST_KEY must not reuse another secret")
+        csrf_key = str(self.AUTH_CSRF_KEY or "")
+        if len(csrf_key) < 32:
+            errors.append("AUTH_CSRF_KEY must be at least 32 characters when renewable sessions are on")
+        if csrf_key and (csrf_key in other_secrets or csrf_key in keys.values() or csrf_key == digest_key):
+            errors.append("AUTH_CSRF_KEY must not reuse another secret")
         if not 60 <= int(self.AUTH_SESSION_ACCESS_TTL_SECONDS) <= 900:
             errors.append("AUTH_SESSION_ACCESS_TTL_SECONDS must be between 60 and 900 in production")
         if int(self.AUTH_REFRESH_RETRY_WINDOW_SECONDS) > 30:

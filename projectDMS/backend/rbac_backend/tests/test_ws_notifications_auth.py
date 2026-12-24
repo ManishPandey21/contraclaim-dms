@@ -367,3 +367,37 @@ def test_session_store_outage_closes_try_again_later(monkeypatch) -> None:
                 socket.receive_text()
         assert exc.value.code == 1013
         assert dict(notifications.manager._connections) == {}
+
+
+# ---------------------------------------------------------------------------
+# Only the application's own pages may open the socket
+# ---------------------------------------------------------------------------
+def _open_from(origin, monkeypatch):
+    """Open the socket with a valid cookie, as a page on ``origin`` would."""
+    client = TestClient(app)
+    client.cookies.set(settings.AUTH_COOKIE_NAME, _access_token())
+    headers = {"origin": origin} if origin else {}
+    with client.websocket_connect("/ws/notifications", headers=headers) as socket:
+        socket.send_text("ping")
+        return socket.receive_text()
+
+
+@pytest.mark.parametrize("origin", ["http://testserver", None])
+def test_the_applications_own_page_and_non_browser_clients_connect(monkeypatch, origin) -> None:
+    with _socket_app(monkeypatch):
+        assert _open_from(origin, monkeypatch) == "pong"
+
+
+def test_a_configured_origin_connects(monkeypatch) -> None:
+    monkeypatch.setattr(settings, "CORS_ORIGINS", ["https://app.example.com"])
+    with _socket_app(monkeypatch):
+        assert _open_from("https://app.example.com", monkeypatch) == "pong"
+
+
+@pytest.mark.parametrize("origin", ["https://attacker.example", "https://testserver", "null", "http://testserver.attacker.example"])
+def test_a_page_on_another_origin_is_refused_even_with_a_valid_cookie(monkeypatch, origin) -> None:
+    with _socket_app(monkeypatch) as notifications:
+        with pytest.raises(WebSocketDisconnect) as exc:
+            _open_from(origin, monkeypatch)
+        assert exc.value.code == 1008
+        assert dict(notifications.manager._connections) == {}

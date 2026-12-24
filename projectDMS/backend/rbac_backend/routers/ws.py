@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisco
 from ..core.config import settings
 from ..core.database import get_db
 from ..core.security import principal_from_access_token, principal_from_session_access_token
+from ..core.csrf import origin_is_trusted
 from ..core.session_cookies import access_cookie_name
 from ..dependencies import get_notification_service
 from ..utils.notification_service import NotificationService
@@ -17,6 +18,7 @@ logger = logging.getLogger(__name__)
 #: is unavailable, the WebSocket counterpart of the HTTP path's 503.
 UNAUTHENTICATED_CLOSE = 4401
 TRY_AGAIN_LATER_CLOSE = 1013
+POLICY_VIOLATION_CLOSE = 1008
 
 
 @router.websocket("/notifications")
@@ -46,6 +48,19 @@ async def websocket_notifications(
     if "token" in websocket.query_params:
         logger.warning("WebSocket refused: a credential was sent in the URL")
         await websocket.close(code=UNAUTHENTICATED_CLOSE)
+        return
+
+    # A page on another site can open a socket to this one; the browser says
+    # which page is asking. A client that states no origin is not a browser
+    # page and holds no cookie of ours.
+    origin = websocket.headers.get("origin")
+    if origin and not origin_is_trusted(
+        origin,
+        host=websocket.headers.get("host", ""),
+        scheme="https" if websocket.url.scheme == "wss" else "http",
+    ):
+        logger.warning("WebSocket refused: opened from another origin")
+        await websocket.close(code=POLICY_VIOLATION_CLOSE)
         return
 
     renewable = bool(settings.AUTH_REFRESH_SESSIONS_ENABLED)

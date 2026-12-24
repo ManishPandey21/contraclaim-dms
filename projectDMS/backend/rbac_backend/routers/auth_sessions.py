@@ -25,6 +25,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from ..core.config import settings
+from ..core.csrf import set_session_csrf_cookie
 from ..core.database import get_db
 from ..core.security import (
     CurrentUser,
@@ -207,6 +208,7 @@ async def open_session(db, document: Dict[str, Any], request: Request, response:
     now = utc_now()
     set_session_cookies(
         response,
+        session_id=issued.session_id,
         access_token=issue_access_token(user_id=user_id, session_id=issued.session_id, credential_version=generation),
         access_ttl_seconds=access_ttl_seconds(),
         refresh_token=issued.refresh_token,
@@ -338,6 +340,7 @@ async def refresh(
     # the browser would be left without the token the server has just issued.
     set_session_cookies(
         response,
+        session_id=session_id,
         access_token=issue_access_token(
             user_id=user_id, session_id=session_id, credential_version=issued.record["cred_v"]
         ),
@@ -395,6 +398,23 @@ async def current_session(
         user=await controller.get_current_user_info(current_user),
         session=_state(record, session_id, utc_now()),
     )
+
+
+@router.get("/csrf", dependencies=[Depends(require_renewable_sessions)])
+@handle_exceptions
+async def csrf_token(
+    request: Request,
+    response: Response,
+    db=Depends(get_db),
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """Issue this session's CSRF token again, for a page that has lost it."""
+    session_id = _current_session_id(request)
+    record = await session_service(db).get_active(session_id)
+    if record is None:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Could not validate credentials")
+    remaining = max(1, int((record["absolute_expires_at"] - utc_now()).total_seconds()))
+    return {"csrf_token": set_session_csrf_cookie(response, session_id, remaining)}
 
 
 @router.get("/sessions", response_model=List[SessionSummary], dependencies=[Depends(require_renewable_sessions)])
