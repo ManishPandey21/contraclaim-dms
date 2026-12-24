@@ -74,7 +74,7 @@ from ..services.workflow import workflow_engine
 
 
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 
@@ -142,6 +142,19 @@ class StrategyRoleUpdateRequest(BaseModel):
 class GovernedTransitionRequest(BaseModel):
     draft_run_id: Optional[str] = None
     expected_draft_hash: Optional[str] = None
+
+
+class ApproveLetterRequest(GovernedTransitionRequest):
+    """Approve or complete, with the approver's own note on the letter."""
+
+    comment: Optional[str] = Field(default=None, max_length=4000)
+
+
+class SendBackLetterRequest(BaseModel):
+    """Return a letter one stage, or reject it at final approval."""
+
+    comment: Optional[str] = Field(default=None, max_length=4000)
+    reject: bool = False
 
 
 class SubmitLetterRequest(GovernedTransitionRequest):
@@ -2902,6 +2915,66 @@ async def submit_letter(
 
 
 
+def _transition_comment(payload: Optional[Any]) -> Optional[str]:
+    return str(getattr(payload, "comment", None) or "").strip() or None
+
+
+@router.post("/letters/{letter_id}/send-back")
+@handle_exceptions
+async def send_back_letter(
+    letter_id: str,
+    payload: SendBackLetterRequest = Body(...),
+    controller: LetterController = Depends(get_letter_controller),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(correspondence_scope),
+):
+    """Return a letter from the stage it is waiting in, by the person whose stage it is.
+
+    Review goes back to Draft, Approval goes back to Review, and Approval may be
+    rejected. The letter's text is not touched: a reviewer or final approver does
+    not hold the right to edit the draft, and does not need it to send it back.
+    """
+    letter = await controller.letter_service.get_letter(letter_id)
+    if not letter:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Letter not found")
+    current = str(getattr(letter, "status", "") or "")
+    # At any other stage the reviewer's right is asked for, so a caller with no
+    # right on the letter learns nothing about its status.
+    staff_permission = (
+        Permissions.DRAFTING_FINAL_APPROVE
+        if current == "Approval"
+        else Permissions.DRAFTING_REVIEW_RETURN_FOR_REVISION
+    )
+    await controller.auth_service.check_letter_access(
+        current_user, letter, "update", staff_permission=staff_permission
+    )
+    await selection.require_target(letter)
+
+    if current == "Review" and not payload.reject:
+        target = "Draft"
+    elif current == "Approval":
+        target = "Rejected" if payload.reject else "Review"
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"A letter in '{current}' cannot be {'rejected' if payload.reject else 'sent back'} here",
+        )
+    comment = _transition_comment(payload)
+    if not comment and not payload.reject:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Say what needs to change before sending the letter back",
+        )
+    # Approval back to Review is this route's own step, outside the state machine.
+    return await controller.letter_service.change_status(
+        letter_id,
+        target,
+        comment,
+        user_id=getattr(current_user, "id", None),
+        validate_transition=target != "Review",
+    )
+
+
 @router.post("/letters/{letter_id}/approve")
 
 
@@ -2916,7 +2989,7 @@ async def approve_letter(
 
     letter_id: str,
 
-    payload: Optional[GovernedTransitionRequest] = Body(default=None),
+    payload: Optional[ApproveLetterRequest] = Body(default=None),
 
 
 
@@ -2948,6 +3021,7 @@ async def approve_letter(
         current_user,
         run_id=payload.draft_run_id if payload else None,
         expected_draft_hash=payload.expected_draft_hash if payload else None,
+        comment=_transition_comment(payload),
     )
 
 
@@ -2956,7 +3030,7 @@ async def approve_letter(
 
 
 
-        letter_id, "Approval", user_id=getattr(current_user, "id", None), validate_transition=True
+        letter_id, "Approval", _transition_comment(payload), user_id=getattr(current_user, "id", None), validate_transition=True
 
 
 
@@ -2982,7 +3056,7 @@ async def complete_letter(
 
     letter_id: str,
 
-    payload: Optional[GovernedTransitionRequest] = Body(default=None),
+    payload: Optional[ApproveLetterRequest] = Body(default=None),
 
 
 
@@ -3014,6 +3088,7 @@ async def complete_letter(
         current_user,
         run_id=payload.draft_run_id if payload else None,
         expected_draft_hash=payload.expected_draft_hash if payload else None,
+        comment=_transition_comment(payload),
     )
 
 
@@ -3022,7 +3097,7 @@ async def complete_letter(
 
 
 
-        letter_id, "Completed", user_id=getattr(current_user, "id", None), validate_transition=True
+        letter_id, "Completed", _transition_comment(payload), user_id=getattr(current_user, "id", None), validate_transition=True
 
 
 

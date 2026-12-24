@@ -11,7 +11,8 @@ import type { Letter } from './types';
 
 interface LetterApprovalComponentProps {
   letter: Letter;
-  onApproval: (updatedLetter: Letter) => void;
+  /** `note` is what the approver wrote for this step, when they wrote one. */
+  onApproval: (updatedLetter: Letter, note?: string) => void;
   onCancel: () => void;
 }
 
@@ -54,15 +55,7 @@ const LetterApprovalComponent: React.FC<LetterApprovalComponentProps> = ({
       return;
     }
 
-    const now = new Date().toISOString();
-    const updatedComments = [...(letter.comments || []), comment];
-
-    onApproval({
-      ...letter,
-      status: 'Review',
-      comments: updatedComments,
-      updatedAt: now
-    });
+    onApproval({ ...letter, status: 'Review', updatedAt: new Date().toISOString() }, comment.trim());
   };
 
   return (

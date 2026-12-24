@@ -439,11 +439,11 @@ async def test_the_selection_says_nothing_about_a_letter_the_caller_cannot_read(
 
 
 def test_every_single_letter_route_is_held_to_the_selection() -> None:
-    """A read is held by ``require_visible``, a change by ``require_target``, on all 14 routes."""
+    """A read is held by ``require_visible``, a change by ``require_target``, on all 15 routes."""
     import inspect
 
     routes = [route for route in letters_router.router.routes if "{letter_id}" in getattr(route, "path", "")]
-    assert len(routes) == 14
+    assert len(routes) == 15
     for route in routes:
         source = inspect.getsource(route.endpoint)
         changes = bool(route.methods - {"GET"})
