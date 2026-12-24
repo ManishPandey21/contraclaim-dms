@@ -50,3 +50,22 @@ export function scopeRefusalMessage(error: unknown, noun = "record"): string | n
   if (code === "context_forbidden") return `This ${noun} is not in the project selected in the navbar.`;
   return null;
 }
+
+/**
+ * The sentence to show for a failed request: the scope refusal when it is one,
+ * otherwise the server's own message, otherwise `fallback`. A refusal's `detail`
+ * is an object (`{code, message}`), so it must never be rendered as it comes.
+ */
+export function requestErrorText(error: unknown, fallback: string, noun = "record"): string {
+  const scoped = scopeRefusalMessage(error, noun);
+  if (scoped) return scoped;
+  const response = (error as { response?: { data?: { detail?: unknown } } })?.response;
+  const detail = response?.data?.detail;
+  if (typeof detail === "string" && detail) return detail;
+  if (detail && typeof detail === "object") {
+    const message = (detail as { message?: unknown }).message;
+    if (typeof message === "string" && message) return message;
+  }
+  const message = response ? "" : (error as { message?: unknown })?.message;
+  return typeof message === "string" && message ? message : fallback;
+}

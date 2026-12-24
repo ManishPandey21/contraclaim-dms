@@ -76,6 +76,7 @@ from rbac_backend.routers.letters import generate_letter_strategy_context
 from rbac_backend.services import strategy_context_service as strategy_module
 from rbac_backend.services.conversation_service import ConversationService
 from rbac_backend.services.letter_service import LetterService
+from rbac_backend.tests.selection_fixtures import selection
 
 ORG_A = "org-A"
 ORG_B = "org-B"
@@ -551,6 +552,9 @@ async def _run(current_user: CurrentUser):
         request=StrategyContextRequest(),
         controller=controller,
         current_user=current_user,
+        # CL-4B: regenerating stores text on the letter, so the anchor's own
+        # project is what the navbar has selected.
+        selection=selection(db, ORG_A, PROJ_A),
     )
     persisted = await db.letters.find_one({"_id": ObjectId(ANCHOR_ID)})
     return response, persisted, controller

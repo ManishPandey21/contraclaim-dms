@@ -1,3 +1,4 @@
+import { requestErrorText } from "@/services/active-scope";
 import React, { useCallback, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { BenchReviewLink } from '@/components/letter-bench/BenchRoutes';
@@ -63,9 +64,7 @@ const LetterApprovalPage = () => {
           navigate(`/letters/${id}/completed`);
         } catch (error: any) {
           const description =
-            error?.response?.data?.detail ??
-            error?.message ??
-            'Unable to complete letter.';
+            requestErrorText(error, 'Unable to complete letter.', "letter");
           toast({
             title: 'Completion failed',
             description,

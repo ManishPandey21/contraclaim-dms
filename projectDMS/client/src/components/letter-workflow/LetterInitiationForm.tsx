@@ -1,4 +1,5 @@
 import React, { useEffect } from "react";
+import { useOptionalTenant } from "@/contexts/TenantContext";
 import { useForm } from "react-hook-form";
 import { Button } from "@/components/ui/button";
 import {
@@ -200,6 +201,26 @@ const LetterInitiationForm: React.FC<LetterInitiationFormProps> = ({
     }
   }, [filteredProjects, form, prefillData]);
 
+  // A letter is started in the project selected in the navbar: the server refuses
+  // any other (403) and refuses "All Projects" (400). So the selection pins the
+  // two pickers; with no project selected the pickers stay free and a hint says
+  // what the server will ask for.
+  const tenant = useOptionalTenant();
+  const navbarOrganizationId = tenant?.selectedOrganizationId || "";
+  const navbarProjectId = tenant?.selectedProjectId || "";
+  const pinnedToNavbar =
+    Boolean(navbarProjectId) && projects.some((project) => project.id === navbarProjectId);
+  const formProjectId = form.watch("projectId");
+  useEffect(() => {
+    if (!pinnedToNavbar) return;
+    if (navbarOrganizationId && selectedOrganizationId !== navbarOrganizationId) {
+      form.setValue("organizationId", navbarOrganizationId);
+    }
+    if (formProjectId !== navbarProjectId) {
+      form.setValue("projectId", navbarProjectId);
+    }
+  }, [pinnedToNavbar, navbarOrganizationId, navbarProjectId, selectedOrganizationId, formProjectId, form]);
+
   useEffect(() => {
     if (!currentUser) return;
     const currentValue = form.getValues("assignedUserId");
@@ -278,6 +299,11 @@ const LetterInitiationForm: React.FC<LetterInitiationFormProps> = ({
             />
           </div>
 
+          {tenant && !navbarProjectId && (
+            <p className="text-sm text-muted-foreground" data-testid="letter-scope-hint">
+              Select the project in the navbar first. A letter can only be started in the selected project.
+            </p>
+          )}
           <div className="grid grid-cols-2 gap-4">
             <FormField
               control={form.control}
@@ -285,7 +311,7 @@ const LetterInitiationForm: React.FC<LetterInitiationFormProps> = ({
               render={({ field }) => (
                 <FormItem>
                   <FormLabel>Organization</FormLabel>
-                  <Select onValueChange={field.onChange} value={field.value}>
+                  <Select onValueChange={field.onChange} value={field.value} disabled={pinnedToNavbar}>
                     <FormControl>
                       <SelectTrigger>
                         <SelectValue placeholder="Select organization" />
@@ -310,7 +336,7 @@ const LetterInitiationForm: React.FC<LetterInitiationFormProps> = ({
               render={({ field }) => (
                 <FormItem>
                   <FormLabel>Project</FormLabel>
-                  <Select onValueChange={field.onChange} value={field.value}>
+                  <Select onValueChange={field.onChange} value={field.value} disabled={pinnedToNavbar}>
                     <FormControl>
                       <SelectTrigger>
                         <SelectValue placeholder="Select project" />

@@ -203,6 +203,10 @@ def _app() -> FastAPI:
     return app
 
 
+#: "All Organisations" / "All Projects": the browser sends no selection.
+ALL_SELECTED = {"X-Org-Id": "", "X-Proj-Id": ""}
+
+
 class Env:
     def __init__(self, db: Any, client: httpx.AsyncClient) -> None:
         self.db, self._client = db, client
@@ -218,7 +222,12 @@ class Env:
                                json={"stage": stage})
 
     async def listed(self, persona: str, **params: str) -> List[str]:
-        response = await self.call(persona, "GET", "/api/letters", params=params)
+        """Everything the account may list: "All Organisations" / "All Projects" in the navbar.
+
+        Since CL-4B the list is pinned to a selection that was made, so the
+        account's whole reach is what it lists with nothing selected.
+        """
+        response = await self.call(persona, "GET", "/api/letters", params=params, headers=ALL_SELECTED)
         assert response.status_code == 200, response.text
         body = response.json()
         rows = body.get("items") or body.get("letters") or body.get("data") or [] if isinstance(body, dict) else body
@@ -285,6 +294,14 @@ def test_allocated_staff_list_only_the_allocated_project(monkeypatch, persona) -
             assert await env.listed(persona, project_id=PILOT) == [LETTER]
             assert await env.listed(persona, project_id=SIBLING) == []
             assert await env.listed(persona, organization_id=OTHER_ORG) == []
+            # With the allocated project selected the list is that project's, and
+            # a filter that leaves the selection is refused, not answered empty.
+            selected = await env.call(persona, "GET", "/api/letters")
+            assert selected.status_code == 200, selected.text
+            assert [str(row.get("id") or row.get("_id")) for row in selected.json()] == [LETTER]
+            outside = await env.call(persona, "GET", "/api/letters", params={"project_id": SIBLING})
+            assert outside.status_code == 403, outside.text
+            assert outside.json()["detail"]["code"] == "context_forbidden"
 
     _run(scenario)
 
@@ -322,8 +339,14 @@ def test_an_organisation_wide_allocation_reaches_every_project_of_that_organisat
         async with _env(monkeypatch) as env:
             assert await env.listed("org_wide") == sorted([LETTER, SIBLING_LETTER, ORG_LETTER])
             for letter_id in (LETTER, SIBLING_LETTER, ORG_LETTER):
-                assert (await env.call("org_wide", "GET", f"/api/letters/{letter_id}")).status_code == 200
-            assert (await env.call("org_wide", "GET", f"/api/letters/{FOREIGN_LETTER}")).status_code in {403, 404}
+                opened = await env.call("org_wide", "GET", f"/api/letters/{letter_id}", headers=ALL_SELECTED)
+                assert opened.status_code == 200, (letter_id, opened.text)
+            foreign = await env.call("org_wide", "GET", f"/api/letters/{FOREIGN_LETTER}", headers=ALL_SELECTED)
+            assert foreign.status_code in {403, 404}
+            # With the pilot project selected, the sibling project's letter is outside the selection.
+            outside = await env.call("org_wide", "GET", f"/api/letters/{SIBLING_LETTER}")
+            assert outside.status_code == 403, outside.text
+            assert outside.json()["detail"]["code"] == "context_forbidden"
 
     _run(scenario)
 

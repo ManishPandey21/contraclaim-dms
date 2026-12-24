@@ -18,7 +18,13 @@ from typing import Any, Optional
 
 from fastapi import FastAPI
 
-from rbac_backend.core.tenant_context import ActiveScope, RequestedScope, active_scope, requested_scope
+from rbac_backend.core.tenant_context import (
+    ActiveScope,
+    RequestedScope,
+    active_scope,
+    correspondence_scope,
+    requested_scope,
+)
 
 
 class SelectedScope(RequestedScope):
@@ -31,6 +37,8 @@ class SelectedScope(RequestedScope):
 def pin_selection(app: FastAPI, db: Any, organization_id: Optional[str], project_id: Optional[str]) -> None:
     """Every request of ``app`` carries this selection (``None`` project = nothing selected)."""
     app.dependency_overrides[active_scope] = lambda: ActiveScope(db, None, organization_id, project_id)
+    # CL-4B: letters, tasks and concerns read the same selection through their own dependency.
+    app.dependency_overrides[correspondence_scope] = lambda: ActiveScope(db, None, organization_id, project_id)
     app.dependency_overrides[requested_scope] = lambda: SelectedScope(
         db, None, organization_id or "", project_id or ""
     )

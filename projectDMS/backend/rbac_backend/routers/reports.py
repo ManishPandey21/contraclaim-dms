@@ -7,6 +7,7 @@ from fastapi.responses import Response
 from ..core.database import get_db
 from ..core.permissions import Permissions
 from ..core.security import CurrentUser, get_current_user
+from ..core.tenant_context import ActiveScope, active_scope
 from ..models.report import ReportDefinition, ReportPreview, ReportRequest
 from ..services.audit_event_service import AuditEventService
 from ..services.audit_export import audit_events_to_csv
@@ -31,12 +32,15 @@ async def export_audit_events(
     limit: int = Query(5000, ge=1, le=50000),
     db=Depends(get_db),
     current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
 ):
     """Export tenant-scoped audit events as a CSV evidence pack.
 
     Requires ``dms.audit.view`` and is constrained (deny-by-default) to the
-    caller's organization/project scope by PolicyService.
+    caller's organization/project scope by PolicyService, and pinned to the
+    navbar selection: it may narrow the selection and never leave it.
     """
+    organization_id, project_id = await selection.list_filters(organization_id, project_id)
     await PolicyService().authorize(
         current_user,
         Permissions.AUDIT_VIEW,
@@ -71,8 +75,10 @@ async def list_admin_review_items(
     limit: int = Query(500, ge=1, le=5000),
     db=Depends(get_db),
     current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
 ):
     """Tenant-scoped admin review queue raised from audit and authorization events."""
+    organization_id, project_id = await selection.list_filters(organization_id, project_id)
     await PolicyService().authorize(
         current_user,
         Permissions.AUDIT_VIEW,
@@ -98,8 +104,10 @@ async def update_admin_review_item(
     note: Optional[str] = Query(None, max_length=2000),
     db=Depends(get_db),
     current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
 ):
     """Acknowledge, resolve, dismiss, or reopen a tenant-scoped review item."""
+    await selection.require_organization(organization_id)
     await PolicyService().authorize(
         current_user,
         Permissions.AUDIT_VIEW,
@@ -130,6 +138,18 @@ async def update_admin_review_item(
     return {"status": status_value, "review_id": review_id}
 
 
+async def _pinned_to_selection(request: ReportRequest, selection: ActiveScope) -> ReportRequest:
+    """The report request, held to the navbar selection.
+
+    With a project selected the report is that project's; with an organisation
+    selected it is that organisation's. A request that names another project or
+    organisation is 403 ``context_forbidden``. With nothing selected the request
+    passes through and the report service bounds the rows by the caller's scope.
+    """
+    organization_id, project_id = await selection.list_filters(request.organization_id, request.project_id)
+    return request.model_copy(update={"organization_id": organization_id, "project_id": project_id})
+
+
 @router.get("/reports", response_model=List[ReportDefinition])
 async def list_reports(
     current_user: CurrentUser = Depends(get_current_user),
@@ -154,8 +174,10 @@ async def preview_report(
     request: ReportRequest,
     current_user: CurrentUser = Depends(get_current_user),
     report_service: ReportService = Depends(get_report_service),
+    selection: ActiveScope = Depends(active_scope),
 ) -> ReportPreview:
     """Generate a preview (JSON rows and metrics) for the selected report."""
+    request = await _pinned_to_selection(request, selection)
     await PolicyService().authorize(
         current_user,
         "dms.report.view",
@@ -179,8 +201,10 @@ async def download_report(
     request: ReportRequest,
     current_user: CurrentUser = Depends(get_current_user),
     report_service: ReportService = Depends(get_report_service),
+    selection: ActiveScope = Depends(active_scope),
 ) -> Response:
     """Download the report as a CSV file."""
+    request = await _pinned_to_selection(request, selection)
     await PolicyService().authorize(
         current_user,
         "dms.report.view",

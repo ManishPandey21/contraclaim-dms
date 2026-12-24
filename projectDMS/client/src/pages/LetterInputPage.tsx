@@ -1,3 +1,4 @@
+import { requestErrorText } from "@/services/active-scope";
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useLetterWorkflow } from '@/hooks/useLetterWorkflow';
@@ -48,7 +49,7 @@ const LetterInputPage = () => {
       setRequests(mapInputRequestsToUi(data ?? [], users));
     } catch (error: any) {
       const description =
-        error?.response?.data?.detail ?? error?.message ?? 'Unable to load input requests';
+        requestErrorText(error, 'Unable to load input requests', "letter");
       toast({
         title: 'Request fetch failed',
         description,

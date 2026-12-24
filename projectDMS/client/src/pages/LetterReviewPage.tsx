@@ -1,3 +1,4 @@
+import { requestErrorText } from "@/services/active-scope";
 import React, { useCallback, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { BenchReviewLink } from '@/components/letter-bench/BenchRoutes';
@@ -60,9 +61,7 @@ const LetterReviewPage = () => {
           navigate(`/letters/${id}/approval`);
         } catch (error: any) {
           const description =
-            error?.response?.data?.detail ??
-            error?.message ??
-            'Unable to move letter to approval.';
+            requestErrorText(error, 'Unable to move letter to approval.', "letter");
           toast({
             title: 'Approval failed',
             description,
