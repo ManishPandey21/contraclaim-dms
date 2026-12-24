@@ -9,11 +9,11 @@
 # closed. Hashes come from the server's release manifests; no credential or
 # server access is needed to verify them in CI.
 current:
-  release_tag: prod-staff-allocation-2026-12-24
-  release_sha: 53ae8f49ff0ebdf6723c03054343918bcd73359e
-  manifest_sha256: 3a6a2c3e006c9397dfb1546772e2e1e130e38d308299559fa8c2738516c650cf
-  receipt_sha256: a65723e9576d16bd620a040e900795bf0bd865460ea9595f8c9818ca0043505c
-  promoted_at: "2026-12-24T14:46:04+05:30"
+  release_tag: prod-bench-clauses-2026-12-24
+  release_sha: 19f2e00c57fa88661f51cc2957059c8b202b9eb6
+  manifest_sha256: 55fdfa581a9b8fff3a832b0557f98db1c5a193f179a38cb99b20176e0e63f08d
+  receipt_sha256: 25a2ba5131de6d87097d897edfcbcaff42327ac21eac22059e02ef4ec009fa68
+  promoted_at: "2026-12-24T20:21:47+05:30"
 history:
   - event: promote
     release_tag: prod-letterbench-2026-11-29
@@ -79,3 +79,7 @@ history:
     release_tag: prod-staff-allocation-2026-12-24
     release_sha: 53ae8f49ff0ebdf6723c03054343918bcd73359e
     at: "2026-12-24T14:46:04+05:30"
+  - event: promote
+    release_tag: prod-bench-clauses-2026-12-24
+    release_sha: 19f2e00c57fa88661f51cc2957059c8b202b9eb6
+    at: "2026-12-24T20:21:47+05:30"
