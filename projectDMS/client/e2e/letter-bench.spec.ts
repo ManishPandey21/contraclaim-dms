@@ -408,6 +408,164 @@ test.describe("Letter Bench", () => {
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/mobile-letter.png` });
   });
 
+  test("the divider between the letter and the positions is dragged, or moved from the keyboard, and remembered", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const state = makeState();
+    await mockApi(page, state);
+    await page.goto(`/letters/${LETTER_ID}/bench`);
+    const letter = page.locator("#bench-pane-letter");
+    const divider = page.getByRole("separator", { name: "Resize the letter and positions panels" });
+    await expect(divider).toHaveAttribute("aria-valuenow", "50");
+    const before = (await letter.boundingBox())!.width;
+
+    // Keyboard: each arrow press moves the divider two points.
+    await divider.focus();
+    for (let i = 0; i < 5; i += 1) await page.keyboard.press("ArrowRight");
+    await expect(divider).toHaveAttribute("aria-valuenow", "60");
+    expect((await letter.boundingBox())!.width).toBeGreaterThan(before + 60);
+
+    // Mouse: drag it back to the left; the positions panel takes the space.
+    const bar = (await divider.boundingBox())!;
+    await page.mouse.move(bar.x + bar.width / 2, bar.y + bar.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(bar.x - 300, bar.y + bar.height / 2, { steps: 6 });
+    await page.mouse.up();
+    const dragged = (await letter.boundingBox())!.width;
+    expect(dragged).toBeLessThan(before - 60);
+    // It stops before a panel becomes too narrow to read.
+    await divider.focus();
+    await page.keyboard.press("Home");
+    expect((await letter.boundingBox())!.width).toBeGreaterThanOrEqual(288);
+    await page.keyboard.press("End");
+    expect((await page.locator("#bench-pane-positions").boundingBox())!.width).toBeGreaterThanOrEqual(288);
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/divider-moved.png` });
+
+    // The arrangement is still there after a reload; Enter returns to the middle.
+    await page.reload();
+    await expect(page.getByRole("separator", { name: "Resize the letter and positions panels" })).toHaveAttribute("aria-valuenow", "72");
+    await page.getByRole("separator", { name: "Resize the letter and positions panels" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("separator", { name: "Resize the letter and positions panels" })).toHaveAttribute("aria-valuenow", "50");
+    await expect(page.getByRole("button", { name: "Lock positions" })).toBeInViewport({ ratio: 1 });
+  });
+
+  test("the menu collapses and the Bench can take the whole window", async ({ page }) => {
+    await page.setViewportSize({ width: 1366, height: 768 });
+    const state = makeState();
+    await mockApi(page, state);
+    await page.goto(`/letters/${LETTER_ID}/bench`);
+    const bench = page.getByTestId("letter-bench");
+    const menu = page.getByRole("complementary", { name: "Main menu" });
+    const widthBefore = (await bench.boundingBox())!.width;
+
+    await page.getByRole("button", { name: "Collapse the menu" }).click();
+    await expect(page.getByRole("button", { name: "Expand the menu" })).toHaveAttribute("aria-expanded", "false");
+    await expect.poll(async () => (await menu.boundingBox())!.width).toBe(64);
+    await expect.poll(async () => (await bench.boundingBox())!.width).toBeGreaterThan(widthBefore + 150);
+    // Icons alone still carry their names.
+    await expect(menu.getByRole("link", { name: "Letter Drafting" })).toBeVisible();
+    await page.reload();
+    await expect(page.getByRole("button", { name: "Expand the menu" })).toBeVisible();
+
+    await page.getByRole("button", { name: "Full view" }).click();
+    await expect.poll(() => bench.boundingBox()).toEqual({ x: 0, y: 0, width: 1366, height: 768 });
+    await expect(page.getByRole("button", { name: "Lock positions" })).toBeInViewport({ ratio: 1 });
+    // Nothing of the app shell is left on top of it: the corner where the menu was is the Bench.
+    await expect
+      .poll(() => page.evaluate(() => Boolean(document.elementFromPoint(20, 60)?.closest('[data-testid="letter-bench"]'))))
+      .toBe(true);
+    await expect
+      .poll(() => bench.evaluate((el) => getComputedStyle(el.closest("main")!).opacity))
+      .toBe("1");
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/full-view.png` });
+    await page.getByRole("button", { name: "Exit full view" }).click();
+    await expect.poll(async () => (await bench.boundingBox())!.x).toBe(64);
+  });
+
+  test("F6 moves between the letter, the positions and the next step", async ({ page }) => {
+    const state = makeState();
+    for (const assertion of state.board.assertions) {
+      assertion.verdict = "none";
+      assertion.state = "decided";
+    }
+    await mockApi(page, state);
+    await page.goto(`/letters/${LETTER_ID}/bench`);
+    await expect(page.getByRole("button", { name: "Lock positions" })).toBeEnabled();
+    await page.keyboard.press("F6");
+    await expect(page.getByRole("group", { name: "Letter text" })).toBeFocused();
+    await page.keyboard.press("F6");
+    await expect(page.getByRole("group", { name: "Positions list" })).toBeFocused();
+    await page.keyboard.press("F6");
+    await expect(page.getByRole("button", { name: "Lock positions" })).toBeFocused();
+    await page.keyboard.press("Shift+F6");
+    await expect(page.getByRole("group", { name: "Positions list" })).toBeFocused();
+  });
+
+  // Window sizes people use, and the same screens zoomed in: 683 x 384 is a
+  // 1366 x 768 laptop at 200 percent, 960 x 540 a 1920 x 1080 screen at 200 percent.
+  for (const size of [
+    { width: 1920, height: 1080 },
+    { width: 1536, height: 730 },
+    { width: 1366, height: 768 },
+    { width: 1280, height: 720 },
+    { width: 1024, height: 768 },
+    { width: 960, height: 540 },
+    { width: 768, height: 1024 },
+    { width: 683, height: 384 },
+  ]) {
+    test(`fits a ${size.width} x ${size.height} window: one scroll per panel, the next step in view`, async ({ page }) => {
+      await page.setViewportSize(size);
+      const state = makeState();
+      // A long letter, so every panel has to scroll.
+      state.board.incoming_text = `${TEXT}\n\n${Array.from({ length: 40 }, (_, i) => `${i + 1}. Without prejudice to the foregoing, the Contractor reserves all of its rights under the Contract.`).join("\n")}`;
+      await mockApi(page, state);
+      await page.goto(`/letters/${LETTER_ID}/bench`);
+      const bench = page.getByTestId("letter-bench");
+      await expect(page.getByRole("heading", { name: "Reply to CTR/2026/118" })).toBeVisible();
+      if ((await bench.getAttribute("data-layout")) === "tabs") {
+        await page.getByRole("tab", { name: "Letter" }).click();
+      }
+      await expect(page.getByTestId("letter-canvas")).toBeVisible();
+
+      // The page itself never scrolls, in either direction: only the panels do.
+      const page_ = await page.evaluate(() => ({
+        x: document.documentElement.scrollWidth - window.innerWidth,
+        y: document.documentElement.scrollHeight - window.innerHeight,
+      }));
+      expect(page_.x).toBeLessThanOrEqual(0);
+      expect(page_.y).toBeLessThanOrEqual(0);
+      expect(await bench.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+      await expect(page.getByRole("button", { name: "Lock positions" })).toBeInViewport({ ratio: 1 });
+      await expect(page.getByTestId("positions-count")).toBeInViewport({ ratio: 1 });
+
+      // The letter scrolls inside its own panel, which keeps a usable height.
+      const canvas = await page.getByTestId("letter-canvas").evaluate((el) => ({
+        overflows: el.scrollHeight > el.clientHeight,
+        height: el.clientHeight,
+        bar: parseFloat(getComputedStyle(el, "::-webkit-scrollbar").width),
+      }));
+      expect(canvas.overflows).toBe(true);
+      expect(canvas.height).toBeGreaterThanOrEqual(150);
+      // A wide scrollbar that can be grabbed.
+      expect(canvas.bar).toBeGreaterThanOrEqual(12);
+
+      // Nothing in the header or the footer is cut off or laid over its neighbour.
+      const clipped = await bench.evaluate((root) => {
+        const out: string[] = [];
+        for (const el of root.querySelectorAll<HTMLElement>(":scope > header button, :scope > header a, :scope > footer button, [role=tab]")) {
+          const box = el.getBoundingClientRect();
+          if (box.width === 0) continue;
+          if (box.left < 0 || box.right > window.innerWidth + 0.5 || box.top < 0 || box.bottom > window.innerHeight + 0.5) {
+            out.push(el.textContent?.trim() || el.getAttribute("aria-label") || el.tagName);
+          }
+        }
+        return out;
+      });
+      expect(clipped).toEqual([]);
+      if (SHOTS) await page.screenshot({ path: `${SHOTS}/size-${size.width}x${size.height}.png` });
+    });
+  }
+
   test("reviewer sees the Bench read-only", async ({ page }) => {
     const state = makeState();
     state.letterStatus = "Review";

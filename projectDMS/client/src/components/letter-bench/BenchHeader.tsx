@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { ArrowLeft, CalendarClock } from "lucide-react";
+import { ArrowLeft, CalendarClock, Maximize2, Minimize2 } from "lucide-react";
 import { Link } from "react-router-dom";
 
 import { Button } from "@/components/ui/button";
@@ -22,9 +22,12 @@ interface BenchHeaderProps {
   bench: BenchResponse;
   onRole: (role: DraftRole) => void;
   onDeadline: (date: string, basis?: string) => void;
+  /** Whole-window view: undefined hides the control (the Bench already fills the screen). */
+  focus?: boolean;
+  onFocus?: (focus: boolean) => void;
 }
 
-export const BenchHeader: React.FC<BenchHeaderProps> = ({ bench, onRole, onDeadline }) => {
+export const BenchHeader: React.FC<BenchHeaderProps> = ({ bench, onRole, onDeadline, focus, onFocus }) => {
   const { board } = bench;
   const [date, setDate] = useState(board.deadline.due_date ?? "");
   const [basis, setBasis] = useState(board.deadline.source === "manual" ? (board.deadline.basis ?? "") : "");
@@ -33,17 +36,17 @@ export const BenchHeader: React.FC<BenchHeaderProps> = ({ bench, onRole, onDeadl
   const reference = board.incoming_meta.letter_no || board.trigger?.label;
 
   return (
-    <header className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b px-4 py-3">
-      <Button asChild variant="ghost" size="sm" className="h-9 px-2">
+    <header className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b px-3 py-1.5">
+      <Button asChild variant="ghost" size="sm" className="h-8 px-2">
         <Link to="/letters" aria-label="Back to letters">
           <ArrowLeft className="h-4 w-4" aria-hidden="true" />
         </Link>
       </Button>
-      <div className="min-w-0 flex-1">
-        <h1 className="truncate text-lg font-semibold leading-tight text-foreground">
+      <div className="min-w-40 flex-1">
+        <h1 className="truncate text-base font-semibold leading-tight text-foreground" title={bench.letter_title || undefined}>
           {bench.letter_title || "Letter Bench"}
         </h1>
-        <p className="truncate text-xs text-muted-foreground">
+        <p className="truncate text-xs leading-snug text-muted-foreground">
           {[
             reference && `Ref ${reference}`,
             board.incoming_meta.letter_date && `dated ${board.incoming_meta.letter_date}`,
@@ -59,7 +62,7 @@ export const BenchHeader: React.FC<BenchHeaderProps> = ({ bench, onRole, onDeadl
           Drafting as
         </label>
         <Select value={board.role} onValueChange={(value) => onRole(value as DraftRole)} disabled={bench.read_only}>
-          <SelectTrigger id="bench-role" className="h-9 w-36">
+          <SelectTrigger id="bench-role" className="h-8 w-32">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -77,7 +80,7 @@ export const BenchHeader: React.FC<BenchHeaderProps> = ({ bench, onRole, onDeadl
             data-testid="deadline-strip"
             disabled={bench.read_only}
             className={cn(
-              "inline-flex min-h-9 items-center gap-2 rounded-md border px-3 text-sm font-semibold",
+              "inline-flex min-h-8 items-center gap-2 rounded-md border px-2.5 text-sm font-semibold",
               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
               TONE_CLASS[tone]
             )}
@@ -134,6 +137,26 @@ export const BenchHeader: React.FC<BenchHeaderProps> = ({ bench, onRole, onDeadl
           </Button>
         </PopoverContent>
       </Popover>
+
+      {onFocus && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-pressed={Boolean(focus)}
+          title={focus ? "Show the menu and top bar again" : "Use the whole window for the letter"}
+          onClick={() => onFocus(!focus)}
+          className="h-8 px-2.5"
+          data-testid="bench-focus-toggle"
+        >
+          {focus ? (
+            <Minimize2 className="h-4 w-4" aria-hidden="true" />
+          ) : (
+            <Maximize2 className="h-4 w-4" aria-hidden="true" />
+          )}
+          <span className="ml-1.5">{focus ? "Exit full view" : "Full view"}</span>
+        </Button>
+      )}
     </header>
   );
 };

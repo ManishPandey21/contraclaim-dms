@@ -14,6 +14,11 @@ interface PositionGateBarProps {
   onSubmit: () => void;
 }
 
+// A blocked action stays readable: a plain grey button with dark text, instead
+// of the faded primary colour, which falls below the contrast needed to read it.
+const ACTION_CLASS =
+  "h-9 font-semibold disabled:border disabled:border-slate-400 disabled:bg-slate-200 disabled:text-slate-700 disabled:opacity-100 dark:disabled:border-slate-500 dark:disabled:bg-slate-700 dark:disabled:text-slate-200";
+
 /** Sticky gate: what still blocks the next step, and the one action that moves the letter on. */
 export const PositionGateBar: React.FC<PositionGateBarProps> = ({
   bench,
@@ -38,7 +43,10 @@ export const PositionGateBar: React.FC<PositionGateBarProps> = ({
   }
 
   return (
-    <footer className="flex flex-wrap items-center gap-3 border-t bg-background px-4 py-3">
+    <footer
+      aria-label="Next step"
+      className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t-2 bg-background px-3 py-1.5 shadow-[0_-2px_6px_rgba(15,23,42,0.06)]"
+    >
       <div className="flex items-center gap-3">
         <div
           role="progressbar"
@@ -57,18 +65,18 @@ export const PositionGateBar: React.FC<PositionGateBarProps> = ({
           {decided} of {total} set
         </span>
       </div>
-      <p role="status" aria-live="polite" className="min-w-0 flex-1 text-sm text-muted-foreground">
+      <p role="status" aria-live="polite" className="min-w-0 flex-1 basis-56 text-sm text-foreground">
         {message}
       </p>
       {!bench.read_only && (
         <div className="flex items-center gap-2">
           {composed ? (
-            <Button onClick={onSubmit} disabled={pending || busy}>
+            <Button data-bench-primary="" className={ACTION_CLASS} onClick={onSubmit} disabled={pending || busy}>
               <Send className="mr-2 h-4 w-4" aria-hidden="true" />
               Submit for review
             </Button>
           ) : board.stage === "locked" || board.composing ? (
-            <Button onClick={onCompose} disabled={!gate.can_compose || pending || busy}>
+            <Button data-bench-primary="" className={ACTION_CLASS} onClick={onCompose} disabled={!gate.can_compose || pending || busy}>
               {board.composing ? (
                 <Loader2 className="mr-2 h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
               ) : (
@@ -77,7 +85,7 @@ export const PositionGateBar: React.FC<PositionGateBarProps> = ({
               {hasReply ? "Save reply as draft" : "Compose reply"}
             </Button>
           ) : (
-            <Button onClick={onLock} disabled={!gate.can_lock || pending || busy}>
+            <Button data-bench-primary="" className={ACTION_CLASS} onClick={onLock} disabled={!gate.can_lock || pending || busy}>
               <Lock className="mr-2 h-4 w-4" aria-hidden="true" />
               Lock positions
             </Button>

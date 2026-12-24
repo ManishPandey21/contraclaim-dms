@@ -141,11 +141,14 @@ export const IncomingLetterCanvas: React.FC<IncomingLetterCanvasProps> = ({
         ref={rootRef}
         data-testid="letter-canvas"
         data-bench-scroll=""
+        tabIndex={0}
+        role="group"
+        aria-label="Letter text"
         onMouseUp={readSelection}
         onKeyUp={(event) => {
           if (event.shiftKey || event.key === "Shift") readSelection();
         }}
-        className="relative min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words px-5 py-4 font-serif text-[15px] leading-7 text-foreground"
+        className="relative min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap break-words px-4 py-3 font-serif text-base leading-7 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         {segments.map((segment) => {
           const assertion = segment.assertion;
@@ -185,7 +188,7 @@ export const IncomingLetterCanvas: React.FC<IncomingLetterCanvasProps> = ({
               <span
                 data-bench-skip=""
                 aria-hidden="true"
-                className="mr-1 inline-flex select-none items-center rounded bg-foreground px-1 align-baseline font-sans text-[10px] font-bold leading-4 text-background"
+                className="mr-1 inline-flex select-none items-center rounded bg-foreground px-1 align-baseline font-sans text-[11px] font-bold leading-4 text-background"
               >
                 {id}
               </span>

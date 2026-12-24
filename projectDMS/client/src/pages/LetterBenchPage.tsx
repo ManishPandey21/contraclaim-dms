@@ -12,6 +12,7 @@ import {
   QuestionCard,
 } from "@/components/letter-bench/BenchSidePanels";
 import { IncomingLetterCanvas } from "@/components/letter-bench/IncomingLetterCanvas";
+import { PaneSplitter } from "@/components/letter-bench/PaneSplitter";
 import { PositionGateBar } from "@/components/letter-bench/PositionGateBar";
 import { ReplyComposer } from "@/components/letter-bench/ReplyComposer";
 import { GroundingPanel } from "@/components/letter-bench/GroundingPanel";
@@ -19,15 +20,17 @@ import { SkillPalette } from "@/components/letter-bench/SkillPalette";
 import { SkillRail } from "@/components/letter-bench/SkillRail";
 import { SkillStepDrawer } from "@/components/letter-bench/SkillStepDrawer";
 import {
-  BENCH_FULLSCREEN_MAX,
   BENCH_MIN_HEIGHT,
   BENCH_WIDE_MIN,
   decidedCount,
   fillHeight,
   isBenchBusy,
   moveChainLink,
+  needsWholeScreen,
+  nextRegionIndex,
   removeChainLink,
   reorderChain,
+  splitRange,
   stepsForLink,
   toChainInput,
 } from "@/components/letter-bench/benchLogic";
@@ -36,6 +39,15 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { errorMessage, useBench, useBenchActions, useSkills } from "@/hooks/useLetterBench";
 import { cn } from "@/lib/utils";
 import { type BenchPane, useLetterBenchStore } from "@/stores/useLetterBenchStore";
+import {
+  BENCH_SPLIT_DEFAULT,
+  BENCH_SPLIT_MAX,
+  BENCH_SPLIT_MIN,
+  BENCH_STACK_DEFAULT,
+  BENCH_STACK_MAX,
+  BENCH_STACK_MIN,
+  useWorkspaceLayoutStore,
+} from "@/stores/useWorkspaceLayoutStore";
 import type { ChainLink, EffectiveSkill } from "@/types/letterBench";
 
 const PANES: Array<{ id: BenchPane; label: string }> = [
@@ -55,23 +67,32 @@ function isTypingTarget(target: EventTarget | null): boolean {
  * width of its own container, not the window, because the shell's sidebar takes
  * a fixed share of a narrow screen.
  */
-function useBenchFrame(ready: boolean) {
+function useBenchFrame(ready: boolean, focus: boolean) {
   const ref = useRef<HTMLDivElement>(null);
-  const [frame, setFrame] = useState({ height: 720, wide: true, fullscreen: false });
+  const [frame, setFrame] = useState({ height: 720, width: 0, wide: true, fullscreen: false, forced: false });
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
     const measure = () => {
-      const fullscreen = window.innerWidth > 0 && window.innerWidth < BENCH_FULLSCREEN_MAX;
+      // A phone or a short window leaves no room for the app shell; a person
+      // can also ask for the whole window ("Full view").
+      const forced = needsWholeScreen(window.innerWidth, window.innerHeight);
+      const fullscreen = forced || focus;
       const next = {
+        forced,
         fullscreen,
+        width: element.clientWidth,
         height: fullscreen
           ? window.innerHeight
           : fillHeight(window.innerHeight, element.getBoundingClientRect().top + window.scrollY),
         wide: element.clientWidth === 0 || element.clientWidth >= BENCH_WIDE_MIN,
       };
       setFrame((current) =>
-        current.height === next.height && current.wide === next.wide && current.fullscreen === next.fullscreen
+        current.height === next.height &&
+        current.width === next.width &&
+        current.wide === next.wide &&
+        current.fullscreen === next.fullscreen &&
+        current.forced === next.forced
           ? current
           : next
       );
@@ -80,11 +101,17 @@ function useBenchFrame(ready: boolean) {
     window.addEventListener("resize", measure);
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     if (element.parentElement) observer?.observe(element.parentElement);
+    // The app's top bar can grow after first paint (its lists load, or it wraps
+    // onto a second row): that moves the Bench down without resizing its parent.
+    const shellMain = element.closest("main");
+    if (shellMain) observer?.observe(shellMain);
+    // Its own box too: in the whole-window view its size no longer follows the parent.
+    observer?.observe(element);
     return () => {
       window.removeEventListener("resize", measure);
       observer?.disconnect();
     };
-  }, [ready]);
+  }, [ready, focus]);
   return { ref, ...frame };
 }
 
@@ -110,8 +137,13 @@ const LetterBenchPage: React.FC = () => {
   const reset = useLetterBenchStore((state) => state.reset);
   useEffect(() => reset, [id, reset]);
 
-  const frame = useBenchFrame(Boolean(bench));
+  const layout = useWorkspaceLayoutStore();
+  const frame = useBenchFrame(Boolean(bench), layout.benchFocus);
   const wide = frame.wide;
+  const splitRef = useRef<HTMLDivElement>(null);
+  const stackRef = useRef<HTMLDivElement>(null);
+  const range = splitRange(frame.width, BENCH_SPLIT_MIN, BENCH_SPLIT_MAX);
+  const split = Math.min(range.max, Math.max(range.min, layout.benchSplit));
   const busy = isBenchBusy(bench);
   const board = bench?.board;
   // While the reply is being composed the server refuses edits, so the UI does
@@ -132,6 +164,27 @@ const LetterBenchPage: React.FC = () => {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [readOnly]);
+
+  // F6 moves between the letter, the positions, the reply and the next-step
+  // button; Shift+F6 goes back. Nothing else on the page has to be tabbed through.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "F6" || event.altKey || event.ctrlKey || event.metaKey) return;
+      const root = frame.ref.current;
+      if (!root || document.querySelector('[role="dialog"]')) return;
+      const regions = Array.from(
+        root.querySelectorAll<HTMLElement>("[data-bench-scroll], [data-bench-primary]")
+      ).filter((element) => element.getClientRects().length > 0 && !element.hasAttribute("disabled"));
+      const active = document.activeElement;
+      const current = regions.findIndex((element) => element === active || element.contains(active));
+      const next = regions[nextRegionIndex(current, regions.length, event.shiftKey)];
+      if (!next) return;
+      event.preventDefault();
+      next.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [frame.ref]);
 
   const applySkill = useCallback(
     async (skill: EffectiveSkill, assertionId: string | null) => {
@@ -228,7 +281,7 @@ const LetterBenchPage: React.FC = () => {
       data-layout={wide ? "wide" : "tabs"}
       style={frame.fullscreen ? undefined : { height: frame.height, minHeight: BENCH_MIN_HEIGHT }}
       className={cn(
-        "flex flex-col overflow-hidden bg-background",
+        "letter-bench cc-scrollbars flex flex-col overflow-hidden bg-background",
         // On a phone the Bench is the screen: the back arrow in its header leaves it.
         // Positioned, so visually-hidden (absolutely positioned) labels inside the
         // scrolling panes are clipped here instead of stretching the document.
@@ -239,6 +292,8 @@ const LetterBenchPage: React.FC = () => {
         bench={bench}
         onRole={(role) => actions.settings.mutate({ role })}
         onDeadline={(date, basis) => actions.settings.mutate({ deadline_date: date, deadline_basis: basis })}
+        focus={layout.benchFocus}
+        onFocus={frame.forced ? undefined : layout.setBenchFocus}
       />
       <div className="border-b">
         <SkillRail
@@ -278,7 +333,7 @@ const LetterBenchPage: React.FC = () => {
               document.getElementById(`bench-tab-${next.id}`)?.focus();
             }}
             className={cn(
-              "min-h-11 flex-1 border-b-2 px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              "min-h-10 flex-1 border-b-2 px-3 text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
               store.pane === pane.id
                 ? "border-primary text-foreground"
                 : "border-transparent text-muted-foreground"
@@ -294,22 +349,26 @@ const LetterBenchPage: React.FC = () => {
         ))}
       </div>
 
-      <div className={cn("grid min-h-0 flex-1", wide && "grid-cols-2")}>
+      <div ref={splitRef} className={cn("flex min-h-0 flex-1", !wide && "flex-col")}>
         <section
           id="bench-pane-letter"
           role={wide ? undefined : "tabpanel"}
           aria-labelledby={wide ? "bench-letter-heading" : "bench-tab-letter"}
-          className={cn("min-h-0 flex-col border-r", wide || store.pane === "letter" ? "flex" : "hidden")}
+          style={wide ? { flexBasis: `${split}%` } : undefined}
+          className={cn(
+            "min-h-0 min-w-0 flex-col",
+            wide ? "flex shrink-0 grow-0" : store.pane === "letter" ? "flex flex-1" : "hidden"
+          )}
         >
-          <div className="flex items-center justify-between border-b px-4 py-2">
-            <h2 id="bench-letter-heading" className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+          <div className="flex min-h-9 items-center justify-between gap-2 border-b bg-muted/60 px-3 py-1">
+            <h2 id="bench-letter-heading" className="text-xs font-bold uppercase tracking-wide text-foreground">
               {board.trigger ? "Record" : "Incoming letter"}
             </h2>
             {!readOnly && (
               <Button
-                variant="ghost"
+                variant="outline"
                 size="sm"
-                className="h-7 text-xs"
+                className="h-7 bg-background text-xs font-semibold"
                 disabled={busy || actions.dissect.isPending}
                 onClick={() => actions.dissect.mutate()}
               >
@@ -330,26 +389,51 @@ const LetterBenchPage: React.FC = () => {
           />
         </section>
 
-        <div className={cn("min-h-0 flex-col", !wide && store.pane === "letter" ? "hidden" : "flex")}>
+        {wide && (
+          <PaneSplitter
+            orientation="vertical"
+            value={split}
+            min={range.min}
+            max={range.max}
+            defaultValue={BENCH_SPLIT_DEFAULT}
+            containerRef={splitRef}
+            controls="bench-pane-letter"
+            label="Resize the letter and positions panels"
+            onChange={layout.setBenchSplit}
+            testId="bench-splitter"
+          />
+        )}
+
+        <div
+          ref={stackRef}
+          className={cn("min-h-0 min-w-0 flex-1 flex-col", !wide && store.pane === "letter" ? "hidden" : "flex")}
+        >
           <section
             id="bench-pane-positions"
             role={wide ? undefined : "tabpanel"}
             aria-labelledby={wide ? "bench-positions-heading" : "bench-tab-positions"}
+            style={wide && showReply ? { flexBasis: `${layout.benchStack}%` } : undefined}
             className={cn(
-              "min-h-0 flex-1 flex-col",
+              "min-h-0 flex-col",
               !wide && store.pane === "reply" ? "hidden" : "flex",
-              wide && showReply && "max-h-[55%]"
+              wide && showReply ? "shrink-0 grow-0" : "flex-1"
             )}
           >
-            <div className="flex items-center justify-between border-b px-4 py-2">
-              <h2 id="bench-positions-heading" className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+            <div className="flex min-h-9 items-center justify-between gap-2 border-b bg-muted/60 px-3 py-1">
+              <h2 id="bench-positions-heading" className="text-xs font-bold uppercase tracking-wide text-foreground">
                 Positions
               </h2>
-              <span className="text-xs tabular-nums text-muted-foreground">
+              <span className="text-xs font-medium tabular-nums text-muted-foreground">
                 {decidedCount(orderedAssertions)} of {total} set
               </span>
             </div>
-            <div data-bench-scroll="" className="relative min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+            <div
+              data-bench-scroll=""
+              tabIndex={0}
+              role="group"
+              aria-label="Positions list"
+              className="relative min-h-0 flex-1 space-y-3 overflow-y-auto p-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
               {dissecting && total === 0 && (
                 <div className="space-y-3" aria-busy="true">
                   <p className="text-sm text-muted-foreground">Reading the letter and finding each assertion…</p>
@@ -416,18 +500,34 @@ const LetterBenchPage: React.FC = () => {
             </div>
           </section>
 
+          {wide && showReply && (
+            <PaneSplitter
+              orientation="horizontal"
+              value={layout.benchStack}
+              min={BENCH_STACK_MIN}
+              max={BENCH_STACK_MAX}
+              defaultValue={BENCH_STACK_DEFAULT}
+              containerRef={stackRef}
+              controls="bench-pane-positions"
+              label="Resize the positions and reply panels"
+              onChange={layout.setBenchStack}
+              testId="bench-stack-splitter"
+            />
+          )}
+
           {showReply && (
             <section
               id="bench-pane-reply"
               role={wide ? undefined : "tabpanel"}
               aria-labelledby={wide ? "bench-reply-heading" : "bench-tab-reply"}
               className={cn(
-                "min-h-0 flex-1 flex-col border-t",
+                "min-h-0 flex-1 flex-col",
+                !wide && "border-t",
                 wide || store.pane === "reply" ? "flex" : "hidden"
               )}
             >
-              <div className="flex items-center justify-between border-b px-4 py-2">
-                <h2 id="bench-reply-heading" className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <div className="flex min-h-9 items-center justify-between gap-2 border-b bg-muted/60 px-3 py-1">
+                <h2 id="bench-reply-heading" className="text-xs font-bold uppercase tracking-wide text-foreground">
                   Reply
                 </h2>
                 {board.draft_run_id && (
@@ -439,7 +539,13 @@ const LetterBenchPage: React.FC = () => {
                   </Link>
                 )}
               </div>
-              <div data-bench-scroll="" className="relative min-h-0 flex-1 overflow-y-auto">
+              <div
+                data-bench-scroll=""
+                tabIndex={0}
+                role="group"
+                aria-label="Reply text"
+                className="relative min-h-0 flex-1 overflow-y-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              >
                 <ReplyComposer
                   paragraphs={board.reply_paragraphs}
                   assertions={orderedAssertions}
