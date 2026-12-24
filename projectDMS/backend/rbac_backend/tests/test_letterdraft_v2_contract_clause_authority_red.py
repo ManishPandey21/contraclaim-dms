@@ -761,6 +761,37 @@ async def test_an_eligible_contract_clause_still_grounds_the_draft(
     _assert_present(run, AUTHORISED_MARKER, "an applicable, current, consumable clause")
 
 
+@pytest.mark.asyncio
+async def test_a_clause_the_request_names_is_found_in_a_large_index(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first sixty rows were all that was ever read: clause 17 never came up."""
+    world = _World()
+    world.instrument(document_id="doc-A-MAIN", project_id="proj-A", contract_id="MAIN")
+    for number in range(400):
+        world.clause(document_id="doc-A-MAIN", text="filler", clause_no=f"2.{number}")
+    long_wording = "Reply within the period stated. " * 60 + AUTHORISED_MARKER
+    world.clause(document_id="doc-A-MAIN", text=long_wording, clause_no="17.6")
+    world.instrument(document_id="doc-B", project_id="proj-B", contract_id="MAIN")
+    world.clause(document_id="doc-B", text="foreign", clause_no="17.9", uid="foreign-17-9")
+    anchor = ObjectId()
+
+    run = await _create_run(
+        monkeypatch, world=world, letters=[_letter(anchor)], letter_id=anchor,
+        request=_request(points="Conciliation follows GCC Sub-Clauses 17.6(a) and 17.9."),
+    )
+
+    named = [s for s in run.run.sources if s.clause_number == "17.6"]
+    assert len(named) == 1 and AUTHORISED_MARKER in named[0].text
+    # Naming a clause does not authorise it.
+    assert not any(s.clause_number == "17.9" for s in run.run.sources)
+
+
+def test_the_clauses_a_text_names() -> None:
+    named = context_module.named_clause_numbers
+    assert named("GCC Sub-Clause 17.5(b) read with Sub-Clauses 17.8 and 17.9 of the GCC") == ["17.5", "17.8", "17.9"]
+    assert named("under GCC 3.2, and Clause 17.", None, "sub-clause 3.2") == ["3.2", "17"]
+    assert named("within 60 days, item 38, Rs. 17.5 lakh") == []
+
+
 # ---------------------------------------------------------------------------
 # RED 1 / RED 9 - sibling project, same contract_id, LYING clause provenance
 # ---------------------------------------------------------------------------

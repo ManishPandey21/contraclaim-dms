@@ -290,3 +290,19 @@ export function unresolvedStatements(grounding: GroundingStatement[] | undefined
     (s) => s.material && BLOCKING_GROUNDING.has(s.status) && s.classification !== "requires_confirmation"
   );
 }
+
+/**
+ * Why a step shows the rule-based result. The server stores the cause as
+ * "ErrorType: message"; an answer in the wrong form is not an outage, and
+ * waiting for the service to come back would not help the person.
+ */
+export function degradedReason(error?: string | null): string {
+  const text = error ?? "";
+  if (/not sent to the language model/i.test(text)) {
+    return text.replace(/^\w+:\s*/, "");
+  }
+  if (/^ValidationError|^SkillStepError: Model reply/.test(text)) {
+    return "The language model answered, but its answer was not in a usable form, so this is the rule-based result. Run it again, and report it if it happens twice.";
+  }
+  return "The language model was unavailable, so this is the rule-based result. Run it again when the service is back.";
+}

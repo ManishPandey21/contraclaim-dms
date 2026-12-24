@@ -135,3 +135,52 @@ def test_each_cited_number_is_asked_for_with_every_authority_filter() -> None:
     for query in asked:
         assert query["org_id"] == ORG and query["project_id"] == PROJECT
         assert query["is_current"] is True and query["is_authorised_for_ai"] is True
+
+
+# ---------------------------------------------------------------------------
+# A letter cites "Sub-Clauses 17.8 and 17.9" or "GCC Sub-Clause 17.5(b)". The
+# contract holds one row per printed clause, so an item is inside its clause.
+def _check(rows: List[Dict[str, Any]], *cited: str) -> List[CitedClauseEvaluation]:
+    found = _enrich(_DB(rows), *cited)
+    return [found[number] for number in cited]
+
+
+def _clause_17_5() -> Dict[str, Any]:
+    return {
+        **_clause("17.5"),
+        "cleaned_text": (
+            "Disputes shall be settled as follows: (a) by conciliation, as provided; "
+            "(b) by arbitration, where the time for completion is disputed."
+        ),
+    }
+
+
+def test_a_plural_prefix_does_not_hide_the_clause() -> None:
+    checked = _check([_clause("17.8")], "Sub-Clauses 17.8", "Clauses 17.8")
+    assert [e.exists_in_contract for e in checked] == [True, True]
+
+
+def test_an_item_is_found_inside_the_clause_that_holds_it() -> None:
+    (checked,) = _check([_clause_17_5()], "GCC Sub-Clause 17.5(b)")
+    assert checked.exists_in_contract is True
+    assert (checked.quoted_text or "").startswith("(b) by arbitration")
+    assert "17.5" in (checked.drafter_comment or "")
+
+
+def test_a_clause_without_the_cited_item_is_not_reported_as_found() -> None:
+    (checked,) = _check([_clause_17_5()], "17.5(f)")
+    assert checked.exists_in_contract is False
+    assert "17.5" in (checked.drafter_comment or "")
+    assert checked.legal_or_commercial_review_required is True
+
+
+def test_a_row_of_its_own_wins_over_the_parent_clause() -> None:
+    own = {**_clause("17.5(b)"), "cleaned_text": "The item has its own row."}
+    (checked,) = _check([_clause_17_5(), own], "17.5(b)")
+    assert checked.quoted_text == "The item has its own row."
+
+
+def test_an_unauthorised_parent_clause_is_not_read_for_an_item() -> None:
+    parent = {**_clause_17_5(), "is_authorised_for_ai": False}
+    (checked,) = _check([parent, _clause("1.1")], "17.5(b)")
+    assert checked.exists_in_contract is False
