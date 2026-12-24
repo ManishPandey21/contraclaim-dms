@@ -291,6 +291,28 @@ export function unresolvedStatements(grounding: GroundingStatement[] | undefined
   );
 }
 
+/** [CONFIRM: ...] placeholders still in the reply. The server refuses approval while one is open. */
+export function openPlaceholders(grounding: GroundingStatement[] | undefined): GroundingStatement[] {
+  return (grounding ?? []).filter(
+    (s) => s.classification === "requires_confirmation" && BLOCKING_GROUNDING.has(s.status)
+  );
+}
+
+/** One line on what still holds approval, or that nothing does. */
+export function groundingSummary(grounding: GroundingStatement[] | undefined): string {
+  const facts = unresolvedStatements(grounding).length;
+  const placeholders = openPlaceholders(grounding).length;
+  if (!facts && !placeholders) {
+    return "Every factual statement is backed by a source, a user input or a recorded confirmation.";
+  }
+  const parts: string[] = [];
+  if (facts) parts.push(facts === 1 ? "1 statement is not backed by the sources" : `${facts} statements are not backed by the sources`);
+  if (placeholders) {
+    parts.push(placeholders === 1 ? "1 placeholder still needs to be filled" : `${placeholders} placeholders still need to be filled`);
+  }
+  return `${parts.join(", and ")}. The draft cannot be approved until this is resolved.`;
+}
+
 /**
  * Why a step shows the rule-based result. The server stores the cause as
  * "ErrorType: message"; an answer in the wrong form is not an outage, and
