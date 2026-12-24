@@ -14,7 +14,7 @@ from datetime import timedelta, datetime
 from typing import Optional, Dict, Any
 
 from ..core.database import get_database
-from ..core.security import verify_password
+from ..core.security import get_password_hash, verify_password
 from .credential_fields import credential_version, stored_password_hash
 from .runtime_state import get_runtime_state
 
@@ -72,14 +72,28 @@ class AuthenticationService:
 
         db = await self._get_db()
         doc = await db.users.find_one({"email": email})
-        if not doc:
+        hashed = stored_password_hash(doc) if doc else None
+        if not hashed:
+            # No such account, or one with no password: spend the same work as
+            # a real check, so the time taken does not say which emails exist.
+            self.spend_password_check(password)
             return None
-
-        hashed = stored_password_hash(doc)
-        if not hashed or not verify_password(password, hashed):
+        if not verify_password(password, hashed):
             return None
 
         return self._to_light_user(doc)
+
+    _PLACEHOLDER_HASH: Optional[str] = None
+
+    @classmethod
+    def spend_password_check(cls, password: str) -> None:
+        """Do the work of one password check against a hash nobody's password matches."""
+        if cls._PLACEHOLDER_HASH is None:
+            cls._PLACEHOLDER_HASH = get_password_hash(secrets.token_urlsafe(24))
+        try:
+            verify_password(password, cls._PLACEHOLDER_HASH)
+        except Exception:
+            pass
 
     async def verify_password_secure(self, plain_password: str, hashed_password: str) -> bool:
         try:

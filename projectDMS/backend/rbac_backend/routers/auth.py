@@ -112,6 +112,27 @@ class AuthController:
             logger.warning("Failed to extract session_id from token: %s", exc)
             return None
 
+    async def _account_id(self, email: str) -> Optional[str]:
+        """The id of the account behind an email, read without judging the rest of the record.
+
+        Lockout must work for every account that can sign in, including one
+        whose stored record the full user model would reject.
+        """
+        lookup = getattr(self.user_service, "get_user_by_email_secure", None) or self.user_service.get_user_by_email
+        known_user = await lookup(email)
+        user_id = getattr(known_user, "id", None)
+        return str(user_id) if user_id else None
+
+    async def _is_locked(self, email: str) -> bool:
+        """Whether the account behind this email is locked. A lookup that fails says no."""
+        try:
+            user_id = await self._account_id(email)
+            return bool(user_id) and await self.auth_service.is_account_locked(user_id)
+        except (BaseDomainError, HTTPException):
+            raise
+        except Exception:
+            return False
+
     async def verify_credentials(self, login_data: LoginRequest, client_ip: str) -> Any:
         """Check a sign-in attempt and return the user, or raise.
 
@@ -139,6 +160,22 @@ class AuthController:
         validated_email = validate_email(login_data.email)
         password = validate_input(login_data.password, max_length=200, required=True)
 
+        # A locked account is refused before its password is looked at, with
+        # the answer a wrong password gets. Checking first and saying "locked"
+        # only for the right password would confirm a guess during the lock.
+        # Attempts made meanwhile are not counted, so they cannot extend it.
+        if await self._is_locked(validated_email):
+            self.auth_service.spend_password_check(password)
+            await self.audit_logger.log_login_failed(
+                validated_email,
+                "account_locked",
+                client_ip=client_ip
+            )
+            raise AuthenticationError(
+                "Invalid email or password",
+                status.HTTP_401_UNAUTHORIZED
+            )
+
         # Authenticate user with secure methods
         user = await self.auth_service.authenticate_user_secure(
             validated_email, password
@@ -154,9 +191,9 @@ class AuthController:
             # failed attempt so lockout engages after the configured threshold.
             # The response stays generic to avoid user enumeration.
             try:
-                known_user = await self.user_service.get_user_by_email(validated_email)
-                if known_user is not None and getattr(known_user, "id", None):
-                    await self.auth_service.increment_failed_attempts(known_user.id)
+                known_user_id = await self._account_id(validated_email)
+                if known_user_id:
+                    await self.auth_service.increment_failed_attempts(known_user_id)
             except Exception:
                 # Never let lockout bookkeeping break the login response.
                 pass

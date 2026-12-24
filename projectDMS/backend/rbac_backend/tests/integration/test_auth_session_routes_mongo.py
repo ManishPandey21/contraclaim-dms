@@ -845,6 +845,83 @@ async def test_ending_sessions_does_nothing_while_the_switch_is_off(monkeypatch)
         assert (await harness.session_record(browser))["revoked_at"] is None
 
 
+async def _credential_checker(harness, monkeypatch):
+    """One controller with one lockout state, and a count of real password checks."""
+    from rbac_backend.routers.auth import LoginRequest
+    from rbac_backend.services import authentication_service as module
+
+    authentication = AuthenticationService()
+    authentication._db = harness.db
+    controller = AuthController(
+        authentication, UserService(harness.db), AuthorizationService(), RateLimiter(scope="auth"), harness.audit
+    )
+    checked: list = []
+    real = module.verify_password
+
+    def _counting(plain, hashed):
+        checked.append(plain)
+        return real(plain, hashed)
+
+    monkeypatch.setattr(module, "verify_password", _counting)
+
+    async def attempt(email: str, password: str):
+        try:
+            await controller.verify_credentials(LoginRequest(email=email, password=password), "198.51.100.9")
+            return 200, ""
+        except Exception as exc:  # the domain error carries its own status
+            code = getattr(exc, "http_status", None) or getattr(exc, "status_code", 500)
+            return code, str(getattr(exc, "message", None) or getattr(exc, "detail", exc))
+
+    return authentication, attempt, checked
+
+
+async def test_a_locked_account_answers_the_same_for_the_right_and_a_wrong_password(monkeypatch) -> None:
+    async with _application(monkeypatch) as harness:
+        authentication, attempt, _ = await _credential_checker(harness, monkeypatch)
+        assert (await attempt(EMAIL, PASSWORD))[0] == 200
+        await authentication.lock_user_account(str(harness.user_id))
+
+        right = await attempt(EMAIL, PASSWORD)
+        wrong = await attempt(EMAIL, "not the password")
+
+        # Otherwise the lock tells a guesser which of their guesses was right.
+        assert right == wrong
+        assert right[0] == 401
+
+        await authentication.unlock_user_account(str(harness.user_id))
+        assert (await attempt(EMAIL, PASSWORD))[0] == 200
+
+
+async def test_wrong_passwords_are_counted_and_lock_the_account(monkeypatch) -> None:
+    async with _application(monkeypatch) as harness:
+        authentication, attempt, _ = await _credential_checker(harness, monkeypatch)
+        for _ in range(5):
+            assert (await attempt(EMAIL, "not the password"))[0] == 401
+        assert await authentication.is_account_locked(str(harness.user_id))
+        assert (await attempt(EMAIL, PASSWORD))[0] == 401
+
+
+async def test_guesses_against_a_locked_account_do_not_keep_it_locked(monkeypatch) -> None:
+    async with _application(monkeypatch) as harness:
+        authentication, attempt, _ = await _credential_checker(harness, monkeypatch)
+        await authentication.lock_user_account(str(harness.user_id))
+        for _ in range(3):
+            await attempt(EMAIL, "not the password")
+        assert authentication._failed_attempts.get(str(harness.user_id), 0) == 0
+
+
+async def test_an_unknown_email_costs_one_password_check_like_a_known_one(monkeypatch) -> None:
+    async with _application(monkeypatch) as harness:
+        _, attempt, checked = await _credential_checker(harness, monkeypatch)
+        known = await attempt(EMAIL, "not the password")
+        after_known = len(checked)
+        unknown = await attempt("nobody-here@example.com", "not the password")
+
+        assert known == unknown
+        assert after_known == 1
+        assert len(checked) - after_known == 1
+
+
 # ---------------------------------------------------------------------------
 # Outages and records
 # ---------------------------------------------------------------------------
