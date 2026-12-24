@@ -54,6 +54,7 @@ import {
   ensureValidToken,
   refreshToken,
   redirectToLoginAfterSessionExpiry,
+  sessionRecoveryError,
 } from "./auth";
 import { authenticatedFetch } from "./http";
 
@@ -608,7 +609,7 @@ class EnhancedApiService {
         response = await doFetch();
       } catch {
         redirectToLoginAfterSessionExpiry();
-        throw new Error("Session expired. Redirecting to login.");
+        throw sessionRecoveryError();
       }
     }
 
@@ -1147,7 +1148,7 @@ class EnhancedApiService {
         response = await doFetch();
       } catch {
         redirectToLoginAfterSessionExpiry();
-        throw new Error("Session expired. Redirecting to login.");
+        throw sessionRecoveryError();
       }
     }
 

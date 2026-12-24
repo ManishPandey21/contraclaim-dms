@@ -8,6 +8,7 @@ import {
   ensureValidToken,
   refreshToken,
   redirectToLoginAfterSessionExpiry,
+  sessionRecoveryError,
 } from "./auth";
 import { authenticatedFetch } from "./http";
 
@@ -122,7 +123,7 @@ export async function getDashboardStats(params?: {
       response = await doFetch();
     } catch {
       redirectToLoginAfterSessionExpiry();
-      throw new Error("Session expired. Redirecting to login.");
+      throw sessionRecoveryError();
     }
   }
 

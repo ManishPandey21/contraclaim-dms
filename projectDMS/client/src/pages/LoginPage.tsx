@@ -94,7 +94,7 @@ const LoginPage = () => {
         password: data.password,
       });
 
-      if (!tokenData?.access_token) {
+      if (!tokenData?.signed_in && !tokenData?.access_token) {
         throw new Error("Login failed: missing access token.");
       }
     } catch (error: unknown) {

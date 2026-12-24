@@ -30,6 +30,7 @@ async function importEnhancedApiModule() {
     refreshToken: vi.fn().mockResolvedValue("new-token"),
     logoutAndRedirect: vi.fn(),
     redirectToLoginAfterSessionExpiry: vi.fn(),
+    sessionRecoveryError: () => new Error("Session expired. Redirecting to login."),
   }));
   const mod = await import("../services/enhanced-api");
   return mod;
@@ -138,8 +139,13 @@ describe("API base URL configuration", () => {
     // Stub setItem as a no-op to avoid unexpected behavior
     (window.localStorage.setItem as any) = vi.fn();
 
+    // The server answers 404 for renewable sessions while they are switched
+    // off, which is what selects this earlier renewal call.
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 404 })));
+
     const { refreshToken } = await importAuthModule();
     await refreshToken();
+    vi.unstubAllGlobals();
 
     expect(postSpy).toHaveBeenCalledTimes(1);
     const url = (postSpy.mock.calls[0] || [])[0];
@@ -320,6 +326,7 @@ describe("API base URL configuration", () => {
       ensureValidToken: vi.fn().mockResolvedValue(undefined),
       refreshToken: vi.fn().mockRejectedValue(new Error("expired")),
       redirectToLoginAfterSessionExpiry,
+      sessionRecoveryError: () => new Error("Session expired. Redirecting to login."),
     }));
 
     vi.spyOn(globalThis, "fetch" as any).mockResolvedValue({

@@ -31,6 +31,7 @@ const MOCKED_SUITES = [
   "**/cl3a-cross-register-scope.spec.ts",
   "**/cl3b-programme-chronology.spec.ts",
   "**/cl4a-core-active-scope.spec.ts",
+  "**/session-renewal.spec.ts",
 ];
 
 export default defineConfig({
