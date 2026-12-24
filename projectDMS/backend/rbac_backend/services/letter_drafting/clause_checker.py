@@ -126,7 +126,7 @@ class ClauseCheckingAgent:
                 if number
             }
         )
-        parents = {parent_and_item(number)[0] for number in cited if parent_and_item(number)}
+        parents = {item[0] for item in map(parent_and_item, cited) if item}
         cited = sorted({*cited, *parents})
         records = await self._load_records(org_id, project_id, clause_numbers=cited)
         # "Not found" is only said about a project that HAS an index. When none
