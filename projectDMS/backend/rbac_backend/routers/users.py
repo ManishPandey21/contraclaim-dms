@@ -20,6 +20,7 @@ from ..core.security import (
 from ..core.config import settings
 from ..core.database import get_db
 from ..services.step_up_service import require_step_up
+from ..core.session_tokens import end_user_sessions
 from ..services.user_service import UserService, UserServiceError
 from ..services.authentication_service import AuthenticationService, SessionRevocationUnavailableError
 from ..services.credential_fields import CREDENTIAL_VERSION_CLAIM
@@ -601,6 +602,21 @@ class UserController:
             # change was fenced above).
             if any(field in changed_fields for field in ['roles', 'disabled', 'account_type']):
                 await self.authentication_service.invalidate_user_sessions(validated_user_id)
+
+            # Renewable sessions live in the database. After any of these
+            # changes the person signs in again; the record says why.
+            reason = "password_reset" if password_change else (
+                "account_changed"
+                if any(field in changed_fields for field in ['roles', 'disabled', 'account_type'])
+                else None
+            )
+            if reason:
+                try:
+                    await end_user_sessions(
+                        self.user_service.db, validated_user_id, reason, revoked_by=str(current_user.id)
+                    )
+                except Exception as exc:  # the change itself is already applied
+                    logger.error(f"Could not end sessions of user {validated_user_id} after {reason}: {exc}")
 
             # Build response
             user_response = await self._build_user_response(updated_user)
@@ -1278,6 +1294,40 @@ async def update_user(
 ):
     """Update user with validation."""
     return await controller.update_user(user_id, update_data, current_user, request=request)
+
+
+@router.post("/users/{user_id}/sessions/revoke")
+@handle_exceptions
+async def end_all_sessions_of_user(
+    user_id: str,
+    request: Request,
+    controller: UserController = Depends(get_user_controller),
+    current_user: CurrentUser = Depends(get_current_user),
+    _: None = Depends(require_permission("users:update")),
+):
+    """Sign a user out everywhere. They can sign in again straight away."""
+    await require_step_up(request, current_user, action="users.sessions.revoke")
+    validated_user_id = validate_object_id(user_id)
+    target = await controller.user_service.get_user_by_id(validated_user_id)
+    if not target:
+        raise UserError("User not found", status.HTTP_404_NOT_FOUND)
+    await controller.auth_service.check_user_access(current_user, target, "update")
+    # Both schemes, whichever is in use: the earlier one must report a store
+    # it could not reach instead of claiming a sign-out that did not happen.
+    try:
+        await controller.authentication_service.revoke_all_sessions(validated_user_id)
+    except SessionRevocationUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Sessions could not be ended right now. Please try again",
+        ) from exc
+    ended = await end_user_sessions(
+        controller.user_service.db, validated_user_id, "ended_by_admin", revoked_by=str(current_user.id)
+    )
+    await controller.audit_logger.log_user_updated(
+        current_user.id, validated_user_id, ["sessions"], sessions_ended=ended
+    )
+    return {"message": "All sessions ended", "ended": ended}
 
 
 @router.delete("/users/{user_id}")

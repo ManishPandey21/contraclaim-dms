@@ -1,10 +1,11 @@
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, UploadFile, File, status
 
 from ..core.database import get_db
 from ..core.security import get_current_user, CurrentUser
 from ..schemas.profile import ProfileRead, ProfileUpdate, ChangePassword
+from ..core.config import settings
 from ..services.authentication_service import AuthenticationService, SessionRevocationUnavailableError
 from ..services.user_service import CredentialChangedConcurrentlyError, UserService
 from ..services.upload_streaming import read_upload_within_limit
@@ -202,11 +203,55 @@ async def upload_profile_photo(
     )
 
 
+async def _keep_this_session_only(request: Request, response: Response, db, user_id: str) -> bool:
+    """After the person's own password change: this browser stays signed in, every other one is out.
+
+    Only under renewable sessions, and only for the session that made the
+    request, which has just proved the old password. Anything going wrong
+    leaves the safe outcome the change already produced: every session,
+    this one included, is stale and the person signs in again.
+    """
+    if not settings.AUTH_REFRESH_SESSIONS_ENABLED:
+        return False
+    session_id = getattr(getattr(request, "state", None), "auth_session_id", None)
+    if not session_id or response is None:
+        return False
+    try:
+        from ..core.security import _user_by_id
+        from ..core.session_cookies import access_cookie_name
+        from ..core.session_tokens import access_ttl_seconds, issue_access_token, session_service
+        from ..services.credential_fields import credential_version
+
+        store = session_service(db)
+        await store.revoke_user_sessions(
+            str(user_id), "password_changed", revoked_by=str(user_id), keep_session_id=session_id
+        )
+        generation = credential_version(await _user_by_id(db, str(user_id)))
+        record = await store.adopt_credential_version(session_id, generation)
+        if record is None:
+            return False
+        response.set_cookie(
+            key=access_cookie_name(),
+            value=issue_access_token(user_id=str(user_id), session_id=session_id, credential_version=generation),
+            max_age=access_ttl_seconds(),
+            path="/",
+            httponly=True,
+            secure=bool(settings.AUTH_COOKIE_SECURE),
+            samesite="lax",
+        )
+        return True
+    except Exception as exc:
+        logger.error(f"Password changed for user {user_id}; could not keep the current session: {exc}")
+        return False
+
+
 @router.post("/profiles/change-password")
 async def change_my_password(
     payload: ChangePassword,
     current_user: CurrentUser = Depends(get_current_user),
     db = Depends(get_db),
+    request: Request = None,
+    response: Response = None,
 ):
     """Change password for the authenticated user."""
     # Same policy as the admin reset (routers/users.py::_validate_user_update).
@@ -237,6 +282,11 @@ async def change_my_password(
                 f"Password change for user {current_user.id} applied; session-store cleanup failed "
                 f"(old tokens are already stale by credential generation): {exc}"
             )
+        kept = await _keep_this_session_only(request, response, db, current_user.id)
+        # The body is unchanged unless this browser was kept signed in, which
+        # only renewable sessions can do; the client signs out otherwise.
+        if kept:
+            return {"message": "Password changed successfully", "signed_in": True}
         return {"message": "Password changed successfully"}
     except CredentialChangedConcurrentlyError:
         raise HTTPException(

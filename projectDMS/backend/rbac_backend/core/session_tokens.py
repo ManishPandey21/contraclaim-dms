@@ -184,3 +184,19 @@ def session_service(db: Any):
         digest_key=refresh_digest_key(),
         retry_window_seconds=int(settings.AUTH_REFRESH_RETRY_WINDOW_SECONDS),
     )
+
+
+async def end_user_sessions(
+    db: Any,
+    user_id: str,
+    reason: str,
+    *,
+    revoked_by: Optional[str] = None,
+    keep_session_id: Optional[str] = None,
+) -> int:
+    """End a user's renewable sessions; 0 while that scheme is switched off."""
+    if not settings.AUTH_REFRESH_SESSIONS_ENABLED:
+        return 0
+    return await session_service(db).revoke_user_sessions(
+        str(user_id), reason, revoked_by=revoked_by, keep_session_id=keep_session_id
+    )

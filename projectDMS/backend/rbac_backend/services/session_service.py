@@ -351,6 +351,25 @@ class SessionService:
         )
         return result.modified_count == 1
 
+    async def adopt_credential_version(self, session_id: str, credential_version: int) -> Optional[Dict[str, Any]]:
+        """Carry one live session over to the user's new credential generation.
+
+        For the session in which the person has just proved the old password
+        and set a new one, and for no other: every other session of theirs
+        stays on the old generation and can no longer be renewed.
+        """
+        now = self._clock()
+        return await self._collection.find_one_and_update(
+            {
+                "_id": session_id,
+                "revoked_at": None,
+                "absolute_expires_at": {"$gt": now},
+                "idle_expires_at": {"$gt": now},
+            },
+            {"$set": {"cred_v": int(credential_version)}},
+            return_document=ReturnDocument.AFTER,
+        )
+
     async def revoke_by_token(self, refresh_token: Any, reason: str) -> Optional[str]:
         """End the session ``refresh_token`` belongs to; its user id, or ``None``.
 

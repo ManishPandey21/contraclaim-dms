@@ -768,6 +768,83 @@ async def test_a_person_can_end_one_of_their_sessions_by_id(monkeypatch) -> None
         assert (await laptop.get("/api/auth/session")).status_code == 200
 
 
+async def test_after_their_own_password_change_this_browser_stays_and_the_others_are_out(monkeypatch) -> None:
+    new_password = "A-new-Passw0rd-for-Pat"
+    async with _application(monkeypatch) as harness, harness.browser() as laptop, harness.browser() as phone:
+        await harness.sign_in(laptop)
+        await harness.sign_in(phone)
+        old_access = laptop.cookies.get(ACCESS_COOKIE)
+
+        response = await laptop.post(
+            "/api/profiles/change-password",
+            json={"current_password": PASSWORD, "new_password": new_password},
+            headers=_csrf(laptop),
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["signed_in"] is True
+
+        # This browser carries on, and can still renew.
+        assert (await laptop.get("/api/me")).status_code == 200
+        assert (await _renew(laptop)).status_code == 200
+        # The other browser is out, and so is a copy of this one's earlier token.
+        assert (await phone.get("/api/me")).status_code == 401
+        assert (await _renew(phone)).status_code == 401
+        async with harness.browser() as copy:
+            copy.cookies.set(ACCESS_COOKIE, old_access)
+            assert (await copy.get("/api/me")).status_code == 401
+        # The old password no longer signs in; the new one does.
+        async with harness.browser() as fresh:
+            wrong = await fresh.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD})
+            assert wrong.status_code == 401
+            right = await fresh.post("/api/auth/login", json={"email": EMAIL, "password": new_password})
+            assert right.status_code == 200
+
+
+async def test_a_wrong_current_password_changes_nothing_and_ends_no_session(monkeypatch) -> None:
+    async with _application(monkeypatch) as harness, harness.browser() as laptop, harness.browser() as phone:
+        await harness.sign_in(laptop)
+        await harness.sign_in(phone)
+        response = await laptop.post(
+            "/api/profiles/change-password",
+            json={"current_password": "not it", "new_password": "A-new-Passw0rd-for-Pat"},
+            headers=_csrf(laptop),
+        )
+        assert response.status_code >= 400
+        assert (await laptop.get("/api/me")).status_code == 200
+        assert (await phone.get("/api/me")).status_code == 200
+
+
+async def test_an_administrator_can_end_all_of_a_users_sessions(monkeypatch) -> None:
+    from rbac_backend.core.session_tokens import end_user_sessions
+
+    async with _application(monkeypatch) as harness, harness.browser() as laptop, harness.browser() as phone:
+        other = await harness.add_user("someone-else@example.com")
+        await harness.sign_in(laptop)
+        await harness.sign_in(phone)
+        async with harness.browser() as outsider:
+            await harness.sign_in(outsider, "someone-else@example.com")
+
+            ended = await end_user_sessions(harness.db, str(harness.user_id), "ended_by_admin", revoked_by="admin-1")
+
+            assert ended == 2
+            assert (await laptop.get("/api/me")).status_code == 401
+            assert (await _renew(phone)).json()["code"] == "session_revoked"
+            assert (await outsider.get("/api/me")).status_code == 200
+            record = await harness.sessions.find_one({"user_id": str(harness.user_id)})
+            assert record["revoked_reason"] == "ended_by_admin" and record["revoked_by"] == "admin-1"
+            assert await harness.sessions.count_documents({"user_id": str(other), "revoked_at": None}) == 1
+
+
+async def test_ending_sessions_does_nothing_while_the_switch_is_off(monkeypatch) -> None:
+    from rbac_backend.core.session_tokens import end_user_sessions
+
+    async with _application(monkeypatch) as harness, harness.browser() as browser:
+        await harness.sign_in(browser)
+        monkeypatch.setattr(settings, "AUTH_REFRESH_SESSIONS_ENABLED", False)
+        assert await end_user_sessions(harness.db, str(harness.user_id), "ended_by_admin") == 0
+        assert (await harness.session_record(browser))["revoked_at"] is None
+
+
 # ---------------------------------------------------------------------------
 # Outages and records
 # ---------------------------------------------------------------------------
