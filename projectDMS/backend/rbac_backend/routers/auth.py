@@ -4,7 +4,7 @@ account lockout, and proper session management. Addresses all security vulnerabi
 """
 
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Response, Header
-from typing import Optional
+from typing import Any, Optional
 import logging
 from datetime import timedelta, datetime
 import jwt
@@ -111,6 +111,93 @@ class AuthController:
             logger.warning("Failed to extract session_id from token: %s", exc)
             return None
 
+    async def verify_credentials(self, login_data: LoginRequest, client_ip: str) -> Any:
+        """Check a sign-in attempt and return the user, or raise.
+
+        Everything that decides whether these credentials may sign in: rate
+        limits, the password, lockout and account status. It issues nothing, so
+        every way of opening a session applies exactly the same checks.
+        """
+        # Rate limiting for login attempts (prevent brute force)
+        await self.rate_limiter.check_ip_limit(
+            client_ip,
+            cost=1,
+            window_seconds=settings.LOGIN_IP_RATE_LIMIT_WINDOW,
+            max_requests=settings.LOGIN_IP_RATE_LIMIT_REQUESTS,
+        )
+
+        # Email-based rate limiting
+        await self.rate_limiter.check_email_limit(
+            login_data.email,
+            cost=1,
+            window_seconds=settings.LOGIN_EMAIL_RATE_LIMIT_WINDOW,
+            max_requests=settings.LOGIN_EMAIL_RATE_LIMIT_REQUESTS,
+        )
+
+        # Validate input
+        validated_email = validate_email(login_data.email)
+        password = validate_input(login_data.password, max_length=200, required=True)
+
+        # Authenticate user with secure methods
+        user = await self.auth_service.authenticate_user_secure(
+            validated_email, password
+        )
+
+        # Check account status
+        if not user:
+            # SECURITY (H5): increment the per-account failed-attempt counter
+            # on this (primary) login path. authenticate_user_secure() returns
+            # None on a bad password without touching the counter, so account
+            # lockout in AuthenticationService never fired for the main app
+            # route. Look up the account by email and, if it exists, record the
+            # failed attempt so lockout engages after the configured threshold.
+            # The response stays generic to avoid user enumeration.
+            try:
+                known_user = await self.user_service.get_user_by_email(validated_email)
+                if known_user is not None and getattr(known_user, "id", None):
+                    await self.auth_service.increment_failed_attempts(known_user.id)
+            except Exception:
+                # Never let lockout bookkeeping break the login response.
+                pass
+            await self.audit_logger.log_login_failed(
+                validated_email,
+                "invalid_credentials",
+                client_ip=client_ip
+            )
+            # Generic error to prevent user enumeration
+            raise AuthenticationError(
+                "Invalid email or password",
+                status.HTTP_401_UNAUTHORIZED
+            )
+
+        # Check if account is locked
+        if await self.auth_service.is_account_locked(user.id):
+            await self.audit_logger.log_login_failed(
+                validated_email,
+                "account_locked",
+                client_ip=client_ip
+            )
+            raise AuthenticationError(
+                "Account is temporarily locked",
+                status.HTTP_423_LOCKED
+            )
+
+        # Check if account is disabled
+        if user.disabled:
+            await self.audit_logger.log_login_failed(
+                validated_email,
+                "account_disabled",
+                client_ip=client_ip
+            )
+            raise AuthenticationError(
+                "Account is disabled",
+                status.HTTP_401_UNAUTHORIZED
+            )
+
+        # Reset failed attempts on successful login
+        await self.auth_service.reset_failed_attempts(user.id)
+        return user
+
     async def login_user(
         self,
         login_data: LoginRequest,
@@ -119,84 +206,7 @@ class AuthController:
     ) -> LoginResponse:
         """Authenticate user with comprehensive security validation."""
         try:
-            # Rate limiting for login attempts (prevent brute force)
-            await self.rate_limiter.check_ip_limit(
-                client_ip,
-                cost=1,
-                window_seconds=settings.LOGIN_IP_RATE_LIMIT_WINDOW,
-                max_requests=settings.LOGIN_IP_RATE_LIMIT_REQUESTS,
-            )
-
-            # Email-based rate limiting
-            await self.rate_limiter.check_email_limit(
-                login_data.email,
-                cost=1,
-                window_seconds=settings.LOGIN_EMAIL_RATE_LIMIT_WINDOW,
-                max_requests=settings.LOGIN_EMAIL_RATE_LIMIT_REQUESTS,
-            )
-
-            # Validate input
-            validated_email = validate_email(login_data.email)
-            password = validate_input(login_data.password, max_length=200, required=True)
-
-            # Authenticate user with secure methods
-            user = await self.auth_service.authenticate_user_secure(
-                validated_email, password
-            )
-
-            # Check account status
-            if not user:
-                # SECURITY (H5): increment the per-account failed-attempt counter
-                # on this (primary) login path. authenticate_user_secure() returns
-                # None on a bad password without touching the counter, so account
-                # lockout in AuthenticationService never fired for the main app
-                # route. Look up the account by email and, if it exists, record the
-                # failed attempt so lockout engages after the configured threshold.
-                # The response stays generic to avoid user enumeration.
-                try:
-                    known_user = await self.user_service.get_user_by_email(validated_email)
-                    if known_user is not None and getattr(known_user, "id", None):
-                        await self.auth_service.increment_failed_attempts(known_user.id)
-                except Exception:
-                    # Never let lockout bookkeeping break the login response.
-                    pass
-                await self.audit_logger.log_login_failed(
-                    validated_email,
-                    "invalid_credentials",
-                    client_ip=client_ip
-                )
-                # Generic error to prevent user enumeration
-                raise AuthenticationError(
-                    "Invalid email or password",
-                    status.HTTP_401_UNAUTHORIZED
-                )
-
-            # Check if account is locked
-            if await self.auth_service.is_account_locked(user.id):
-                await self.audit_logger.log_login_failed(
-                    validated_email,
-                    "account_locked",
-                    client_ip=client_ip
-                )
-                raise AuthenticationError(
-                    "Account is temporarily locked",
-                    status.HTTP_423_LOCKED
-                )
-
-            # Check if account is disabled
-            if user.disabled:
-                await self.audit_logger.log_login_failed(
-                    validated_email,
-                    "account_disabled",
-                    client_ip=client_ip
-                )
-                raise AuthenticationError(
-                    "Account is disabled",
-                    status.HTTP_401_UNAUTHORIZED
-                )
-
-            # Reset failed attempts on successful login
-            await self.auth_service.reset_failed_attempts(user.id)
+            user = await self.verify_credentials(login_data, client_ip)
 
             # Create access token bound to a single session token
             access_token_ttl = access_token_ttl_seconds()
@@ -499,8 +509,22 @@ async def get_auth_controller(db = Depends(get_db)) -> AuthController:
     )
 
 
+def _earlier_scheme_only() -> None:
+    """Refuse the single-token routes once renewable sessions have replaced them.
+
+    A token they issued would authenticate nothing (``core/security.py`` reads
+    only the renewable session's cookie then), so answering as if sign-in had
+    worked would be a lie the browser discovers one request later.
+    """
+    if settings.AUTH_REFRESH_SESSIONS_ENABLED:
+        raise HTTPException(
+            status_code=status.HTTP_410_GONE,
+            detail="This sign-in route has been replaced. Reload the application and sign in again",
+        )
+
+
 # API Endpoints
-@router.post("/login", response_model=LoginResponse)
+@router.post("/login", response_model=LoginResponse, dependencies=[Depends(_earlier_scheme_only)])
 @handle_exceptions
 async def login(
     login_data: LoginRequest,
@@ -517,7 +541,7 @@ async def login(
     return login_response
 
 
-@router.post("/refresh", response_model=TokenResponse)
+@router.post("/refresh", response_model=TokenResponse, dependencies=[Depends(_earlier_scheme_only)])
 @handle_exceptions
 async def refresh_token(
     request: Request,
@@ -542,9 +566,23 @@ async def logout(
     response: Response,
     authorization: str = Header(default=""),
     controller: AuthController = Depends(get_auth_controller),
-    current_user: CurrentUser = Depends(get_current_user)
+    current_user: CurrentUser = Depends(get_current_user),
+    db=Depends(get_db),
 ):
     """Logout user and invalidate session."""
+    if settings.AUTH_REFRESH_SESSIONS_ENABLED:
+        # A page loaded before the switch still calls this route. It must end
+        # the session it is actually signed in with, not report a sign-out
+        # that left that session alive.
+        from ..core.session_cookies import clear_session_cookies
+        from ..core.session_tokens import session_service
+
+        session_id = getattr(request.state, "auth_session_id", None)
+        if session_id:
+            await session_service(db).revoke(session_id, "logout", revoked_by=current_user.id)
+        await controller.audit_logger.log_user_logged_out(current_user.id, current_user.email)
+        clear_session_cookies(response, legacy_name=settings.AUTH_COOKIE_NAME)
+        return {"message": "Logged out successfully"}
     token = authorization.replace("Bearer ", "").strip()
     if not token:
         token = request.cookies.get(settings.AUTH_COOKIE_NAME, "")

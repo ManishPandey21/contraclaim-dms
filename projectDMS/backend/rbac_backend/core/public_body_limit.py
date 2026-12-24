@@ -66,6 +66,12 @@ def public_body_caps(settings: object) -> Mapping[str, int]:
         # the model can hold and still four orders below the gateway.
         "/api/login": credentials,
         "/api/token": credentials,
+        # Renewable sessions: the same email and password, an optional
+        # one-number body on renewal, and no body at all on sign-out. All three
+        # are reached before (or without) an access token.
+        "/api/auth/login": credentials,
+        "/api/auth/refresh": credentials,
+        "/api/auth/logout": credentials,
         # The webhook already bounds itself in the handler through
         # `read_request_body_within_limit`. It is listed anyway so the two
         # cannot drift: if the handler is ever changed back, the body is still

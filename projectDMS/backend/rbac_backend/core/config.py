@@ -110,6 +110,44 @@ class Settings(BaseSettings):
     # entry behind it. One setting for login, refresh and SSO, so the three
     # cannot drift apart; production bounds it (validate_runtime_configuration).
     AUTH_ACCESS_TOKEN_TTL_SECONDS: int = Field(default=3600, validation_alias="AUTH_ACCESS_TOKEN_TTL_SECONDS")
+    # Renewable sessions (routers/auth_sessions.py). Off by default: while it
+    # is off, none of the settings below is read and the /api/auth routes
+    # answer 404. Turning it on replaces the single access token with a short
+    # access token plus a rotating refresh token held in a durable session
+    # record (services/session_service.py).
+    AUTH_REFRESH_SESSIONS_ENABLED: bool = Field(default=False, validation_alias="AUTH_REFRESH_SESSIONS_ENABLED")
+    AUTH_SESSION_ACCESS_TTL_SECONDS: int = Field(default=600, ge=30, validation_alias="AUTH_SESSION_ACCESS_TTL_SECONDS")
+    AUTH_SESSION_IDLE_SECONDS: int = Field(default=1800, ge=60, validation_alias="AUTH_SESSION_IDLE_SECONDS")
+    AUTH_SESSION_ABSOLUTE_SECONDS: int = Field(default=43200, ge=60, validation_alias="AUTH_SESSION_ABSOLUTE_SECONDS")
+    AUTH_PRIVILEGED_SESSION_IDLE_SECONDS: int = Field(
+        default=900, ge=60, validation_alias="AUTH_PRIVILEGED_SESSION_IDLE_SECONDS"
+    )
+    AUTH_PRIVILEGED_SESSION_ABSOLUTE_SECONDS: int = Field(
+        default=28800, ge=60, validation_alias="AUTH_PRIVILEGED_SESSION_ABSOLUTE_SECONDS"
+    )
+    # How long the immediately previous refresh token may be presented once
+    # more, for a response lost in transit. 0 disables the retry.
+    AUTH_REFRESH_RETRY_WINDOW_SECONDS: int = Field(
+        default=10, ge=0, validation_alias="AUTH_REFRESH_RETRY_WINDOW_SECONDS"
+    )
+    # Key for the stored digest of a refresh token. Its own secret, so that a
+    # copy of the session collection cannot be turned back into usable tokens
+    # with any other key the application holds.
+    AUTH_REFRESH_DIGEST_KEY: str = Field(default="", validation_alias="AUTH_REFRESH_DIGEST_KEY")
+    # Access-token signing keys as a JSON object of key id to secret, and the
+    # id of the one that signs. Every listed key verifies, so a key is rotated
+    # by adding the new one, switching the active id, then removing the old
+    # one after the access-token lifetime has passed.
+    AUTH_SIGNING_KEYS: str = Field(default="", validation_alias="AUTH_SIGNING_KEYS")
+    AUTH_SIGNING_ACTIVE_KID: str = Field(default="", validation_alias="AUTH_SIGNING_ACTIVE_KID")
+    AUTH_TOKEN_ISSUER: str = Field(default="contraclaim-dms", validation_alias="AUTH_TOKEN_ISSUER")
+    AUTH_TOKEN_AUDIENCE: str = Field(default="contraclaim-dms-api", validation_alias="AUTH_TOKEN_AUDIENCE")
+    # Unix time before which no session or access token is honoured. Raising
+    # it signs everyone out once.
+    AUTH_SESSIONS_NOT_BEFORE: int = Field(default=0, ge=0, validation_alias="AUTH_SESSIONS_NOT_BEFORE")
+    # Whether an Authorization: Bearer token may authenticate a request. The
+    # browser application authenticates by cookie only.
+    AUTH_BEARER_TOKENS_ENABLED: bool = Field(default=True, validation_alias="AUTH_BEARER_TOKENS_ENABLED")
     AUTH_COOKIE_NAME: str = Field(default="cc_access_token", validation_alias="AUTH_COOKIE_NAME")
     AUTH_COOKIE_SECURE: bool = Field(default=False, validation_alias="AUTH_COOKIE_SECURE")
     AUTH_COOKIE_SAMESITE: str = Field(default="lax", validation_alias="AUTH_COOKIE_SAMESITE")
@@ -696,6 +734,68 @@ class Settings(BaseSettings):
                 "Using default values for critical settings: %s", ", ".join(sorted(missing))
             )
 
+
+    def auth_signing_keys(self) -> dict[str, str]:
+        """Access-token signing keys by key id; raises ``ValueError`` when malformed."""
+        raw = str(self.AUTH_SIGNING_KEYS or "").strip()
+        if not raw:
+            return {}
+        try:
+            parsed = json.loads(raw)
+        except ValueError as exc:
+            raise ValueError("AUTH_SIGNING_KEYS must be a JSON object of key id to secret") from exc
+        if not isinstance(parsed, dict) or not all(
+            isinstance(kid, str) and kid and isinstance(secret, str) for kid, secret in parsed.items()
+        ):
+            raise ValueError("AUTH_SIGNING_KEYS must be a JSON object of key id to secret")
+        return parsed
+
+    def renewable_session_configuration_errors(self) -> list[str]:
+        """What production refuses when renewable sessions are switched on."""
+        errors: list[str] = []
+        other_secrets = {str(self.SECRET_KEY or "")}
+        try:
+            keys = self.auth_signing_keys()
+        except ValueError as exc:
+            keys = {}
+            errors.append(str(exc))
+        if not keys:
+            errors.append("AUTH_SIGNING_KEYS must list at least one signing key when renewable sessions are on")
+        for kid, secret in keys.items():
+            if len(secret) < 32:
+                errors.append(f"AUTH_SIGNING_KEYS key {kid!r} must be at least 32 characters")
+            if secret in other_secrets:
+                errors.append(f"AUTH_SIGNING_KEYS key {kid!r} must not reuse SECRET_KEY")
+        if keys and self.AUTH_SIGNING_ACTIVE_KID not in keys:
+            errors.append("AUTH_SIGNING_ACTIVE_KID must name a key in AUTH_SIGNING_KEYS")
+        digest_key = str(self.AUTH_REFRESH_DIGEST_KEY or "")
+        if len(digest_key) < 32:
+            errors.append("AUTH_REFRESH_DIGEST_KEY must be at least 32 characters when renewable sessions are on")
+        if digest_key and (digest_key in other_secrets or digest_key in keys.values()):
+            errors.append("AUTH_REFRESH_DIGEST_KEY must not reuse another secret")
+        if not 60 <= int(self.AUTH_SESSION_ACCESS_TTL_SECONDS) <= 900:
+            errors.append("AUTH_SESSION_ACCESS_TTL_SECONDS must be between 60 and 900 in production")
+        if int(self.AUTH_REFRESH_RETRY_WINDOW_SECONDS) > 30:
+            errors.append("AUTH_REFRESH_RETRY_WINDOW_SECONDS must not exceed 30 in production")
+        for idle_name, absolute_name in (
+            ("AUTH_SESSION_IDLE_SECONDS", "AUTH_SESSION_ABSOLUTE_SECONDS"),
+            ("AUTH_PRIVILEGED_SESSION_IDLE_SECONDS", "AUTH_PRIVILEGED_SESSION_ABSOLUTE_SECONDS"),
+        ):
+            idle, absolute = int(getattr(self, idle_name)), int(getattr(self, absolute_name))
+            if idle > 3600:
+                errors.append(f"{idle_name} must not exceed 3600 in production")
+            if absolute > 86400:
+                errors.append(f"{absolute_name} must not exceed 86400 in production")
+            if idle > absolute:
+                errors.append(f"{idle_name} must not exceed {absolute_name}")
+        if int(self.AUTH_SESSION_ACCESS_TTL_SECONDS) >= min(
+            int(self.AUTH_SESSION_IDLE_SECONDS), int(self.AUTH_PRIVILEGED_SESSION_IDLE_SECONDS)
+        ):
+            errors.append("AUTH_SESSION_ACCESS_TTL_SECONDS must be shorter than the idle limits")
+        if not str(self.AUTH_TOKEN_ISSUER or "").strip() or not str(self.AUTH_TOKEN_AUDIENCE or "").strip():
+            errors.append("AUTH_TOKEN_ISSUER and AUTH_TOKEN_AUDIENCE must be set")
+        return errors
+
     def validate_runtime_configuration(self) -> None:
         """Fail startup when critical settings still use placeholder values."""
         placeholder_values = {
@@ -841,6 +941,8 @@ class Settings(BaseSettings):
                 production_errors.append(
                     "AUTH_ACCESS_TOKEN_TTL_SECONDS must be between 60 and 3600 in production"
                 )
+            if self.AUTH_REFRESH_SESSIONS_ENABLED:
+                production_errors.extend(self.renewable_session_configuration_errors())
             if str(self.AUTH_COOKIE_SAMESITE or "").lower() not in {"lax", "strict", "none"}:
                 production_errors.append("AUTH_COOKIE_SAMESITE must be one of: lax, strict, none")
             database_url = str(self.DATABASE_URL or "").lower()

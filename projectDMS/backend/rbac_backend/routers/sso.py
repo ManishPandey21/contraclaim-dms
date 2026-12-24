@@ -97,6 +97,17 @@ async def sso_callback(
         logger.error("OIDC callback failed: %s", exc)
         raise HTTPException(status_code=502, detail="SSO sign-in failed")
 
+    redirect = RedirectResponse(settings.OIDC_POST_LOGIN_REDIRECT or "/", status_code=307)
+    redirect.delete_cookie(_STATE_COOKIE, path="/")
+    redirect.delete_cookie(_NONCE_COOKIE, path="/")
+    if settings.AUTH_REFRESH_SESSIONS_ENABLED:
+        from .auth_sessions import open_session
+
+        if user.get("disabled") or user.get("_id") is None:
+            raise HTTPException(status_code=403, detail="This account is not active")
+        await open_session(db, user, request, redirect, auth_method="sso")
+        return redirect
+
     user_id = str(user.get("_id") or user.get("id") or "")
     ttl_seconds = access_token_ttl_seconds()
     expires = timedelta(seconds=ttl_seconds)
@@ -117,8 +128,5 @@ async def sso_callback(
         expires_delta=expires,
     )
 
-    redirect = RedirectResponse(settings.OIDC_POST_LOGIN_REDIRECT or "/", status_code=307)
     _set_auth_cookie(redirect, token, ttl_seconds)
-    redirect.delete_cookie(_STATE_COOKIE, path="/")
-    redirect.delete_cookie(_NONCE_COOKIE, path="/")
     return redirect

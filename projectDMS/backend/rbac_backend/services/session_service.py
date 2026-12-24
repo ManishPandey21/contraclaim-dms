@@ -61,6 +61,7 @@ INDEXES: List[Dict[str, Any]] = [
 _PUBLIC_FIELDS = (
     "user_id",
     "tier",
+    "idle_timeout_seconds",
     "auth_method",
     "created_at",
     "last_activity_at",
@@ -350,6 +351,33 @@ class SessionService:
         )
         return result.modified_count == 1
 
+    async def revoke_by_token(self, refresh_token: Any, reason: str) -> Optional[str]:
+        """End the session ``refresh_token`` belongs to; its user id, or ``None``.
+
+        Any token the session ever issued proves the caller holds (or held) it,
+        which is enough to end it. A token that was never this session's ends
+        nothing, so a session id alone cannot sign someone else out.
+        """
+        session_id = self.session_id_of(refresh_token)
+        if session_id is None:
+            return None
+        presented = self.digest(refresh_token)
+        record = await self._collection.find_one(
+            {
+                "_id": session_id,
+                "$or": [
+                    {"refresh_digest": presented},
+                    {"previous_digest": presented},
+                    {"consumed_digests": presented},
+                ],
+            },
+            {"user_id": 1},
+        )
+        if record is None:
+            return None
+        await self._revoke(session_id, reason, record["user_id"], self._clock())
+        return record["user_id"]
+
     async def revoke_user_sessions(
         self,
         user_id: str,
@@ -379,6 +407,10 @@ class SessionService:
     # ------------------------------------------------------------------
     # Read
     # ------------------------------------------------------------------
+    async def owner_of(self, session_id: str) -> Optional[Dict[str, Any]]:
+        """``user_id`` and ``created_at`` of a session in any state, or ``None``."""
+        return await self._collection.find_one({"_id": session_id}, {"user_id": 1, "created_at": 1})
+
     async def get_active(self, session_id: str) -> Optional[Dict[str, Any]]:
         """The session's public view while it is live, else ``None``."""
         now = self._clock()

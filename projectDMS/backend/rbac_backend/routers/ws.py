@@ -5,7 +5,8 @@ from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisco
 
 from ..core.config import settings
 from ..core.database import get_db
-from ..core.security import principal_from_access_token
+from ..core.security import principal_from_access_token, principal_from_session_access_token
+from ..core.session_cookies import access_cookie_name
 from ..dependencies import get_notification_service
 from ..utils.notification_service import NotificationService
 
@@ -47,12 +48,17 @@ async def websocket_notifications(
         await websocket.close(code=UNAUTHENTICATED_CLOSE)
         return
 
-    token = websocket.cookies.get(settings.AUTH_COOKIE_NAME)
+    renewable = bool(settings.AUTH_REFRESH_SESSIONS_ENABLED)
+    token = websocket.cookies.get(access_cookie_name() if renewable else settings.AUTH_COOKIE_NAME)
     user_id: Optional[str] = None
 
     if token:
         try:
-            principal = await principal_from_access_token(token, db)
+            if renewable:
+                authenticated = await principal_from_session_access_token(token, db)
+                principal = authenticated[0] if authenticated else None
+            else:
+                principal = await principal_from_access_token(token, db)
         except HTTPException as exc:
             logger.error("WebSocket auth unavailable: %s", exc.detail)
             await websocket.close(code=TRY_AGAIN_LATER_CLOSE)

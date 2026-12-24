@@ -127,6 +127,13 @@ def test_unsafe_routes_have_explicit_auth_or_public_classification():
         # Provider-called webhook: authenticated by HMAC signature verification
         # inside BillingWebhookService, not by a logged-in user.
         ("/api/billing/webhooks/{provider}", "handle_billing_webhook"),
+        # Renewable sessions (routers/auth_sessions.py). Sign-in is public by
+        # nature. Renewal and sign-out run when the access token may already
+        # have expired, so they are authenticated by the refresh cookie itself,
+        # which the session store verifies, and stay CSRF-protected.
+        ("/api/auth/login", "login"),
+        ("/api/auth/refresh", "refresh"),
+        ("/api/auth/logout", "logout"),
     }
     guard_markers = (
         "get_current_user",

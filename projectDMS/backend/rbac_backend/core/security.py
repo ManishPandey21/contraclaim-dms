@@ -348,6 +348,88 @@ async def principal_from_access_token(token: str, db) -> Optional[CurrentUser]:
         return None
 
 
+async def _user_by_id(db, user_id: str) -> Optional[Dict[str, Any]]:
+    """The user record with this immutable id; never matched by email or username."""
+    try:
+        oid = ObjectId(user_id)
+    except Exception:
+        oid = None
+    if oid is not None:
+        user = await db.users.find_one({"_id": oid})
+        if user:
+            return user
+    return await db.users.find_one({"_id": user_id})
+
+
+async def principal_from_session_access_token(token: str, db) -> Optional[tuple[CurrentUser, str]]:
+    """Resolve a renewable session's access token to ``(principal, session id)``.
+
+    The counterpart of ``principal_from_access_token`` for the strict token
+    profile (``core/session_tokens.py``). In order: the token verifies; its
+    subject is an existing, enabled account, looked up by immutable id; the
+    token's credential generation is the account's current one; and the session
+    it names is live in the durable session store and belongs to that account.
+    A signed-out, expired, idle or revoked session stops authenticating on the
+    next request, whatever lifetime the token has left.
+
+    ``None`` means the token does not authenticate. A store that cannot be read
+    raises ``HTTPException(503)``: an outage is not a sign-out.
+    """
+    from .session_tokens import InvalidAccessToken, decode_access_token, session_service
+
+    try:
+        claims = decode_access_token(token)
+    except InvalidAccessToken:
+        return None
+    try:
+        user = await _user_by_id(db, claims["sub"])
+        if not user or user.get("disabled"):
+            return None
+        try:
+            current_generation = credential_version(user)
+        except ValueError:
+            return None
+        if token_credential_version(claims) != current_generation:
+            return None
+        session = await session_service(db).get_active(claims["sid"])
+        if session is None or session.get("user_id") != str(user["_id"]):
+            return None
+        not_before = int(settings.AUTH_SESSIONS_NOT_BEFORE or 0)
+        if not_before and session["created_at"] < datetime.utcfromtimestamp(not_before):
+            return None
+        user = await _without_revoked_roles(db, user)
+    except Exception as exc:
+        logger.error("Could not evaluate a session access token: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication service temporarily unavailable",
+        ) from exc
+    return _principal_from_user_document(user, user.get("email")), claims["sid"]
+
+
+async def principal_from_cookies(cookies, db) -> Optional[tuple[CurrentUser, Optional[str]]]:
+    """Authenticate by the browser's cookie alone: ``(principal, session id)`` or ``None``.
+
+    One definition for the HTTP dependency and the notifications WebSocket of
+    which cookie authenticates. With renewable sessions on it is the access
+    cookie of that scheme and only that; the earlier cookie is not consulted,
+    so a token from before the switch cannot authenticate after it.
+    """
+    if settings.AUTH_REFRESH_SESSIONS_ENABLED:
+        from .session_cookies import access_cookie_name
+
+        token = cookies.get(access_cookie_name())
+        if isinstance(token, str) and token.strip():
+            return await principal_from_session_access_token(token.strip(), db)
+        return None
+    token = cookies.get(settings.AUTH_COOKIE_NAME)
+    if isinstance(token, str) and token.strip():
+        principal = await principal_from_access_token(token.strip(), db)
+        if principal is not None:
+            return principal, None
+    return None
+
+
 # Moved from organizations.py
 async def get_current_user(request: Request, db = Depends(get_db)):
     """
@@ -366,21 +448,24 @@ async def get_current_user(request: Request, db = Depends(get_db)):
     # clients can carry stale legacy Authorization headers from older builds;
     # those must not override a fresh cookie set by /api/login.
     auth_header = request.headers.get("authorization", "")
-    token_candidates: list[str] = []
-    if isinstance(auth_header, str) and auth_header.lower().startswith("bearer "):
+    if (
+        settings.AUTH_BEARER_TOKENS_ENABLED
+        and isinstance(auth_header, str)
+        and auth_header.lower().startswith("bearer ")
+    ):
         bearer_token = auth_header.split(" ", 1)[1].strip()
         if bearer_token and bearer_token.lower() not in {"null", "undefined", "none"}:
-            token_candidates.append(bearer_token)
-    cookie_token = request.cookies.get(settings.AUTH_COOKIE_NAME)
-    if isinstance(cookie_token, str) and cookie_token.strip():
-        cookie_token = cookie_token.strip()
-        if cookie_token not in token_candidates:
-            token_candidates.append(cookie_token)
+            principal = await principal_from_access_token(bearer_token, db)
+            if principal is not None:
+                return principal
 
-    for token in token_candidates:
-        principal = await principal_from_access_token(token, db)
-        if principal is not None:
-            return principal
+    authenticated = await principal_from_cookies(request.cookies, db)
+    if authenticated is not None:
+        principal, session_id = authenticated
+        # The session this request authenticated under, for the routes that
+        # act on it (sign-out, "end my other sessions").
+        request.state.auth_session_id = session_id
+        return principal
 
     # Fallback: Dev headers (explicitly disabled unless ALLOW_DEV_HEADERS is True)
     if not settings.ALLOW_DEV_HEADERS:

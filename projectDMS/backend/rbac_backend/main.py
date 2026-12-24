@@ -18,6 +18,7 @@ from .routers import (
     document_grounded_summary,
     arbitration_drafting,
     auth,
+    auth_sessions,
     chronology,
     client_errors,
     upload_policy,
@@ -256,6 +257,7 @@ async def request_context_middleware(request: Request, call_next):
 
 # Include routers
 app.include_router(auth.router, prefix="/api", tags=["auth"])
+app.include_router(auth_sessions.router, prefix="/api", tags=["auth"])
 app.include_router(sso.router, prefix="/api", tags=["sso"])
 app.include_router(contact.router, prefix="/api", tags=["contact"])
 app.include_router(client_errors.router, prefix="/api", tags=["client-errors"])

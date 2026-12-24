@@ -22,6 +22,8 @@ EXEMPT_PATHS = {
     # (worst case it just signs the user out), and gating it means a stale/missing
     # CSRF cookie leaves the user unable to log out. It only ever clears cookies.
     "/api/logout",
+    # Signing in creates the session a CSRF token belongs to; there is none yet.
+    "/api/auth/login",
 }
 
 
@@ -87,6 +89,20 @@ def _same_origin(request: Request, origin: str) -> bool:
     return parsed.netloc.lower() == host.lower() and parsed.scheme.lower() == request.url.scheme.lower()
 
 
+def _authenticating_cookie_names() -> tuple[str, ...]:
+    """Cookies whose presence means the browser would authenticate this request.
+
+    The refresh cookie counts: renewing a session is an unsafe request made
+    exactly when the access cookie has expired, and it must still carry the
+    CSRF token.
+    """
+    if not settings.AUTH_REFRESH_SESSIONS_ENABLED:
+        return (settings.AUTH_COOKIE_NAME,)
+    from .session_cookies import access_cookie_name, refresh_cookie_name
+
+    return (settings.AUTH_COOKIE_NAME, access_cookie_name(), refresh_cookie_name())
+
+
 def validate_unsafe_cookie_request(request: Request) -> None:
     """Reject unsafe cookie-authenticated browser requests without a valid CSRF token."""
 
@@ -97,7 +113,7 @@ def validate_unsafe_cookie_request(request: Request) -> None:
     if path in EXEMPT_PATHS:
         return
 
-    if not request.cookies.get(settings.AUTH_COOKIE_NAME):
+    if not any(request.cookies.get(name) for name in _authenticating_cookie_names()):
         return
 
     origin = request.headers.get("origin")
