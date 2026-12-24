@@ -181,6 +181,9 @@ PAGE_STATES: Dict[str, PageStates] = {
     "ObservabilityPage": _fetching(),
     "RetrievalConsolePage": _fetching(),
     "BillingCatalogPage": _fetching(),
+    "StaffAllocationsPage": _fetching(
+        error="client/src/pages/__tests__/StaffAllocationsPage.test.tsx"
+    ),
     # --- letters ----------------------------------------------------------- #
     "LetterWorkflowPage": _fetching(
         error="client/src/pages/__tests__/LetterWorkflowPage.integration.test.tsx"

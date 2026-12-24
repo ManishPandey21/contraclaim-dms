@@ -6,6 +6,7 @@ import {
   Upload,
   Users,
   UserCog,
+  UserCheck,
   Settings,
   ChevronLeft,
   ChevronRight,
@@ -241,6 +242,12 @@ const Sidebar = () => {
     { path: "/health", icon: <HeartPulse size={20} />, label: "System Health" },
     { path: "/users", icon: <Users size={20} />, label: "Users" },
     { path: "/permissions", icon: <UserCog size={20} />, label: "Permissions" },
+    {
+      path: "/admin/staff-allocations",
+      icon: <UserCheck size={20} />,
+      label: "Staff Allocations",
+      permission: "drafting.request.assign",
+    },
     {
       path: "/plan-settings",
       icon: <Settings size={20} />,

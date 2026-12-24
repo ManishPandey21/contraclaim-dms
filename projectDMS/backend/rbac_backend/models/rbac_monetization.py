@@ -22,6 +22,11 @@ class AssignmentRole(str, Enum):
     REVIEWER = "reviewer"
     SENIOR_REVIEWER = "senior_reviewer"
     DRAFTING_MANAGER = "drafting_manager"
+    # Roles named on the allocation screen. They imply no permission of their
+    # own: an allocation in one of these grants only what it names.
+    APPROVER = "approver"
+    CONTRACT_EXPERT = "contract_expert"
+    CONTRACT_MANAGER = "contract_manager"
 
 
 class AssignmentStatus(str, Enum):
@@ -86,13 +91,14 @@ class SubscriptionChangeType(str, Enum):
 
 
 # ---------------------------------------------------------------------------
-# Expert Allocation Models (unchanged)
+# Expert Allocation Models
 # ---------------------------------------------------------------------------
 
 class ExpertAllocationBase(BaseModel):
     expert_user_id: str
     organization_id: str
-    project_id: str
+    # ``None`` (or an empty string) allocates the whole organisation.
+    project_id: Optional[str] = None
     package_id: Optional[str] = None
     drafting_request_id: Optional[str] = None
     letter_id: Optional[str] = None
@@ -120,6 +126,8 @@ class ExpertAllocationUpdate(BaseModel):
     status: Optional[AssignmentStatus] = None
     allocation_reason: Optional[str] = None
     work_order_reference: Optional[str] = None
+    # Why this change is made. Required to suspend or revoke; kept in the history.
+    change_reason: Optional[str] = None
 
 
 class ExpertAllocation(ExpertAllocationBase):
