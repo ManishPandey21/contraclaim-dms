@@ -391,3 +391,59 @@ backport_ledger:
     status: complete
     completed_by: 47e22aa6066553a0c6bd445401dc107627e01ba2
     evidence: "38bb9f0b is the merge of #166 into release/contraclaim-rc1 (promoted 2026-12-19T12:32:43+05:30); #167 merged it into main"
+  # Two releases promoted on 23 December 2026 from release/contraclaim-rc1,
+  # each already brought back to main by its own pull request (completed_by is
+  # the main merge that contains the release). These entries land before the
+  # tags are created, because the gate reads the ledger from the base branch.
+  # Tag names approved by the owner on 2026-12-23. The three releases between
+  # prod-contract-structure-2026-12-19 and these (052240e5, 9f89bcb9,
+  # f4b434ae) were recorded later the same day; see the end of this ledger.
+  - release_tag: prod-precedence-navbar-2026-12-23
+    production_sha: 3edcd7ca35c73dda70349e0917c48ab7dfe64ddd
+    backport_pr: "#188"
+    owner: ManishPandey21
+    status: complete
+    completed_by: c1bffda36e95aef735797b745010f3accfb74125
+    evidence: "3edcd7ca is the merge of #187 into release/contraclaim-rc1 (promoted 2026-12-23T13:10:40+05:30); #188 merged it into main"
+  - release_tag: prod-terms-sidebar-2026-12-23
+    production_sha: fbdc55bbfc94524c5db6df079791ab6795990fa8
+    backport_pr: "#192"
+    owner: ManishPandey21
+    status: complete
+    completed_by: 32830f8fb38569aaf401c3b54b0ef14f59622937
+    evidence: "fbdc55bb is the merge of #191 into release/contraclaim-rc1 (promoted 2026-12-23T17:14:47+05:30); #192 merged it into main"
+  # Four more releases from release/contraclaim-rc1: three promoted between
+  # 21 and 22 December 2026 that had been left without a record, and the one
+  # promoted on the night of 23 December. Each was already brought back to
+  # main by its own pull request. These entries land before the tags are
+  # created, because the gate reads the ledger from the base branch. Tag names
+  # approved by the owner on 2026-12-23. prod-reindex-navbar carries the date
+  # of its switch (2026-12-21T22:35:05+05:30); it was promoted after midnight.
+  - release_tag: prod-clause-correction-2026-12-21
+    production_sha: 052240e5674fd0baf6cc362df0000c23b2f932cb
+    backport_pr: "#175"
+    owner: ManishPandey21
+    status: complete
+    completed_by: e00f1602a1dc61a0415a5754f172790c4bd7ca88
+    evidence: "052240e5 is the merge of #174 into release/contraclaim-rc1 (promoted 2026-12-21T00:53:09+05:30); #175 merged it into main"
+  - release_tag: prod-reindex-navbar-2026-12-21
+    production_sha: 9f89bcb95e0a5574855f6abfb378de1270060c25
+    backport_pr: "#180"
+    owner: ManishPandey21
+    status: complete
+    completed_by: 7ceff58c35ce5cb1eacd8ae57219577351a79e00
+    evidence: "9f89bcb9 is the merge of #179 into release/contraclaim-rc1 (promoted 2026-12-22T00:02:51+05:30); #180 merged it into main"
+  - release_tag: prod-qdrant-files-2026-12-22
+    production_sha: f4b434aec3a9eaa5f9b8a6cbb70707b865850d7c
+    backport_pr: "#183"
+    owner: ManishPandey21
+    status: complete
+    completed_by: e425291ce1d4c799ff49161c30442bb7f7d3f77a
+    evidence: "f4b434ae is the merge of #182 into release/contraclaim-rc1 (promoted 2026-12-22T12:25:03+05:30); #183 merged it into main"
+  - release_tag: prod-bench-staff-2026-12-23
+    production_sha: d250e07ab23e713679b8a418b490c40db881aec2
+    backport_pr: "#196"
+    owner: ManishPandey21
+    status: complete
+    completed_by: 10f943431611135c68b07e9e266e552da5bd8318
+    evidence: "d250e07a is the merge of #195 into release/contraclaim-rc1 (promoted 2026-12-23T23:19:28+05:30); #196 merged it into main"
