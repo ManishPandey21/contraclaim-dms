@@ -306,6 +306,51 @@ account does not browse them. In practice a client user starts the request
 `tests/integration/test_letter_bench_staff_allocation_mongo.py` pins all of this
 with accounts shaped like the pilot's.
 
+### Managing allocations
+
+The Staff and Expert Allocations screen (`/admin/staff-allocations`) is the one
+place allocations are made and changed; `AllocationService` is the only writer.
+It adds no second authorization model: the rows it writes are the rows
+`ScopeService` reads, and nothing on the screen is a check.
+
+| Route (`/api/rbac-monetization/expert-allocations…`) | Gate |
+|---|---|
+| `GET` (listing), `GET /options`, `GET /{id}/history` | `drafting.request.assign` with no organisation named: a Super Admin or a holder of `drafting.admin` (the ContraClaim Drafting Manager role) |
+| `POST` | step-up `expert_allocation.manage`, then `drafting.request.assign` for the organisation and project the allocation names |
+| `PUT /{id}` | step-up `expert_allocation.manage`, then `drafting.request.assign` with no organisation named, checked before the row is read |
+
+What the writer refuses, so that a stored row means what the administrator meant:
+
+* an account that does not exist, is disabled, or is not `contraclaim_staff`;
+* an organisation or project that does not exist, or a project of another organisation;
+* no permission, `*`, `drafting.admin`, `dms.admin`, or a name outside the drafting
+  and client-DMS catalogues (the only two domains in which an allocation is consulted);
+* an end date before the start date, or already past at creation;
+* a second standing allocation (active or suspended, not past its end date) for the
+  same account, organisation and project: revoking one would otherwise leave access;
+* any change to a revoked allocation (a new one is created instead);
+* suspending or revoking without a reason.
+
+Dates are stored as dates. Before this they were stored as text, which the access
+check never matches, so a dated allocation gave no access at all. One allocation
+names one project or the whole organisation (`project_id` null); several projects
+are several rows, each with its own role, permissions, dates and status. The
+service roles `approver`, `contract_expert` and `contract_manager` imply no
+permission: an allocation in one of them grants only what it names (the older
+`drafter` / `reviewer` / `senior_reviewer` / `drafting_manager` keep their implied
+reading only for a row with an empty permission list, which this writer no
+longer creates). The listing's `state` (`active`, `scheduled`, `suspended`,
+`expired`, `revoked`) describes a row to a person; `ScopeService` alone decides
+access. Each write emits an `expert_allocation.*` audit event with the row before
+and after, and the history route reads those events back.
+
+Separation of drafter, reviewer and approver is enforced per letter by the
+approval chain (`test_letter_bench_approval_sod_mongo.py`), not by the allocation.
+An allocation that names more than one stage-signing permission is accepted and
+reported (`stage_signing_conflict`) so the administrator sees it. The Letter
+Bench rollout settings (canary organisation, project and users) are untouched: an
+allocation does not open the Bench to an account the rollout does not name.
+
 **Navbar lists.** `GET /api/organizations` and `GET /api/projects` answer client
 membership, so they refuse a staff account. Its navbar is filled from
 `GET /api/rbac-monetization/expert-allocations/my-navigation-scope`

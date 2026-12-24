@@ -1,6 +1,7 @@
 import { api } from "./api";
 
-// Admin catalog CRUD for the monetization plans/add-ons/expert-allocations.
+// Admin catalog CRUD for the monetization plans/add-ons. Staff allocations
+// have their own module: staff-allocations-api.ts.
 // Mutations are step-up gated server-side (billing.plan.manage). This module
 // covers list + update (activate/deactivate + core-field edit); nested-JSON
 // create is intentionally out of scope here.
@@ -45,20 +46,6 @@ export interface AdminAddOn {
   [k: string]: unknown;
 }
 
-export interface AdminExpertAllocation {
-  id: string;
-  assignment_role?: string;
-  status?: string;
-  package_id?: string | null;
-  drafting_request_id?: string | null;
-  letter_id?: string | null;
-  allocation_reason?: string | null;
-  work_order_reference?: string | null;
-  start_date?: string | null;
-  end_date?: string | null;
-  [k: string]: unknown;
-}
-
 const norm = <T,>(raw: any): T => ({ ...raw, id: raw?._id ?? raw?.id }) as T;
 const stepHeaders = (t?: string) =>
   t ? { "X-Step-Up-Token": t } : undefined;
@@ -93,24 +80,4 @@ export async function updateAddOn(
     headers: stepHeaders(opt?.stepUpToken),
   });
   return norm<AdminAddOn>(data);
-}
-
-export async function listExpertAllocations(): Promise<AdminExpertAllocation[]> {
-  const { data } = await api.get("/rbac-monetization/expert-allocations");
-  return Array.isArray(data)
-    ? data.map((d) => norm<AdminExpertAllocation>(d))
-    : [];
-}
-
-export async function updateExpertAllocation(
-  id: string,
-  payload: Record<string, unknown>,
-  opt?: { stepUpToken?: string },
-): Promise<AdminExpertAllocation> {
-  const { data } = await api.put(
-    `/rbac-monetization/expert-allocations/${id}`,
-    payload,
-    { headers: stepHeaders(opt?.stepUpToken) },
-  );
-  return norm<AdminExpertAllocation>(data);
 }

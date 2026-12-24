@@ -193,15 +193,38 @@ async def _authorize_subscription_scope(
 
 
 # ---------------------------------------------------------------------------
-# Expert Allocations (unchanged)
+# Expert Allocations
 # ---------------------------------------------------------------------------
+# Managing allocations is ``drafting.request.assign``. With no organisation named
+# (the listing across clients, the form's choices, a change to one allocation by
+# its id) ``PolicyService`` admits a Super Admin or a holder of ``drafting.admin``
+# only. Creating one is judged against the organisation and project it names.
+
+async def _authorize_allocation_change(allocation_id: str, current_user: CurrentUser, policy: PolicyService) -> None:
+    """Changing or reading one allocation by id needs the right to manage them everywhere.
+
+    It is checked before the row is read, so the answer never tells an account
+    without that right whether an id exists, and a manager can always suspend or
+    revoke an allocation whatever has since happened to the client's subscription.
+    """
+    await policy.authorize(
+        current_user,
+        Permissions.DRAFTING_REQUEST_ASSIGN,
+        resource_type="expert_allocation",
+        resource_id=allocation_id,
+    )
+
 
 @router.get("/expert-allocations", response_model=List[Dict[str, Any]])
 async def list_expert_allocations(
+    response: Response,
     organization_id: Optional[str] = Query(None),
     project_id: Optional[str] = Query(None),
     expert_user_id: Optional[str] = Query(None),
     status: Optional[str] = Query(None),
+    assignment_role: Optional[str] = Query(None),
+    state: Optional[str] = Query(None, description="active, scheduled, suspended, expired, revoked"),
+    search: Optional[str] = Query(None, max_length=120),
     limit: int = Query(100, ge=1, le=500),
     skip: int = Query(0, ge=0),
     current_user: CurrentUser = Depends(get_current_user),
@@ -214,14 +237,19 @@ async def list_expert_allocations(
         project_id=project_id,
         resource_type="expert_allocation",
     )
-    return await AllocationService().list_allocations(
+    rows, total = await AllocationService().list_allocations_with_total(
         organization_id=organization_id,
         project_id=project_id,
         expert_user_id=expert_user_id,
         status=status,
+        assignment_role=assignment_role,
+        state=state,
+        search=search,
         limit=limit,
         skip=skip,
     )
+    response.headers["X-Total-Count"] = str(total)
+    return rows
 
 
 @router.get("/expert-allocations/my-navigation-scope", response_model=Dict[str, List[Dict[str, str]]])
@@ -237,6 +265,28 @@ async def my_navigation_scope(current_user: CurrentUser = Depends(get_current_us
     return await ScopeService().staff_navigation_scope(current_user)
 
 
+@router.get("/expert-allocations/options", response_model=Dict[str, Any])
+async def expert_allocation_options(
+    current_user: CurrentUser = Depends(get_current_user),
+    policy: PolicyService = Depends(get_policy_service),
+):
+    """What the allocation form chooses from: staff accounts, organisations with
+    their projects, service roles and the permissions an allocation may name."""
+    await policy.authorize(current_user, Permissions.DRAFTING_REQUEST_ASSIGN, resource_type="expert_allocation")
+    return await AllocationService().options()
+
+
+@router.get("/expert-allocations/{allocation_id}/history", response_model=List[Dict[str, Any]])
+async def expert_allocation_history(
+    allocation_id: str,
+    current_user: CurrentUser = Depends(get_current_user),
+    policy: PolicyService = Depends(get_policy_service),
+):
+    await _authorize_allocation_change(allocation_id, current_user, policy)
+    service = AllocationService()
+    return await service.history(allocation_id)
+
+
 @router.post("/expert-allocations", response_model=Dict[str, Any])
 async def create_expert_allocation(
     payload: ExpertAllocationCreate,
@@ -249,7 +299,7 @@ async def create_expert_allocation(
         current_user,
         Permissions.DRAFTING_REQUEST_ASSIGN,
         organization_id=payload.organization_id,
-        project_id=payload.project_id,
+        project_id=payload.project_id or None,
         resource_type="expert_allocation",
     )
     return await AllocationService().create_allocation(payload, current_user)
@@ -264,8 +314,9 @@ async def update_expert_allocation(
     policy: PolicyService = Depends(get_policy_service),
 ):
     await require_step_up(request, current_user, action="expert_allocation.manage")
-    await policy.authorize(current_user, Permissions.DRAFTING_REQUEST_ASSIGN, resource_type="expert_allocation", resource_id=allocation_id)
-    return await AllocationService().update_allocation(allocation_id, payload, current_user)
+    await _authorize_allocation_change(allocation_id, current_user, policy)
+    service = AllocationService()
+    return await service.update_allocation(allocation_id, payload, current_user)
 
 
 # ---------------------------------------------------------------------------

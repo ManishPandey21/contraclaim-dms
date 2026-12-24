@@ -311,6 +311,10 @@ export const ROUTE_PERMISSIONS: Record<string, string[]> = {
   "/ipc-bills": ["dms.ipc.view", "dms.document.view"],
   "/concerns": ["concerns:read"],
   "/admin/billing-catalog": ["billing.plan.manage", "system:admin"],
+  // Staff and Expert Allocation management. The backend admits a Super Admin or a
+  // holder of drafting.request.assign with drafting.admin; this only decides
+  // whether the screen is offered.
+  "/admin/staff-allocations": ["drafting.request.assign", "system:admin"],
   "/retrieval-console": ["dms.document.view"],
   "/observability": ["reports:view", "system:admin"],
   // Contract Master (backend dms.contract.master.view aliased to projects:read).
