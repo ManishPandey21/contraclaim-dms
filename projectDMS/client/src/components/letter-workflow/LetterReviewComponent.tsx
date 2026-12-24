@@ -12,7 +12,8 @@ import type { Letter } from './types';
 
 interface LetterReviewComponentProps {
   letter: Letter;
-  onReview: (updatedLetter: Letter) => void;
+  /** `note` is what the reviewer wrote for this step, when they wrote one. */
+  onReview: (updatedLetter: Letter, note?: string) => void;
   onCancel: () => void;
 }
 
@@ -23,24 +24,13 @@ const LetterReviewComponent: React.FC<LetterReviewComponentProps> = ({ letter, o
   const [editedContent, setEditedContent] = useState(letter.content);
   const [letterComment, setLetterComment] = useState('');
 
+  // The parent page awaits the request and reports what really happened, so no
+  // success is announced here.
   const handleApprove = () => {
-    const now = new Date().toISOString();
-
-    const updatedComments = letterComment.trim()
-      ? [...(letter.comments || []), letterComment]
-      : letter.comments;
-
-    onReview({
-      ...letter,
-      content: editedContent,
-      status: 'Approval',
-      comments: updatedComments,
-      updatedAt: now
-    });
-
-    toast.success("Letter approved and forwarded for final review", {
-      description: "The letter has been approved and sent for final review."
-    });
+    onReview(
+      { ...letter, content: editedContent, status: 'Approval', updatedAt: new Date().toISOString() },
+      letterComment.trim() || undefined
+    );
   };
 
   const handleSendBack = () => {
@@ -51,20 +41,10 @@ const LetterReviewComponent: React.FC<LetterReviewComponentProps> = ({ letter, o
       return;
     }
 
-    const now = new Date().toISOString();
-    const updatedComments = [...(letter.comments || []), comment];
-
-    onReview({
-      ...letter,
-      content: editedContent,
-      status: 'Draft',
-      comments: updatedComments,
-      updatedAt: now
-    });
-
-    toast.info("Letter sent back for revision", {
-      description: "The letter has been returned to draft with your comments."
-    });
+    onReview(
+      { ...letter, content: editedContent, status: 'Draft', updatedAt: new Date().toISOString() },
+      comment.trim()
+    );
   };
 
   const handleSaveEdit = () => {
