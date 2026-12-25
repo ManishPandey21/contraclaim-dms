@@ -305,6 +305,24 @@ approvals:
     approved_on: "2026-12-20"
     expires_on: "2026-12-31"
     evidence: "This record has effect only through the owner's own merge of it on the release branch."
+  # The deployment fixes and Key Dates reminders release (#224 and #153) adds
+  # one test module and its database address to the CI must-run step: the
+  # user record clean-up suite that runs against real MongoDB. This record also
+  # brings to release/contraclaim-rc1 the production pointer and the ledger
+  # entry already on main (#220, #221, #223), so that the branch names the
+  # release running now (54ed8710). Expires 2026-12-31.
+  - id: gov-2026-12-25-deploy-fixes-key-dates-release-rc1
+    kind: governance_change
+    scope:
+      paths:
+        - .github/workflows/ci.yml
+    reason: "Add the user record clean-up suite of #224 to the must-run CI step, in the deployment fixes and Key Dates reminders release."
+    baseline_sha: 54ed871049b5f04bf43700acbbfe4d7dedb6ad62
+    reviewed_change: "#224 and #153, through the release pull request into release/contraclaim-rc1 that follows this record"
+    approved_by: ManishPandey21
+    approved_on: "2026-12-25"
+    expires_on: "2026-12-31"
+    evidence: "This record has effect only through the owner's own merge of it on the release branch."
 
 # One entry per production release tag: who brings the release back to main,
 # through which PR, and whether that is done. Status:
@@ -467,3 +485,13 @@ backport_ledger:
     status: complete
     completed_by: 5ed108345cac8fe509361ad1c6325297f2b6dfc5
     evidence: "19f2e00c is the merge of #210 into release/contraclaim-rc1 (promoted 2026-12-24T20:21:47+05:30); #213 merged it into main"
+  # The release of 25 December 2026. The entry lands before the tag is created,
+  # because the gate reads the ledger from the base branch. Tag name approved by
+  # the owner on 2026-12-25.
+  - release_tag: prod-bench-approval-2026-12-25
+    production_sha: 54ed871049b5f04bf43700acbbfe4d7dedb6ad62
+    backport_pr: "#220"
+    owner: ManishPandey21
+    status: complete
+    completed_by: c38d64a81e2eb4e24ecdc48e775e5974f0eba699
+    evidence: "54ed8710 is the merge of #219 into release/contraclaim-rc1 (promoted 2026-12-25T02:18:40+05:30); #220 merged it into main"
