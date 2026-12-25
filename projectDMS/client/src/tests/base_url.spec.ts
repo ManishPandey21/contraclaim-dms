@@ -102,6 +102,23 @@ describe("API base URL configuration", () => {
     expect(joinApiUrl("/login")).toBe("/api/login");
   });
 
+  it("calls its own host on every hostname the application is served on", async () => {
+    const original = window.location;
+    for (const hostname of ["web.contraclaim.com", "contraclaim.com", "app.contraclaim.com"]) {
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: { ...original, hostname, host: hostname, origin: `https://${hostname}`, protocol: "https:" },
+      });
+      try {
+        vi.resetModules();
+        const { resolveApiBaseUrl } = await importConfigModule();
+        expect(resolveApiBaseUrl()).toBe("/api");
+      } finally {
+        Object.defineProperty(window, "location", { configurable: true, value: original });
+      }
+    }
+  });
+
   it("axios API instance uses API_BASE_URL", async () => {
     window.__API_BASE_URL__ = "https://api.example.com/api";
     const { api } = await importAxiosApiModule();

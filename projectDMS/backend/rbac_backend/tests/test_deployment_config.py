@@ -17,6 +17,7 @@ These tests read the deployment files as text and pin the fixes for:
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -61,6 +62,32 @@ def test_uvicorn_trusts_proxy_headers() -> None:
     assert "--forwarded-allow-ips" in cmd, (
         "uvicorn CMD must pass --forwarded-allow-ips alongside --proxy-headers"
     )
+    trusted = json.loads(cmd.strip()[len("CMD"):])
+    allowed = trusted[trusted.index("--forwarded-allow-ips") + 1]
+    assert "*" not in allowed, (
+        "the backend must not trust X-Forwarded-For from every peer: with * the "
+        "leftmost entry, which a visitor can write, becomes the client address"
+    )
+
+
+def test_the_client_address_is_the_last_one_no_trusted_proxy_vouches_for() -> None:
+    """What uvicorn does with the Dockerfile's list and a chain a visitor tampered with."""
+    from uvicorn.middleware.proxy_headers import _TrustedHosts
+
+    cmd = [
+        line for line in BACKEND_DOCKERFILE.read_text(encoding="utf-8").splitlines() if line.strip().startswith("CMD")
+    ][-1]
+    argv = json.loads(cmd.strip()[len("CMD"):])
+    trusted = _TrustedHosts(argv[argv.index("--forwarded-allow-ips") + 1])
+
+    # gateway container and host nginx are trusted peers; the public internet is not
+    assert "172.18.0.5" in trusted and "127.0.0.1" in trusted
+    assert "203.0.113.9" not in trusted
+    # nginx replaced the header (as config/nginx-contraclaim.conf does)
+    assert trusted.get_trusted_client_host("203.0.113.9, 172.18.0.1") == "203.0.113.9"
+    # nginx appended to what the visitor sent: the visitor's entry is not read
+    assert trusted.get_trusted_client_host("6.6.6.6, 203.0.113.9, 172.18.0.1") == "203.0.113.9"
+    assert trusted.get_trusted_client_host("10.0.0.7, 203.0.113.9, 172.18.0.1") == "203.0.113.9"
 
 
 def test_nginx_overwrites_x_forwarded_for() -> None:
@@ -575,3 +602,16 @@ def test_csp_connect_src_names_the_hosts_the_application_calls() -> None:
     assert "https://*.s3.ap-south-1.amazonaws.com" in sources
     for source in sources:
         assert source == "'self'" or source.startswith(("https://", "wss://")), source
+
+
+def test_the_gateway_passes_the_notification_socket_to_the_backend() -> None:
+    text = HTTPD_CONF.read_text(encoding="utf-8")
+    assert re.search(r"^LoadModule\s+proxy_wstunnel_module\s", text, re.M), (
+        "the gateway needs mod_proxy_wstunnel to carry /ws"
+    )
+    socket_rule = re.search(r"^ProxyPass\s+/ws/\s+ws://backend:8000/ws/\s*$", text, re.M)
+    catch_all = re.search(r"^ProxyPass\s+/\s+http://client", text, re.M)
+    assert socket_rule and catch_all
+    assert socket_rule.start() < catch_all.start(), "the first matching ProxyPass wins"
+    nginx = NGINX_CONF.read_text(encoding="utf-8")
+    assert re.search(r"proxy_set_header\s+Upgrade\s+\$http_upgrade\s*;", nginx)

@@ -248,6 +248,7 @@ jobs:
             backend/rbac_backend/tests/integration/test_arbitration_permission_decision_race_mongo.py
             backend/rbac_backend/tests/integration/test_auth_session_store_mongo.py
             backend/rbac_backend/tests/integration/test_auth_session_routes_mongo.py
+            backend/rbac_backend/tests/integration/test_legacy_password_field_cleanup_mongo.py
           )
           python -m pytest -q -rs --junitxml=real-mongo-relationships.xml "${suites[@]}" \
             | tee real-mongo-relationships.log
