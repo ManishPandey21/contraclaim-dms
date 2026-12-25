@@ -814,6 +814,71 @@ async def test_after_their_own_password_change_this_browser_stays_and_the_others
             assert right.status_code == 200
 
 
+def _record_notices(monkeypatch) -> list:
+    """Switch security notices on and record them instead of reaching a mail server."""
+    from rbac_backend.services import security_email_service
+
+    sent: list = []
+
+    async def _send(db, user_id, event, **_):
+        sent.append((str(user_id), event))
+        return True
+
+    monkeypatch.setattr(settings, "AUTH_SECURITY_EMAILS_ENABLED", True)
+    monkeypatch.setattr(security_email_service, "send_security_email", _send)
+    return sent
+
+
+async def test_the_owner_is_told_once_when_a_session_is_ended_for_reuse(monkeypatch) -> None:
+    from rbac_backend.services import security_email_service
+
+    monkeypatch.setattr(settings, "AUTH_REFRESH_RETRY_WINDOW_SECONDS", 0)
+    sent = _record_notices(monkeypatch)
+    async with _application(monkeypatch) as harness, harness.browser() as browser:
+        await harness.sign_in(browser)
+        used = browser.cookies.get(REFRESH_COOKIE)
+        assert (await _renew(browser)).status_code == 200
+        await security_email_service.wait_for_pending()
+        assert sent == []  # an ordinary renewal tells nobody anything
+
+        current = browser.cookies.get(REFRESH_COOKIE)
+        browser.cookies.set(REFRESH_COOKIE, used, path="/api/auth")
+        assert (await _renew(browser)).json()["code"] == "reuse_detected"
+        # Every later attempt on the ended session gets the same answer, and no second email.
+        browser.cookies.set(REFRESH_COOKIE, current, path="/api/auth")
+        await _renew(browser)
+        browser.cookies.set(REFRESH_COOKIE, used, path="/api/auth")
+        await _renew(browser)
+        await security_email_service.wait_for_pending()
+
+        assert sent == [(str(harness.user_id), security_email_service.SESSION_ENDED_FOR_SECURITY)]
+
+
+async def test_the_person_is_told_when_their_password_changes(monkeypatch) -> None:
+    from rbac_backend.services import security_email_service
+
+    sent = _record_notices(monkeypatch)
+    async with _application(monkeypatch) as harness, harness.browser() as laptop:
+        await harness.sign_in(laptop)
+        refused = await laptop.post(
+            "/api/profiles/change-password",
+            json={"current_password": "not it", "new_password": "A-new-Passw0rd-for-Pat"},
+            headers=_csrf(laptop),
+        )
+        assert refused.status_code >= 400
+        await security_email_service.wait_for_pending()
+        assert sent == []  # a change that did not happen is not announced
+
+        changed = await laptop.post(
+            "/api/profiles/change-password",
+            json={"current_password": PASSWORD, "new_password": "A-new-Passw0rd-for-Pat"},
+            headers=_csrf(laptop),
+        )
+        assert changed.status_code == 200, changed.text
+        await security_email_service.wait_for_pending()
+        assert sent == [(str(harness.user_id), security_email_service.PASSWORD_CHANGED)]
+
+
 async def test_a_wrong_current_password_changes_nothing_and_ends_no_session(monkeypatch) -> None:
     async with _application(monkeypatch) as harness, harness.browser() as laptop, harness.browser() as phone:
         await harness.sign_in(laptop)

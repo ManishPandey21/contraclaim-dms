@@ -435,6 +435,19 @@ class SessionService:
             "purge_at": now + RETENTION,
         }
 
+    async def claim_security_notice(self, session_id: str) -> Optional[str]:
+        """The owner's user id, the first time only, for a session ended for reuse.
+
+        A session ended this way refuses every later attempt with the same
+        answer; its owner is told once.
+        """
+        record = await self._collection.find_one_and_update(
+            {"_id": session_id, "revoked_reason": "reuse_detected", "security_notice_at": None},
+            {"$set": {"security_notice_at": self._clock()}},
+            projection={"user_id": 1},
+        )
+        return str(record["user_id"]) if record and record.get("user_id") else None
+
     # ------------------------------------------------------------------
     # Read
     # ------------------------------------------------------------------

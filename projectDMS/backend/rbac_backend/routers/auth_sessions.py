@@ -37,6 +37,7 @@ from ..core.security import (
 from ..core.session_cookies import clear_session_cookies, refresh_cookie_name, set_session_cookies
 from ..core.session_tokens import access_ttl_seconds, issue_access_token, session_service
 from ..models.user_models import LoginRequest, UserResponse
+from ..services import security_email_service
 from ..services.credential_fields import credential_version
 from ..services.session_service import SessionRefused, SessionService, utc_now
 from ..utils.error_handler import BaseDomainError, handle_exceptions
@@ -159,6 +160,16 @@ def _refused(code: str) -> JSONResponse:
     )
     clear_session_cookies(response)
     return response
+
+
+async def _tell_the_owner_once(db, store, session_id: Optional[str]) -> None:
+    """Email the owner of a session ended for reuse; never fails the refusal."""
+    try:
+        owner = await store.claim_security_notice(session_id) if session_id else None
+        if owner:
+            security_email_service.notify(db, owner, security_email_service.SESSION_ENDED_FOR_SECURITY)
+    except Exception:
+        logger.exception("Could not send the security notice for session %s", session_id)
 
 
 def _unavailable(exc: Exception) -> HTTPException:
@@ -339,6 +350,8 @@ async def refresh(
             resource_id=session_id,
             client_ip=client_ip,
         )
+        if reuse:
+            await _tell_the_owner_once(db, store, session_id)
         return _refused(refusal.code)
     except (BaseDomainError, HTTPException):
         raise

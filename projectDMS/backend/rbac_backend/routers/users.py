@@ -20,6 +20,7 @@ from ..core.security import (
 from ..core.config import settings
 from ..core.database import get_db
 from ..services.step_up_service import require_step_up
+from ..services import security_email_service
 from ..core.session_tokens import end_user_sessions
 from ..services.user_service import UserService, UserServiceError
 from ..services.authentication_service import AuthenticationService, SessionRevocationUnavailableError
@@ -617,6 +618,14 @@ class UserController:
                     )
                 except Exception as exc:  # the change itself is already applied
                     logger.error(f"Could not end sessions of user {validated_user_id} after {reason}: {exc}")
+            if password_change:
+                security_email_service.notify(
+                    self.user_service.db,
+                    validated_user_id,
+                    security_email_service.PASSWORD_CHANGED
+                    if str(current_user.id) == str(validated_user_id)
+                    else security_email_service.PASSWORD_RESET_BY_ADMINISTRATOR,
+                )
 
             # Build response
             user_response = await self._build_user_response(updated_user)
@@ -1326,6 +1335,9 @@ async def end_all_sessions_of_user(
     )
     await controller.audit_logger.log_user_updated(
         current_user.id, validated_user_id, ["sessions"], sessions_ended=ended
+    )
+    security_email_service.notify(
+        controller.user_service.db, validated_user_id, security_email_service.SIGNED_OUT_BY_ADMINISTRATOR
     )
     return {"message": "All sessions ended", "ended": ended}
 

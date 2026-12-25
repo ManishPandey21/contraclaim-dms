@@ -7,6 +7,7 @@ from ..core.security import get_current_user, CurrentUser
 from ..schemas.profile import ProfileRead, ProfileUpdate, ChangePassword
 from ..core.config import settings
 from ..services.authentication_service import AuthenticationService, SessionRevocationUnavailableError
+from ..services import security_email_service
 from ..services.user_service import CredentialChangedConcurrentlyError, UserService
 from ..services.upload_streaming import read_upload_within_limit
 from ..utils.file_validation import sniff_mime_from_bytes
@@ -283,6 +284,7 @@ async def change_my_password(
                 f"(old tokens are already stale by credential generation): {exc}"
             )
         kept = await _keep_this_session_only(request, response, db, current_user.id)
+        security_email_service.notify(db, current_user.id, security_email_service.PASSWORD_CHANGED)
         # The body is unchanged unless this browser was kept signed in, which
         # only renewable sessions can do; the client signs out otherwise.
         if kept:

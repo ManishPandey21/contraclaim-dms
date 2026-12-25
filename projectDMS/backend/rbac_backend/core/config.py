@@ -151,6 +151,9 @@ class Settings(BaseSettings):
     # Whether an Authorization: Bearer token may authenticate a request. The
     # browser application authenticates by cookie only.
     AUTH_BEARER_TOKENS_ENABLED: bool = Field(default=True, validation_alias="AUTH_BEARER_TOKENS_ENABLED")
+    # Tell the account's own address about a password change or reset, a
+    # sign-out by an administrator and a session ended for security.
+    AUTH_SECURITY_EMAILS_ENABLED: bool = Field(default=False, validation_alias="AUTH_SECURITY_EMAILS_ENABLED")
     # How long a password re-check stays good for the one action it names.
     AUTH_STEP_UP_TTL_SECONDS: int = Field(default=300, ge=30, validation_alias="AUTH_STEP_UP_TTL_SECONDS")
     AUTH_COOKIE_NAME: str = Field(default="cc_access_token", validation_alias="AUTH_COOKIE_NAME")
