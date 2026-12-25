@@ -88,8 +88,9 @@ EXPOSE 8000
 # --proxy-headers: derive request.client.host from X-Forwarded-For so per-IP
 # rate limiting and audit logs see the real client, not the Apache gateway
 # (without it, every login shares one IP bucket and attempt 61/15min locks
-# everyone out). Trusting "*" is safe only because this port is never
-# published: the backend sits on internal compose networks behind the gateway,
-# and the host nginx overwrites X-Forwarded-For with $remote_addr so a client
-# cannot spoof the leftmost entry.
-CMD ["uvicorn", "rbac_backend.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
+# everyone out). Only this stack's own proxies are trusted: the gateway
+# container and the host nginx reach the backend from private addresses, and
+# the client address is the last entry of the chain that is not one of them.
+# An address a visitor wrote into X-Forwarded-For sits further left and is
+# never read, whatever the host nginx does with the header it receives.
+CMD ["uvicorn", "rbac_backend.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"]
