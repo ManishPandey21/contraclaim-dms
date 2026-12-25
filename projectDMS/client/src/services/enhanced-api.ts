@@ -54,6 +54,7 @@ import {
   ensureValidToken,
   refreshToken,
   redirectToLoginAfterSessionExpiry,
+  sessionRecoveryError,
 } from "./auth";
 import { authenticatedFetch } from "./http";
 
@@ -552,6 +553,18 @@ export const deletePartyRepresentative = (partyId: string, repId: string) => {
     .then((res) => res.data);
 };
 
+export interface MySession {
+  session_id: string;
+  current: boolean;
+  active: boolean;
+  created_at: string;
+  last_activity_at: string;
+  idle_expires_at: string;
+  absolute_expires_at: string;
+  ip_created?: string | null;
+  ip_last?: string | null;
+}
+
 class EnhancedApiService {
   private baseURL = API_BASE_URL;
   private normalizeData<T>(data: any): T {
@@ -608,7 +621,7 @@ class EnhancedApiService {
         response = await doFetch();
       } catch {
         redirectToLoginAfterSessionExpiry();
-        throw new Error("Session expired. Redirecting to login.");
+        throw sessionRecoveryError();
       }
     }
 
@@ -705,17 +718,61 @@ class EnhancedApiService {
     });
   }
 
-  async updateUser(id: string, userData: UpdateUserData): Promise<User> {
+  // A new password, role, account type, sign-in email or enabled state is
+  // step-up gated server-side (users.security_update); other edits are not.
+  async updateUser(
+    id: string,
+    userData: UpdateUserData,
+    options?: { stepUpToken?: string },
+  ): Promise<User> {
     return this.request<User>(`/users/${id}`, {
       method: "PUT",
       body: JSON.stringify(userData),
+      headers: options?.stepUpToken
+        ? { "X-Step-Up-Token": options.stepUpToken }
+        : undefined,
     });
   }
 
-  async deleteUser(id: string): Promise<{ message: string }> {
+  // Step-up gated server-side (users.delete).
+  async deleteUser(
+    id: string,
+    options?: { stepUpToken?: string },
+  ): Promise<{ message: string }> {
     return this.request<{ message: string }>(`/users/${id}`, {
       method: "DELETE",
+      headers: options?.stepUpToken
+        ? { "X-Step-Up-Token": options.stepUpToken }
+        : undefined,
     });
+  }
+
+  // Signs the user out everywhere. Step-up gated (users.sessions.revoke).
+  async endUserSessions(
+    id: string,
+    options?: { stepUpToken?: string },
+  ): Promise<{ message: string; ended: number }> {
+    return this.request<{ message: string; ended: number }>(`/users/${id}/sessions/revoke`, {
+      method: "POST",
+      headers: options?.stepUpToken
+        ? { "X-Step-Up-Token": options.stepUpToken }
+        : undefined,
+    });
+  }
+
+  // The signed-in person's own sessions (renewable sessions only).
+  async listMySessions(): Promise<MySession[]> {
+    return this.request<MySession[]>("/auth/sessions");
+  }
+
+  async endMySession(sessionId: string): Promise<{ ended: boolean }> {
+    return this.request<{ ended: boolean }>(`/auth/sessions/${encodeURIComponent(sessionId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  async endMyOtherSessions(): Promise<{ ended: number }> {
+    return this.request<{ ended: number }>("/auth/logout-others", { method: "POST" });
   }
 
   // Account lock/unlock are step-up gated (users:lock / users:unlock).
@@ -1131,7 +1188,7 @@ class EnhancedApiService {
         response = await doFetch();
       } catch {
         redirectToLoginAfterSessionExpiry();
-        throw new Error("Session expired. Redirecting to login.");
+        throw sessionRecoveryError();
       }
     }
 
@@ -1735,7 +1792,7 @@ class EnhancedApiService {
     current_password: string;
     new_password: string;
   }): Promise<{ message: string }> {
-    return this.request<{ message: string }>("/profiles/change-password", {
+    return this.request<{ message: string; signed_in?: boolean }>("/profiles/change-password", {
       method: "POST",
       body: JSON.stringify(payload),
     });

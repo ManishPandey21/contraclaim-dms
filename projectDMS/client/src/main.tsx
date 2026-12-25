@@ -2,6 +2,7 @@ import { createRoot, hydrateRoot } from "react-dom/client";
 import App from "./App.tsx";
 import "./index.css";
 import { ensureCsrfToken, installCsrfFetchInterceptor } from "./services/http";
+import { startSessionManager } from "./services/session-manager";
 
 if (
   typeof import.meta !== "undefined" &&
@@ -16,6 +17,7 @@ if (
 }
 
 installCsrfFetchInterceptor();
+startSessionManager();
 void ensureCsrfToken();
 
 const root = document.getElementById("root")!;

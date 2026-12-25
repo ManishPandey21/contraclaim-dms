@@ -5,7 +5,37 @@
 import { navigateTo } from "../lib/router";
 import { extractErrorMessage, logError } from "../lib/error-logger";
 import { publicApi } from "./http";
-import { clearSessionProfileCache } from "./session-api";
+import { clearSessionProfileCache, forgetLastKnownUser } from "./session-api";
+import {
+  SESSION_ENDED_EVENT,
+  type SessionEndedDetail,
+  knownSessionMode,
+  lastRenewalOutcome,
+  renewSession,
+  sessionEnded,
+  sessionMode,
+  sessionSignedOut,
+} from "./session-manager";
+
+/** The server could not be reached or was busy; the session itself may be fine. */
+export class SessionUnavailableError extends Error {
+  constructor() {
+    super("The server could not be reached. You are still signed in; please try again.");
+    this.name = "SessionUnavailableError";
+  }
+}
+
+/** The server ended the session, and said why. */
+export class SessionEndedError extends Error {
+  code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "SessionEndedError";
+    this.code = code;
+  }
+}
+
+let unavailableNoticeAt = 0;
 
 let refreshInFlight: Promise<string> | null = null;
 
@@ -27,6 +57,18 @@ export function secondsUntilExpiry(token: string): number {
 }
 
 export async function refreshToken(): Promise<string> {
+  if (refreshInFlight) {
+    return refreshInFlight;
+  }
+
+  // Renewable sessions: the session manager owns renewal. The earlier scheme
+  // below is untouched and is what runs while the server has them switched off.
+  if ((await sessionMode()) !== "earlier") {
+    const outcome = await renewSession();
+    if (outcome.status === "renewed") return "";
+    if (outcome.status === "ended") throw new SessionEndedError(outcome.code, outcome.message);
+    if (outcome.status === "unavailable") throw new SessionUnavailableError();
+  }
   if (refreshInFlight) {
     return refreshInFlight;
   }
@@ -60,6 +102,7 @@ export async function refreshToken(): Promise<string> {
 export function clearSession() {
   try {
     clearSessionProfileCache();
+    forgetLastKnownUser();
     window.localStorage.removeItem("accessToken");
     // Also clear demo headers if they were set
     window.localStorage.removeItem("user_id");
@@ -81,13 +124,60 @@ export function logoutAndRedirect(redirectPath: string = "/") {
   }
 }
 
+/** True when the last attempt to keep the session failed only because the server was out of reach. */
+export function sessionIsOnlyUnreachable(): boolean {
+  return knownSessionMode() !== "earlier" && lastRenewalOutcome()?.status === "unavailable";
+}
+
+/** The error to show for a request that could not be authenticated just now. */
+export function sessionRecoveryError(): Error {
+  if (sessionIsOnlyUnreachable()) return new SessionUnavailableError();
+  const ended = sessionEnded();
+  if (ended) return new SessionEndedError(ended.code, ended.message);
+  return new Error("Session expired. Redirecting to login.");
+}
+
+/**
+ * What every "the session could not be kept" path ends in.
+ *
+ * Earlier scheme: sign out and go to the sign-in page, as before.
+ * Renewable sessions: an unreachable server signs nobody out, and an ended
+ * session opens the sign-in prompt over the page, so unsaved work stays put.
+ */
 export function redirectToLoginAfterSessionExpiry() {
-  logoutAndRedirect("/login");
+  if (knownSessionMode() === "earlier") {
+    logoutAndRedirect("/login");
+    return;
+  }
+  if (sessionIsOnlyUnreachable()) {
+    const now = Date.now();
+    if (now - unavailableNoticeAt > 10_000) {
+      unavailableNoticeAt = now;
+      void import("sonner").then(({ toast }) =>
+        toast.error("Can't reach the server", {
+          description: "You are still signed in and nothing on this page is lost. Please try again in a moment.",
+        })
+      );
+    }
+    return;
+  }
+  // Only an end the server itself reported opens the prompt. A request that
+  // failed for another reason after a good renewal is that request's error.
+  const detail = sessionEnded();
+  if (!detail || typeof window === "undefined") return;
+  clearSessionProfileCache();
+  window.dispatchEvent(new CustomEvent<SessionEndedDetail>(SESSION_ENDED_EVENT, { detail }));
+}
+
+/** Where a sign-out request goes under the scheme in use. */
+export function signOutPath(): string {
+  return knownSessionMode() === "renewable" ? "/auth/logout" : "/logout";
 }
 
 export async function logout(): Promise<void> {
   try {
-    await publicApi.post("/logout", undefined, { withCredentials: true });
+    await publicApi.post(signOutPath(), undefined, { withCredentials: true });
+    sessionSignedOut();
   } catch (error) {
     logError(error, {
       scope: "auth",

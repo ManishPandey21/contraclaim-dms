@@ -20,6 +20,8 @@ from ..core.security import (
 from ..core.config import settings
 from ..core.database import get_db
 from ..services.step_up_service import require_step_up
+from ..services import security_email_service
+from ..core.session_tokens import end_user_sessions
 from ..services.user_service import UserService, UserServiceError
 from ..services.authentication_service import AuthenticationService, SessionRevocationUnavailableError
 from ..services.credential_fields import CREDENTIAL_VERSION_CLAIM
@@ -100,6 +102,33 @@ class UserCreatePayload(BaseModel):
 
 # Account types an administrator may set through the users API. `system_service`
 # is never assignable here.
+USER_SECURITY_UPDATE_ACTION = "users.security_update"
+
+
+def security_relevant_changes(update: Any, existing: Any) -> list[str]:
+    """Which parts of ``update`` change how ``existing`` signs in or what it may do."""
+    changed: list[str] = []
+    if getattr(update, "password", None) or getattr(update, "hashed_password", None):
+        changed.append("password")
+    roles = getattr(update, "roles", None)
+    if roles is not None and {str(role) for role in roles} != {
+        str(role) for role in (getattr(existing, "roles", None) or [])
+    }:
+        changed.append("roles")
+    account_type = getattr(update, "account_type", None)
+    if account_type is not None and account_type != (getattr(existing, "account_type", None) or "client_user"):
+        changed.append("account_type")
+    disabled = getattr(update, "disabled", None)
+    if disabled is None and getattr(update, "is_active", None) is not None:
+        disabled = not update.is_active
+    if disabled is not None and bool(disabled) != bool(getattr(existing, "disabled", False)):
+        changed.append("disabled")
+    email = getattr(update, "email", None)
+    if email and str(email).strip().lower() != str(getattr(existing, "email", "") or "").strip().lower():
+        changed.append("email")
+    return changed
+
+
 ASSIGNABLE_ACCOUNT_TYPES = frozenset({"client_user", "contraclaim_staff"})
 
 
@@ -455,7 +484,8 @@ class UserController:
         self,
         user_id: str,
         update_data: UserUpdate,
-        current_user: CurrentUser
+        current_user: CurrentUser,
+        request: Optional[Request] = None,
     ) -> UserResponse:
         """Update user with validation and authorization."""
         try:
@@ -499,6 +529,18 @@ class UserController:
                     getattr(existing_user, "organization_id", None),
                     getattr(existing_user, "projects", []) or [],
                 )
+
+            # A change to who can sign in, or to what they may do, asks the
+            # administrator to prove again that it is them. Judged against the
+            # stored record, so saving a form that merely repeats the current
+            # role does not prompt.
+            # Both what was asked and what validation made of it: neither may
+            # carry such a change past the check.
+            changed = security_relevant_changes(update_data, existing_user) + security_relevant_changes(
+                validated_update, existing_user
+            )
+            if changed and request is not None:
+                await require_step_up(request, current_user, action=USER_SECURITY_UPDATE_ACTION)
 
             # Check for conflicts if updating email or username
             if validated_update.email or validated_update.username:
@@ -561,6 +603,29 @@ class UserController:
             # change was fenced above).
             if any(field in changed_fields for field in ['roles', 'disabled', 'account_type']):
                 await self.authentication_service.invalidate_user_sessions(validated_user_id)
+
+            # Renewable sessions live in the database. After any of these
+            # changes the person signs in again; the record says why.
+            reason = "password_reset" if password_change else (
+                "account_changed"
+                if any(field in changed_fields for field in ['roles', 'disabled', 'account_type'])
+                else None
+            )
+            if reason:
+                try:
+                    await end_user_sessions(
+                        self.user_service.db, validated_user_id, reason, revoked_by=str(current_user.id)
+                    )
+                except Exception as exc:  # the change itself is already applied
+                    logger.error(f"Could not end sessions of user {validated_user_id} after {reason}: {exc}")
+            if password_change:
+                security_email_service.notify(
+                    self.user_service.db,
+                    validated_user_id,
+                    security_email_service.PASSWORD_CHANGED
+                    if str(current_user.id) == str(validated_user_id)
+                    else security_email_service.PASSWORD_RESET_BY_ADMINISTRATOR,
+                )
 
             # Build response
             user_response = await self._build_user_response(updated_user)
@@ -1231,12 +1296,50 @@ async def get_user(
 async def update_user(
     user_id: str,
     update_data: UserUpdate,
+    request: Request,
     controller: UserController = Depends(get_user_controller),
     current_user: CurrentUser = Depends(get_current_user),
     _: None = Depends(require_permission("users:update")),
 ):
     """Update user with validation."""
-    return await controller.update_user(user_id, update_data, current_user)
+    return await controller.update_user(user_id, update_data, current_user, request=request)
+
+
+@router.post("/users/{user_id}/sessions/revoke")
+@handle_exceptions
+async def end_all_sessions_of_user(
+    user_id: str,
+    request: Request,
+    controller: UserController = Depends(get_user_controller),
+    current_user: CurrentUser = Depends(get_current_user),
+    _: None = Depends(require_permission("users:update")),
+):
+    """Sign a user out everywhere. They can sign in again straight away."""
+    await require_step_up(request, current_user, action="users.sessions.revoke")
+    validated_user_id = validate_object_id(user_id)
+    target = await controller.user_service.get_user_by_id(validated_user_id)
+    if not target:
+        raise UserError("User not found", status.HTTP_404_NOT_FOUND)
+    await controller.auth_service.check_user_access(current_user, target, "update")
+    # Both schemes, whichever is in use: the earlier one must report a store
+    # it could not reach instead of claiming a sign-out that did not happen.
+    try:
+        await controller.authentication_service.revoke_all_sessions(validated_user_id)
+    except SessionRevocationUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Sessions could not be ended right now. Please try again",
+        ) from exc
+    ended = await end_user_sessions(
+        controller.user_service.db, validated_user_id, "ended_by_admin", revoked_by=str(current_user.id)
+    )
+    await controller.audit_logger.log_user_updated(
+        current_user.id, validated_user_id, ["sessions"], sessions_ended=ended
+    )
+    security_email_service.notify(
+        controller.user_service.db, validated_user_id, security_email_service.SIGNED_OUT_BY_ADMINISTRATOR
+    )
+    return {"message": "All sessions ended", "ended": ended}
 
 
 @router.delete("/users/{user_id}")

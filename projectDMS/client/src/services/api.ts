@@ -64,7 +64,11 @@ api.interceptors.response.use(
     }
     // A scope refusal is not a permission problem: the page says which project
     // the record belongs outside of (scopeRefusalMessage), so no generic toast.
-    if (!scopeErrorCode(error)) showGlobalStatusToast(status);
+    // Nor is a request for a password re-check: the page answers it by asking.
+    const needsPasswordCheck = String(error?.response?.data?.detail || "")
+      .toLowerCase()
+      .includes("step-up verification");
+    if (!scopeErrorCode(error) && !needsPasswordCheck) showGlobalStatusToast(status);
     return Promise.reject(error);
   }
 );

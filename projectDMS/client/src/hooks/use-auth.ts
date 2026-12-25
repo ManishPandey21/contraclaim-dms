@@ -2,9 +2,11 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { isUnauthorizedError, isForbiddenError } from "../utils/error-handler";
-import { getCurrentUserProfile } from "../services/session-api";
+import { forgetLastKnownUser, getCurrentUserProfile } from "../services/session-api";
 import { publicApi } from "../services/http";
 import { logError } from "../lib/error-logger";
+import { redirectToLoginAfterSessionExpiry, signOutPath } from "../services/auth";
+import { knownSessionMode, sessionSignedOut } from "../services/session-manager";
 
 export const useAuth = () => {
   const navigate = useNavigate();
@@ -38,6 +40,12 @@ export const useAuth = () => {
   const handleAuthError = useCallback(
     (error: unknown) => {
       if (isUnauthorizedError(error)) {
+        if (knownSessionMode() !== "earlier") {
+          // Renewable sessions: the sign-in prompt opens over the page, or
+          // nothing happens at all if the server was only out of reach.
+          redirectToLoginAfterSessionExpiry();
+          return true;
+        }
         localStorage.removeItem("accessToken");
         navigate("/login");
         toast.error("Session expired. Please login again.");
@@ -60,7 +68,7 @@ export const useAuth = () => {
 
   const logout = useCallback(() => {
     void publicApi
-      .post("/logout", undefined, { withCredentials: true })
+      .post(signOutPath(), undefined, { withCredentials: true })
       .catch((error) => {
         logError(error, {
           scope: "auth",
@@ -74,6 +82,8 @@ export const useAuth = () => {
         localStorage.removeItem("org_id");
         localStorage.removeItem("proj_id");
         localStorage.removeItem("profile_cache");
+        sessionSignedOut();
+        forgetLastKnownUser();
         setIsAuthenticated(false);
         window.dispatchEvent(new Event("auth-state-changed"));
         navigate("/login");

@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 from .core.config import settings
+from .core.auth_headers import apply_no_store
 from .core.csrf import validate_unsafe_cookie_request
 from .core.errors import register_domain_error_handler, register_request_validation_redaction
 from .core.public_body_limit import PublicBodyLimitMiddleware, public_body_caps
@@ -17,6 +18,7 @@ from .routers import (
     document_grounded_summary,
     arbitration_drafting,
     auth,
+    auth_sessions,
     chronology,
     client_errors,
     upload_policy,
@@ -196,10 +198,12 @@ async def request_context_middleware(request: Request, call_next):
                     status_code=exc.status_code,
                     duration_ms=duration_ms,
                 )
+                refusal_headers = {"X-Request-ID": request_id}
+                apply_no_store(request.url.path, refusal_headers)
                 return JSONResponse(
                     status_code=exc.status_code,
                     content={"detail": exc.detail},
-                    headers={"X-Request-ID": request_id},
+                    headers=refusal_headers,
                 )
             raise
         response = await call_next(request)
@@ -221,6 +225,7 @@ async def request_context_middleware(request: Request, call_next):
         raise
     duration_ms = round((time.perf_counter() - started) * 1000, 2)
     response.headers["X-Request-ID"] = request_id
+    apply_no_store(request.url.path, response.headers)
     await observability_registry.record_request(
         method=request.method,
         path=request.url.path,
@@ -252,6 +257,7 @@ async def request_context_middleware(request: Request, call_next):
 
 # Include routers
 app.include_router(auth.router, prefix="/api", tags=["auth"])
+app.include_router(auth_sessions.router, prefix="/api", tags=["auth"])
 app.include_router(sso.router, prefix="/api", tags=["sso"])
 app.include_router(contact.router, prefix="/api", tags=["contact"])
 app.include_router(client_errors.router, prefix="/api", tags=["client-errors"])

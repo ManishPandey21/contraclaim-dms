@@ -208,6 +208,17 @@ def _app() -> FastAPI:
 ALL_SELECTED = {"X-Org-Id": "", "X-Proj-Id": ""}
 
 
+def _final_approval_proof(persona: str) -> Dict[str, str]:
+    """What the browser holds once the person has re-entered their password to give the last signature."""
+    from rbac_backend.services.step_up_service import LETTER_FINAL_APPROVAL_ACTION, StepUpService
+
+    return {
+        "X-Step-Up-Token": StepUpService().create_token(
+            user_id=f"user-{persona}", action=LETTER_FINAL_APPROVAL_ACTION
+        )
+    }
+
+
 class Env:
     def __init__(self, db: Any, client: httpx.AsyncClient) -> None:
         self.db, self._client = db, client
@@ -215,6 +226,7 @@ class Env:
     async def call(self, persona: str, method: str, path: str, **kwargs: Any) -> httpx.Response:
         # The navbar selection a staff member makes: the allocated organisation and project.
         headers = {"Authorization": f"Bearer {_token(persona)}", "X-Org-Id": ORG, "X-Proj-Id": PILOT}
+        headers.update(_final_approval_proof(persona))
         headers.update(kwargs.pop("headers", {}))
         return await self._client.request(method, path, headers=headers, **kwargs)
 
