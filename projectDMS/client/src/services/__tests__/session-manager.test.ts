@@ -11,6 +11,7 @@ import {
   resetSessionManagerForTests,
   sessionEnded,
   sessionMode,
+  sessionSignedOut,
   startSessionManager,
 } from "../session-manager";
 
@@ -49,7 +50,7 @@ function serve(replies: Record<string, Reply[]>) {
   return calls;
 }
 
-const renewals = (calls: { path: string }[]) => calls.filter((call) => call.path === "/auth/refresh");
+const renewals = <T extends { path: string }>(calls: T[]) => calls.filter((call) => call.path === "/auth/refresh");
 
 function clearCookies() {
   for (const part of document.cookie.split(";")) {
@@ -107,6 +108,37 @@ describe("the value echoed against cross-site requests", () => {
     expect(csrfToken()).toBe("old");
     document.cookie = "cc_csrf=bound; path=/";
     expect(csrfToken()).toBe("bound");
+  });
+});
+
+describe("a page that cannot read the cookie (served from another host than the API)", () => {
+  it("uses the value the server reports with a sign-in", () => {
+    adoptSession({ ...STATE, csrf_token: "reported" });
+    expect(csrfToken()).toBe("reported");
+  });
+
+  it("asks for the value when a signed-in page loads without one", async () => {
+    const calls = serve({
+      "/auth/session": [{ status: 200, body: { session: STATE } }],
+      "/auth/csrf": [{ status: 200, body: { csrf_token: "asked" } }],
+    });
+    expect(await sessionMode()).toBe("renewable");
+    expect(calls.map((call) => call.path)).toEqual(["/auth/session", "/auth/csrf"]);
+    expect(csrfToken()).toBe("asked");
+  });
+
+  it("takes the new value from a renewal and sends it with the next one", async () => {
+    const calls = serve({ "/auth/refresh": [{ status: 200, body: { ...STATE, csrf_token: "renewed" } }] });
+    await renewSession();
+    vi.setSystemTime(new Date("2026-12-25T10:09:00Z"));
+    await renewSession();
+    expect(renewals(calls)[1].headers["X-CSRF-Token"]).toBe("renewed");
+  });
+
+  it("forgets the value at sign-out", () => {
+    adoptSession({ ...STATE, csrf_token: "reported" });
+    sessionSignedOut();
+    expect(csrfToken()).toBeNull();
   });
 });
 
@@ -206,6 +238,17 @@ describe("renewing", () => {
     expect(sessionEnded()?.message).toContain(phrase);
     expect(heard).toHaveLength(1);
     window.removeEventListener(SESSION_ENDED_EVENT, listener);
+  });
+
+  it("keeps the first reason and does not ask the server again once the session has ended", async () => {
+    const calls = serve({
+      "/auth/refresh": [{ status: 401, body: { code: "reuse_detected" } }, { status: 401, body: { code: "no_session" } }],
+    });
+    await renewSession();
+    const again = await renewSession();
+    expect(again).toMatchObject({ status: "ended", code: "reuse_detected" });
+    expect(sessionEnded()?.code).toBe("reuse_detected");
+    expect(renewals(calls)).toHaveLength(1);
   });
 
   it("stops renewing once the session has ended", async () => {

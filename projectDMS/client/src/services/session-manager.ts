@@ -45,6 +45,8 @@ export interface SessionState {
   idle_expires_at: string;
   absolute_expires_at: string;
   server_time: string;
+  /** Given whenever the server issues a new CSRF value. */
+  csrf_token?: string | null;
 }
 
 export interface SessionEndedDetail {
@@ -118,7 +120,18 @@ function readCookie(name: string): string | null {
 
 /** The session-bound CSRF cookie, under the name the connection allows. */
 export function sessionCsrfToken(): string | null {
-  return readCookie("__Host-cc_csrf") || readCookie("cc_csrf");
+  return readCookie("__Host-cc_csrf") || readCookie("cc_csrf") || issuedCsrfToken;
+}
+
+/**
+ * The CSRF value as the server last reported it. A page served from another
+ * host of this site than the API cannot read the cookie that carries it, so
+ * the value is also kept here, in memory only, for as long as the page lives.
+ */
+let issuedCsrfToken: string | null = null;
+
+function rememberCsrfToken(value: string | null | undefined): void {
+  if (value) issuedCsrfToken = value;
 }
 
 /** The CSRF value to echo on a changing request, whichever scheme set it. */
@@ -174,8 +187,10 @@ function scheduleRenewal(accessExpiresInSeconds: number): void {
 function markEnded(code: SessionEndCode, message: string, broadcast: boolean): void {
   clearRenewTimer();
   const first = ended === null;
-  ended = { code, message };
-  if (broadcast) post({ type: "ended", code, message });
+  // The first reason is the real one. A later attempt only finds the cookies
+  // gone and would replace "ended for your security" with "not signed in".
+  if (first) ended = { code, message };
+  if (broadcast && first) post({ type: "ended", code, message });
   if (first && hasWindow()) {
     window.dispatchEvent(new CustomEvent<SessionEndedDetail>(SESSION_ENDED_EVENT, { detail: ended }));
   }
@@ -253,6 +268,7 @@ export async function sessionMode(): Promise<SessionMode> {
         const body = await readJson<{ session?: SessionState }>(response);
         if (body?.session?.session_id) {
           mode = "renewable";
+          if (!sessionCsrfToken()) await fetchCsrfToken();
           // A reading of the state, not a renewal: other tabs are not told.
           if (Date.now() - lastRenewedAt >= SHARED_RENEWAL_MS) scheduleRenewal(body.session.access_expires_in);
         } else {
@@ -273,8 +289,19 @@ export async function sessionMode(): Promise<SessionMode> {
   }
 }
 
+/** Ask for this session's CSRF value when the page cannot read it from the cookie. */
+async function fetchCsrfToken(): Promise<void> {
+  try {
+    const response = await request("/auth/csrf", { method: "GET" }, RENEW_TIMEOUT_MS);
+    if (response.ok) rememberCsrfToken((await readJson<{ csrf_token?: string }>(response))?.csrf_token);
+  } catch {
+    // The next sign-in or renewal reports it again.
+  }
+}
+
 /** Start the renewal clock from a state the server has just reported. */
 export function adoptSession(state: SessionState): void {
+  rememberCsrfToken(state.csrf_token);
   mode = "renewable";
   lastActivityAt = Date.now();
   markRenewed(state.access_expires_in, Date.now(), true);
@@ -310,6 +337,7 @@ async function renewOnce(): Promise<RenewalOutcome> {
 
   if (response.ok) {
     const state = await readJson<SessionState>(response);
+    rememberCsrfToken(state?.csrf_token);
     mode = "renewable";
     markRenewed(state?.access_expires_in ?? 0, Date.now(), true);
     return { status: "renewed" };
@@ -337,6 +365,9 @@ async function renewOnce(): Promise<RenewalOutcome> {
  */
 export function renewSession(): Promise<RenewalOutcome> {
   if (renewalInFlight) return renewalInFlight;
+  // Over is over until the person signs in again; asking the server once more
+  // cannot bring the session back.
+  if (ended) return Promise.resolve({ status: "ended", ...ended });
   const flight: Promise<RenewalOutcome> = (async () => {
     try {
       const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
@@ -364,6 +395,8 @@ export function renewSession(): Promise<RenewalOutcome> {
 /** After a deliberate sign-out: stop renewing and tell the other tabs. */
 export function sessionSignedOut(): void {
   clearRenewTimer();
+  ended = null;
+  issuedCsrfToken = null;
   lastRenewedAt = 0;
   lastOutcome = null;
   post({ type: "ended", code: "no_session", message: END_MESSAGES.no_session });
@@ -395,6 +428,7 @@ export function resetSessionManagerForTests(): void {
   channel = null;
   started = false;
   mode = "unknown";
+  issuedCsrfToken = null;
   modeInFlight = null;
   renewalInFlight = null;
   lastActivityAt = Date.now();

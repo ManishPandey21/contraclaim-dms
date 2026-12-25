@@ -231,7 +231,7 @@ async def test_a_used_token_presented_later_ends_the_session():
         assert record["revoked_reason"] == "reuse_detected"
         assert record["revoked_at"] == clock.now
         # The newest token dies with the session.
-        assert await _refused(service, second.refresh_token) == "session_revoked"
+        assert await _refused(service, second.refresh_token) == "reuse_detected"
 
 
 async def test_the_previous_token_is_honoured_once_within_the_retry_window():
@@ -297,7 +297,7 @@ async def test_theft_inside_the_retry_window_is_still_detected_on_the_next_refre
         clock.advance(minutes=8)
 
         assert await _refused(service, legitimate.refresh_token) == "reuse_detected"
-        assert await _refused(service, attacker.refresh_token) == "session_revoked"
+        assert await _refused(service, attacker.refresh_token) == "reuse_detected"
 
 
 async def test_a_guessed_token_is_refused_without_ending_the_session():

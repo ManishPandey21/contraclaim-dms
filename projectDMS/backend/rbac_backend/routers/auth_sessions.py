@@ -75,6 +75,10 @@ class SessionState(BaseModel):
     idle_expires_at: datetime
     absolute_expires_at: datetime
     server_time: datetime
+    #: The value to send back in ``X-CSRF-Token``, given whenever a new one is
+    #: issued. The cookie carries it too, but a page served from another host
+    #: of this site than the API cannot read that cookie.
+    csrf_token: Optional[str] = None
 
 
 class SessionLoginResponse(BaseModel):
@@ -126,8 +130,11 @@ def tier_limits(tier: str) -> tuple[int, int]:
     return int(settings.AUTH_SESSION_IDLE_SECONDS), int(settings.AUTH_SESSION_ABSOLUTE_SECONDS)
 
 
-def _state(record: Dict[str, Any], session_id: str, now: datetime) -> SessionState:
+def _state(
+    record: Dict[str, Any], session_id: str, now: datetime, *, csrf_token: Optional[str] = None
+) -> SessionState:
     return SessionState(
+        csrf_token=csrf_token,
         session_id=session_id,
         tier=record["tier"],
         access_expires_in=access_ttl_seconds(),
@@ -206,7 +213,7 @@ async def open_session(db, document: Dict[str, Any], request: Request, response:
         absolute_lifetime_seconds=absolute_seconds,
     )
     now = utc_now()
-    set_session_cookies(
+    request.state.issued_csrf_token = set_session_cookies(
         response,
         session_id=issued.session_id,
         access_token=issue_access_token(user_id=user_id, session_id=issued.session_id, credential_version=generation),
@@ -263,7 +270,9 @@ async def login(
     )
     return SessionLoginResponse(
         user=await controller._build_user_response(user),
-        session=_state(issued.record, issued.session_id, now),
+        session=_state(
+            issued.record, issued.session_id, now, csrf_token=getattr(request.state, "issued_csrf_token", None)
+        ),
     )
 
 
@@ -338,7 +347,7 @@ async def refresh(
 
     # The rotation is done: from here nothing may turn this into a failure, or
     # the browser would be left without the token the server has just issued.
-    set_session_cookies(
+    csrf_token = set_session_cookies(
         response,
         session_id=session_id,
         access_token=issue_access_token(
@@ -350,7 +359,7 @@ async def refresh(
         now=now,
     )
     await _audit(controller, "token_refresh", user_id, "Session renewed", resource_id=session_id, client_ip=client_ip)
-    return _state(issued.record, session_id, now)
+    return _state(issued.record, session_id, now, csrf_token=csrf_token)
 
 
 @router.post("/logout", dependencies=[Depends(require_renewable_sessions)])

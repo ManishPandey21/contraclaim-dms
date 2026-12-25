@@ -358,6 +358,20 @@ async def test_renewal_needs_no_access_token_and_replaces_both_tokens(monkeypatc
         assert (await browser.get("/api/auth/session")).status_code == 200
 
 
+async def test_sign_in_and_renewal_report_the_csrf_value_for_a_page_that_cannot_read_the_cookie(monkeypatch) -> None:
+    """A page on another host of the site than the API cannot read the API's cookies."""
+    async with _application(monkeypatch) as harness, harness.browser() as browser:
+        signed_in = (await harness.sign_in(browser)).json()["session"]["csrf_token"]
+        assert signed_in and signed_in == browser.cookies.get(CSRF_COOKIE)
+
+        renewed = await browser.post("/api/auth/refresh", headers={"X-CSRF-Token": signed_in})
+        assert renewed.status_code == 200, renewed.text
+        assert renewed.json()["csrf_token"] == browser.cookies.get(CSRF_COOKIE)
+
+        # Reading the session reports no value: only issuing one does.
+        assert (await browser.get("/api/auth/session")).json()["session"]["csrf_token"] is None
+
+
 async def test_renewal_without_the_csrf_token_is_refused_even_with_no_access_cookie(monkeypatch) -> None:
     async with _application(monkeypatch) as harness, harness.browser() as browser:
         await harness.sign_in(browser)
@@ -484,7 +498,7 @@ async def test_a_refresh_token_used_twice_ends_the_session_for_every_holder(monk
         assert record["revoked_reason"] == "reuse_detected"
         # The rightful browser's newer tokens are dead too, at once.
         assert (await browser.get("/api/me")).status_code == 401
-        assert (await _renew(browser)).json()["code"] == "session_revoked"
+        assert (await _renew(browser)).json()["code"] == "reuse_detected"
         assert harness.audit.of("refresh_token_reuse"), "the reuse was not recorded"
 
 

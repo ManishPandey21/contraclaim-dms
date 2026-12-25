@@ -51,8 +51,8 @@ def set_session_cookies(
     refresh_token: str,
     absolute_expires_at: datetime,
     now: datetime,
-) -> None:
-    """Set the three cookies. None outlives the session's absolute limit."""
+) -> str:
+    """Set the three cookies and return the CSRF value. None outlives the session's absolute limit."""
     session_seconds = _seconds_until(absolute_expires_at, now)
     common = dict(httponly=True, secure=_secure(), samesite="lax")
     response.set_cookie(
@@ -69,7 +69,7 @@ def set_session_cookies(
         path=REFRESH_COOKIE_PATH,
         **common,
     )
-    set_session_csrf_cookie(response, session_id, session_seconds)
+    return set_session_csrf_cookie(response, session_id, session_seconds)
 
 
 def clear_session_cookies(response: Response, *, legacy_name: Optional[str] = None) -> None:

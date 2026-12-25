@@ -554,3 +554,24 @@ def test_security_pinned_packages_agree_across_requirements_files(package: str) 
         f"{pinned}. An advisory fixed in one file leaves the others installable "
         f"at the vulnerable version, and only backend/rbac_backend is scanned"
     )
+
+
+def test_csp_connect_src_names_the_hosts_the_application_calls() -> None:
+    """Script on the page may send data only to the application and its file store."""
+    text = HTTPD_CONF.read_text(encoding="utf-8")
+    match = re.search(r"connect-src\s+([^;]+);", text)
+    assert match, "httpd.conf CSP must declare connect-src explicitly"
+    sources = match.group(1).split()
+    for scheme_only in ("https:", "wss:", "http:", "ws:", "*", "data:"):
+        assert scheme_only not in sources, (
+            f"connect-src must not allow {scheme_only} (script on the page could "
+            "then send what it reads to any host)"
+        )
+    assert "'self'" in sources
+    # web.contraclaim.com calls the API on its own hostname.
+    assert "https://api.contraclaim.com" in sources
+    # Presigned file URLs are fetched from the bucket's global or regional host.
+    assert "https://*.s3.amazonaws.com" in sources
+    assert "https://*.s3.ap-south-1.amazonaws.com" in sources
+    for source in sources:
+        assert source == "'self'" or source.startswith(("https://", "wss://")), source

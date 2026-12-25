@@ -75,6 +75,15 @@ _PUBLIC_FIELDS = (
 )
 
 
+#: What the holder of an ended session is told, by the reason it was ended.
+_REVOCATION_CODES = {
+    "reuse_detected": "reuse_detected",
+    "password_changed": "credentials_changed",
+    "password_reset": "credentials_changed",
+    "account_inactive": "account_inactive",
+}
+
+
 class SessionRefused(Exception):
     """A refresh was refused. ``code`` says why, in the API's own vocabulary."""
 
@@ -279,7 +288,10 @@ class SessionService:
             # the session: the session id is not a secret.
             return "invalid_token"
         if record.get("revoked_at") is not None:
-            return "session_revoked"
+            # Only someone holding a token this session issued gets this far,
+            # so they may be told why it ended: the person whose session was
+            # ended for their security should hear that, not a bare "ended".
+            return _REVOCATION_CODES.get(str(record.get("revoked_reason") or ""), "session_revoked")
         if presented != record.get("refresh_digest"):
             await self._revoke(session_id, "reuse_detected", None, now)
             return "reuse_detected"
