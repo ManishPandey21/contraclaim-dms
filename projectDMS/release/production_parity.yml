@@ -495,3 +495,13 @@ backport_ledger:
     status: complete
     completed_by: c38d64a81e2eb4e24ecdc48e775e5974f0eba699
     evidence: "54ed8710 is the merge of #219 into release/contraclaim-rc1 (promoted 2026-12-25T02:18:40+05:30); #220 merged it into main"
+  # The evening release of 25 December 2026. The entry lands before the tag is
+  # created, because the gate reads the ledger from the base branch. Tag name
+  # approved by the owner on 2026-12-25.
+  - release_tag: prod-login-keydates-library-2026-12-25
+    production_sha: 3d2ae2667635ab7482be16c36c0ccebf9c22b5ca
+    backport_pr: "#229"
+    owner: ManishPandey21
+    status: complete
+    completed_by: 0bf4e0a5fa4e9ed7247c1f7783797b4a59624c4f
+    evidence: "3d2ae266 is the merge of #228 into release/contraclaim-rc1 (promoted 2026-12-25T20:25:24+05:30); #229 merged it into main"
