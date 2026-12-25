@@ -209,3 +209,14 @@ async def test_accepting_twice_in_the_same_organisation_keeps_one_record():
     assert first["_id"] == second["_id"]
     assert len(db.security_terms_acceptances.docs) == 1
     assert db.security_terms_acceptances.docs[first["_id"]]["ip_address"] == "203.0.113.8"
+
+
+def test_the_recorded_address_is_the_one_the_server_resolved():
+    from rbac_backend.routers.security_terms import _client_ip
+
+    request = SimpleNamespace(
+        headers={"x-forwarded-for": "198.51.100.1, 203.0.113.7"},
+        client=SimpleNamespace(host="203.0.113.7"),
+    )
+    assert _client_ip(request) == "203.0.113.7"
+    assert _client_ip(SimpleNamespace(headers={}, client=None)) is None
