@@ -70,7 +70,7 @@ Since the fix:
   (`retry_block_reason`); a failed check marks the row `skipped` with one of
   `recipient_removed`, `notification_expired`, `recipient_inactive`,
   `recipient_out_of_scope`, `resource_missing`, `reminder_obsolete` (the
-  key date was achieved or moved, the guarantee released, the policy renewed,
+  key date was achieved or moved, or an EOT became pending before the final reminder, the guarantee released, the policy renewed,
   the claim closed: the scanner's own rule no longer fires that reminder) or
   `preference_disabled`. The in-app notification is not changed.
 
@@ -142,9 +142,44 @@ the alert is held for the current assignee, and that user is active with an emai
 address. Each requeue writes an `assignment_alert.requeue` audit event. Requeued
 alerts are spaced 30 seconds apart.
 
-Failed **notification** emails (`notification_delivery_logs`) are single-attempt
-and are not requeued. Their in-app notifications exist, and key-date reminders
-recur daily.
+Failed **notification** emails (`notification_delivery_logs`) are not requeued
+once their retry window has passed. Their in-app notifications exist. A key-date
+reminder does **not** recur: each stage is sent once (next section), so a stage
+whose email expired during an outage is not sent again.
+
+## Key Date reminder schedule
+
+The daily scan (08:15 UTC, `key_date_service.scan_key_date_notifications`)
+sends at most seven reminders for one key date, counted from the date in force
+(the approved revised date, else the original), and none once the date is
+achieved:
+
+| Stage | When | Content |
+| --- | --- | --- |
+| `T-60`, `T-30`, `T-15` | 60, 30 and 15 days before | Key date approaching |
+| `T-0` | On the day | Key date due today |
+| `T+15` | 15 days after | Overdue, not achieved |
+| `T+30` | 30 days after | Overdue; asks the recipient to initiate or confirm the Extension of Time (EOT) process |
+| `T+60` | 60 days after | EOT check: one final reminder, only if no EOT is pending. Nothing is sent after this stage |
+
+* "EOT pending" means the milestone's `eot_status` is `submitted` or
+  `under_review`, or a project-level EOT submission covering the key date is
+  `submitted` or `locked` and not yet covered by a frozen determination. An
+  approved EOT is already inside the date in force and does not count; a
+  draft, rejected or withdrawn one does not count either.
+* One row per (milestone, stage, key date in force) in
+  `key_date_notifications` (`_id` `keydate:<id>:<stage>:<key date>`), written
+  before sending, makes the schedule idempotent across repeated or concurrent
+  scans. A `T+60` that found an EOT pending is recorded with
+  `delivery_status: not_required_eot_pending` and sends nothing.
+* A stage fires only on its own day. If the scan does not run that day the
+  stage is skipped, not sent late, so a deploy or an outage never releases a
+  burst of old reminders. Key dates already more than 60 days overdue when
+  this schedule is deployed receive nothing further.
+* An approved EOT that moves the key date starts a new schedule for the new
+  date.
+* Emails queued by the earlier rule (a notice every day while overdue) are
+  marked `skipped` / `reminder_obsolete` when their retry comes up.
 
 ## Scanner stopped
 
