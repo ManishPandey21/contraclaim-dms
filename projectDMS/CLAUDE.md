@@ -231,8 +231,8 @@ Production is `contraclaim.com` (SSH alias `contraclaim`), checkout
   the contract screens. The Document Library list, its export, document search and the letter
   reports exclude it through `contract_source.general_library_only` /
   `NOT_A_CONTRACT_UPLOAD`; a new general listing over `db.documents` must do the same. The
-  link picker (`/document-search`) offers contract volumes only when `uploadType=contract` is
-  asked for. The general upload cannot create a contract row and a metadata edit cannot change
+  link picker (`/document-search`) is not the library and still offers contract volumes as
+  linkable evidence. The general upload cannot create a contract row and a metadata edit cannot change
   the type into or out of `contract` (`refuse_contract_type_in_general_workflow`). The
   dashboard deliberately still counts contracts in `totalDocuments` (not in `totalLetters`).
 - Arbitration LangGraph engine is code-complete but intentionally **not primary**:

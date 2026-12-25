@@ -99,18 +99,11 @@ def test_list_documents_does_not_serve_contracts_to_a_plain_caller_who_names_the
     assert NOT_A_CONTRACT_UPLOAD in listed["$and"]
 
 
-def test_only_the_opted_in_caller_naming_the_contract_type_gets_contracts(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    listed = _listed_filter(monkeypatch, {"uploadType": "contract"}, contract_uploads_on_request=True)
+def test_the_link_picker_alone_is_not_restricted(monkeypatch: pytest.MonkeyPatch) -> None:
+    listed = _listed_filter(monkeypatch, {"organization_id": "org"}, include_contract_uploads=True)
+    assert "uploadType" not in listed and "$and" not in listed
+    listed = _listed_filter(monkeypatch, {"uploadType": "contract"}, include_contract_uploads=True)
     assert listed["uploadType"] == "contract" and "$and" not in listed
-    # Opting in without naming the type, or with a pattern, changes nothing.
-    assert _listed_filter(monkeypatch, {}, contract_uploads_on_request=True)["uploadType"] == (
-        NOT_A_CONTRACT_UPLOAD["uploadType"]
-    )
-    pattern = {"$regex": "contract", "$options": "i"}
-    listed = _listed_filter(monkeypatch, {"uploadType": pattern}, contract_uploads_on_request=True)
-    assert NOT_A_CONTRACT_UPLOAD in listed["$and"]
 
 
 @pytest.mark.parametrize("requested", ["contract", "Contract", " CONTRACT "])

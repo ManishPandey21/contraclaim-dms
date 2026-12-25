@@ -1917,9 +1917,9 @@ async def controller_list_documents(
         documents, total_count = await self.document_service.list_documents(
             authorized_query,
             pagination,
-            # Only the link picker may ask for contract volumes, and only by
-            # naming the contract type; the Document Library never lists them.
-            contract_uploads_on_request=bool(filters.get("linkable_only")),
+            # The link picker offers every linkable Document, contract volumes
+            # included; the Document Library never lists a contract upload.
+            include_contract_uploads=bool(filters.get("linkable_only")),
         )
 
         enriched_documents: List[Document] = []

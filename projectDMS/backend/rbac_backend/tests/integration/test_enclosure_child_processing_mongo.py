@@ -1681,10 +1681,6 @@ def test_contract_upload_is_not_listed_searched_or_offered_in_the_document_libra
                 page = _ok(await env.client.get("/api/documents", params=params, headers=headers))
                 assert volume_id not in {_rid(row) for row in page["documents"]}, params
 
-            # The link picker offers correspondence by default ...
-            picker = _ok(await env.client.get("/api/document-search", params={"q": "KNPCC-05"}, headers=headers))
-            assert volume_id not in {_rid(row) for row in picker["documents"]}
-
             await env.db.documents.create_index([("$**", "text")])
             advanced = _ok(await env.client.get("/api/search/documents", params={"q": "KNPCC-05"}, headers=headers))
             assert volume_id not in str(advanced)
@@ -1698,11 +1694,9 @@ def test_contract_upload_is_not_listed_searched_or_offered_in_the_document_libra
     _run(scenario())
 
 
-def test_link_picker_lists_contract_volumes_only_when_the_contract_type_is_asked_for(
-    monkeypatch, tmp_path
-) -> None:
-    """Contract volumes stay reachable for authorised linking: the picker's
-    "Contract" choice names the type, and only then are they offered."""
+def test_link_picker_still_offers_contract_volumes_as_evidence(monkeypatch, tmp_path) -> None:
+    """Contract volumes stay reachable for authorised linking: the picker is not
+    the Document Library and offers every linkable Document, as before."""
 
     async def scenario() -> None:
         async with _env(monkeypatch, tmp_path) as env:
@@ -1712,6 +1706,9 @@ def test_link_picker_lists_contract_volumes_only_when_the_contract_type_is_asked
                 await env.client.get("/api/document-search", params={"uploadType": "contract"}, headers=headers)
             )
             assert volume_id in {_rid(row) for row in asked["documents"]}
+            everything = _ok(await env.client.get("/api/document-search", headers=headers))
+            offered = {_rid(row) for row in everything["documents"]}
+            assert volume_id in offered and DOC_IN_ID in offered
             # ... and nothing but contract volumes (the seed carries one more).
             assert {row["uploadType"] for row in asked["documents"]} == {"contract"}
 
