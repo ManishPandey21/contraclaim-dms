@@ -226,6 +226,15 @@ Production is `contraclaim.com` (SSH alias `contraclaim`), checkout
   make a gate green — that is exactly what hid the 2026-09-25 staging NO-GO. An applicable
   instrument that is not projection-current answers evidence `409 projection_not_current`,
   never `valid_empty`.
+- **Two libraries, one `documents` collection.** A Contract Upload row carries
+  `uploadType: "contract"` and is listed only by the contract library (`/contracts/list`) and
+  the contract screens. The Document Library list, its export, document search and the letter
+  reports exclude it through `contract_source.general_library_only` /
+  `NOT_A_CONTRACT_UPLOAD`; a new general listing over `db.documents` must do the same. The
+  link picker (`/document-search`) offers contract volumes only when `uploadType=contract` is
+  asked for. The general upload cannot create a contract row and a metadata edit cannot change
+  the type into or out of `contract` (`refuse_contract_type_in_general_workflow`). The
+  dashboard deliberately still counts contracts in `totalDocuments` (not in `totalLetters`).
 - Arbitration LangGraph engine is code-complete but intentionally **not primary**:
   `ARBITRATION_ENGINE_DEFAULT=arbitration_v2`, `ROLLOUT_MODE=off`,
   `PRODUCTION_ACCEPTED=false`. Flipping to primary requires the acceptance receipt chain.

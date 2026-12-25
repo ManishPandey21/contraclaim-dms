@@ -1624,3 +1624,171 @@ def test_intake_latency_is_measured(monkeypatch, tmp_path, capsys) -> None:
     with capsys.disabled():
         print(f"\n[PR B intake latency] {measured}")
     assert measured["gate_ms_median"] < measured["upload_create_ms_median"]
+
+
+# --------------------------------------------------------------------------- #
+# Contract uploads stay out of the general Document Library
+# --------------------------------------------------------------------------- #
+
+#: Stored spellings the Document model accepts for the contract upload type,
+#: plus padding (``is_contract_upload`` tolerates it).
+CONTRACT_TYPE_SPELLINGS = ["contract", "Contract", "CONTRACT", " contract "]
+
+
+async def _seed_contract_volume(env: Env, upload_type: str = "contract", **extra: Any) -> str:
+    """A row as ``ContractService.create_contract_document`` writes it."""
+    letter = await env.db.documents.find_one({"_id": DOC_IN})
+    volume = {
+        **letter,
+        "_id": ObjectId(),
+        "uploadType": upload_type,
+        "filename": "KNPCC-05 Vol-2 GCC & SCC.pdf",
+        "subject": "KNPCC-05 Vol-2 GCC & SCC.pdf",
+        "name": "KNPCC-05 Vol-2 GCC & SCC.pdf",
+        "status": "Received",
+        "contract_upload_id": uuid.uuid4().hex,
+        "contract_categories": [],
+        **extra,
+    }
+    for key in ("letterNo", "letterNoNormalized", "from", "to"):
+        volume.pop(key, None)
+    await env.db.documents.insert_one(volume)
+    return str(volume["_id"])
+
+
+@pytest.mark.parametrize("upload_type", CONTRACT_TYPE_SPELLINGS)
+def test_contract_upload_is_not_listed_searched_or_offered_in_the_document_library(
+    monkeypatch, tmp_path, upload_type
+) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch, tmp_path) as env:
+            headers = env.headers("org_admin")
+            before = _ok(await env.client.get("/api/documents", headers=headers))
+            volume_id = await _seed_contract_volume(env, upload_type)
+
+            library = _ok(await env.client.get("/api/documents", headers=headers))
+            ids = {_rid(row) for row in library["documents"]}
+            assert DOC_IN_ID in ids and volume_id not in ids
+            assert library["total"] == before["total"], "the total must not count the contract volume"
+
+            # Neither a search by its name nor any filter value reopens the library.
+            for params in (
+                {"search": "KNPCC-05"},
+                {"uploadType": "contract"},
+                {"uploadType": "outgoing"},
+                {"uploadType": "correspondence"},
+            ):
+                page = _ok(await env.client.get("/api/documents", params=params, headers=headers))
+                assert volume_id not in {_rid(row) for row in page["documents"]}, params
+
+            # The link picker offers correspondence by default ...
+            picker = _ok(await env.client.get("/api/document-search", params={"q": "KNPCC-05"}, headers=headers))
+            assert volume_id not in {_rid(row) for row in picker["documents"]}
+
+            await env.db.documents.create_index([("$**", "text")])
+            advanced = _ok(await env.client.get("/api/search/documents", params={"q": "KNPCC-05"}, headers=headers))
+            assert volume_id not in str(advanced)
+            control = _ok(await env.client.get("/api/search/documents", headers=headers))
+            assert DOC_IN_ID in str(control), control  # positive control: the search lists letters
+            suggestions = _ok(
+                await env.client.get("/api/search/suggestions", params={"q": "KNPCC"}, headers=headers)
+            )
+            assert "KNPCC-05" not in str(suggestions)
+
+    _run(scenario())
+
+
+def test_link_picker_lists_contract_volumes_only_when_the_contract_type_is_asked_for(
+    monkeypatch, tmp_path
+) -> None:
+    """Contract volumes stay reachable for authorised linking: the picker's
+    "Contract" choice names the type, and only then are they offered."""
+
+    async def scenario() -> None:
+        async with _env(monkeypatch, tmp_path) as env:
+            headers = env.headers("org_admin")
+            volume_id = await _seed_contract_volume(env)
+            asked = _ok(
+                await env.client.get("/api/document-search", params={"uploadType": "contract"}, headers=headers)
+            )
+            assert volume_id in {_rid(row) for row in asked["documents"]}
+            # ... and nothing but contract volumes (the seed carries one more).
+            assert {row["uploadType"] for row in asked["documents"]} == {"contract"}
+
+    _run(scenario())
+
+
+def test_export_and_reports_do_not_count_contract_uploads(monkeypatch, tmp_path) -> None:
+    async def scenario() -> None:
+        from rbac_backend.services.document_service import DocumentService
+
+        async with _env(monkeypatch, tmp_path) as env:
+            headers = env.headers("org_admin")
+            reports = ["letter-status", "letter-received", "letter-by-tags", "document-activity"]
+            reports_before = {
+                report: _ok(
+                    await env.client.post(
+                        "/api/reports/preview", json={"reportId": report, "projectId": PROJ_A1}, headers=headers
+                    )
+                )
+                for report in reports
+            }
+            volume_id = await _seed_contract_volume(env)
+
+            for report in reports:
+                after = _ok(
+                    await env.client.post(
+                        "/api/reports/preview", json={"reportId": report, "projectId": PROJ_A1}, headers=headers
+                    )
+                )
+                assert reports_before[report]["rows"], "positive control: the report lists the seeded letters"
+                assert len(after["rows"]) == len(reports_before[report]["rows"]), report
+                assert _unordered(after["metrics"]) == _unordered(reports_before[report]["metrics"]), report
+                assert "KNPCC-05" not in str(after), report
+
+            served: List[str] = []
+            real_list = DocumentService.list_documents
+
+            async def recording(self: Any, query: Dict[str, Any], pagination: Dict[str, int], **kwargs: Any) -> Any:
+                items, total = await real_list(self, query, pagination, **kwargs)
+                served.extend(str(doc.id) for doc in items)
+                return items, total
+
+            monkeypatch.setattr(DocumentService, "list_documents", recording)
+            for params in ({}, {"uploadType": "contract"}):
+                exported = await env.client.get("/api/documents/export", params=params, headers=headers)
+                assert exported.status_code == 200, exported.text[:300]
+            assert DOC_IN_ID in served and volume_id not in served
+
+    _run(scenario())
+
+
+def test_metadata_edit_cannot_move_a_document_between_the_two_libraries(monkeypatch, tmp_path) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch, tmp_path) as env:
+            headers = env.headers("org_admin")
+            volume_id = await _seed_contract_volume(env)
+
+            # A contract volume cannot be edited into correspondence ...
+            refused = await env.client.put(
+                f"/api/documents/{volume_id}", json={"uploadType": "outgoing"}, headers=headers
+            )
+            assert refused.status_code == 422, refused.text
+            stored = await env.db.documents.find_one({"_id": ObjectId(volume_id)})
+            assert stored["uploadType"] == "contract"
+
+            # ... nor a letter into a contract ...
+            refused = await env.client.put(
+                f"/api/documents/{DOC_IN_ID}", json={"uploadType": "contract"}, headers=headers
+            )
+            assert refused.status_code == 422, refused.text
+            assert (await env.db.documents.find_one({"_id": DOC_IN}))["uploadType"] == "incoming"
+
+            # ... while a letter's direction stays editable.
+            allowed = await env.client.put(
+                f"/api/documents/{DOC_IN_ID}", json={"uploadType": "outgoing"}, headers=headers
+            )
+            assert allowed.status_code == 200, allowed.text
+            assert (await env.db.documents.find_one({"_id": DOC_IN}))["uploadType"] == "outgoing"
+
+    _run(scenario())

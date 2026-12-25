@@ -18,6 +18,7 @@ from ..models.report import (
     ReportRequest,
 )
 from .child_document_service import TOP_LEVEL_DOCUMENTS
+from .contract_source import NOT_A_CONTRACT_UPLOAD
 
 logger = logging.getLogger(__name__)
 
@@ -277,7 +278,7 @@ class ReportService:
             requested_project_id=request.project_id,
         )
         match = self._combine_clauses(
-            [self._combine_clauses(match_clauses), scope_clause, dict(TOP_LEVEL_DOCUMENTS)]
+            [self._combine_clauses(match_clauses), scope_clause, dict(TOP_LEVEL_DOCUMENTS), dict(NOT_A_CONTRACT_UPLOAD)]
         )
         status_values = [s for s in (request.statuses or []) if s]
         if status_values:
@@ -392,7 +393,7 @@ class ReportService:
             requested_project_id=request.project_id,
         )
         match = self._combine_clauses(
-            [self._combine_clauses(match_clauses), scope_clause, dict(TOP_LEVEL_DOCUMENTS)]
+            [self._combine_clauses(match_clauses), scope_clause, dict(TOP_LEVEL_DOCUMENTS), dict(NOT_A_CONTRACT_UPLOAD)]
         )
         if request.direction and request.direction.lower() in ("incoming", "outgoing"):
             direction_value = request.direction.lower()
@@ -501,7 +502,7 @@ class ReportService:
             requested_project_id=request.project_id,
         )
         base_match = self._combine_clauses(
-            [self._combine_clauses(match_clauses), scope_clause, dict(TOP_LEVEL_DOCUMENTS)]
+            [self._combine_clauses(match_clauses), scope_clause, dict(TOP_LEVEL_DOCUMENTS), dict(NOT_A_CONTRACT_UPLOAD)]
         )
 
         tag_values = [t for t in (request.tags or []) if t]
@@ -962,6 +963,7 @@ class ReportService:
                     current_user=current_user,
                 ),
                 dict(TOP_LEVEL_DOCUMENTS),
+                dict(NOT_A_CONTRACT_UPLOAD),
             ]
         )
         status_breakdown = await db.documents.aggregate(
