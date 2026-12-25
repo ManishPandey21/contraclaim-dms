@@ -30,11 +30,8 @@ async def _require_terms_admin(current_user: CurrentUser, db) -> None:
 
 
 def _client_ip(request: Request) -> Optional[str]:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        first = forwarded.split(",", 1)[0].strip()
-        if first:
-            return first
+    # The server resolves the client address from the proxy chain it trusts
+    # (backend/Dockerfile); the header itself is not read here.
     return request.client.host if request.client else None
 
 
