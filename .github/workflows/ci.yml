@@ -173,6 +173,8 @@ jobs:
           # Batched subtag lookup: caller-supplied tag ids must never reach a
           # foreign tag's subtags (real HTTP, Mongo and RBAC).
           TAGS_SUBTAG_BATCH_MONGODB_URI: mongodb://localhost:27018/?replicaSet=rs0&directConnection=true
+          # Clean-up of a retired field on user records (guarded update on real Mongo).
+          USER_RECORDS_MONGODB_URI: mongodb://localhost:27018/?replicaSet=rs0&directConnection=true
           # Release 1.1.1 extraction review: approve/reject, stale-evidence 409s,
           # resolution and post-review publication over real HTTP, Mongo and RBAC.
           EXTRACTION_REVIEW_MONGODB_URI: mongodb://localhost:27018/?replicaSet=rs0&directConnection=true
@@ -244,11 +246,11 @@ jobs:
             backend/rbac_backend/tests/integration/test_contract_source_mutation_mongo.py
             backend/rbac_backend/tests/integration/test_contract_generic_ingestion_isolation_mongo.py
             backend/rbac_backend/tests/integration/test_tags_subtag_batch_mongo.py
+            backend/rbac_backend/tests/integration/test_legacy_password_field_cleanup_mongo.py
             backend/rbac_backend/tests/integration/test_arbitration_permission_receipts_mongo.py
             backend/rbac_backend/tests/integration/test_arbitration_permission_decision_race_mongo.py
             backend/rbac_backend/tests/integration/test_auth_session_store_mongo.py
             backend/rbac_backend/tests/integration/test_auth_session_routes_mongo.py
-            backend/rbac_backend/tests/integration/test_legacy_password_field_cleanup_mongo.py
           )
           python -m pytest -q -rs --junitxml=real-mongo-relationships.xml "${suites[@]}" \
             | tee real-mongo-relationships.log

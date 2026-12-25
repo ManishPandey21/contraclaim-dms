@@ -119,6 +119,13 @@ describe("API base URL configuration", () => {
     }
   });
 
+  it("the page shell sets no API address of its own", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const shell = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
+    expect(shell).not.toContain("__API_BASE_URL__");
+  });
+
   it("axios API instance uses API_BASE_URL", async () => {
     window.__API_BASE_URL__ = "https://api.example.com/api";
     const { api } = await importAxiosApiModule();

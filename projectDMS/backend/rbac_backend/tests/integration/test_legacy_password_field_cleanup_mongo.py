@@ -14,7 +14,7 @@ from motor.motor_asyncio import AsyncIOMotorClient
 from rbac_backend.core.security import get_password_hash, verify_password
 from rbac_backend.scripts.remove_legacy_password_field import run
 
-MONGODB_URI_ENV = "AUTH_SESSION_MONGODB_URI"
+MONGODB_URI_ENV = "USER_RECORDS_MONGODB_URI"
 pytestmark = pytest.mark.integration
 
 LEFTOVER = "leftover-123"  # 12 characters, like the records this is for
