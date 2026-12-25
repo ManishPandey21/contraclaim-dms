@@ -42,7 +42,7 @@ Companion docs: [OPERATIONS.md](OPERATIONS.md) · [AUTHZ.md](AUTHZ.md) ·
 |---|---|
 | **MongoDB** (replica set) | System of record: users, orgs, projects, documents, letters, subscriptions, billing, audit. Tenant-scoped by `organization_id`/`project_id` with compound indexes. |
 | **Qdrant** | Vector store for chunk embeddings (RAG). Mongo `chunks`/`document_vectors` mirror for fallback. |
-| **FalkorDB** | Knowledge graph: letter/clause references and chains. |
+| **FalkorDB** | Knowledge graph in two layers: the contract layer (contract, document, section, clause; written from Contract Upload) and the correspondence layer (letters and their reply/citation links; written from Document Upload). A write for one layer cannot name anything of the other (`services/graph_layers.py`), and every node and relationship carries `graph_layer`. |
 | **Redis** | Sessions, JWT invalidation floor, rate-limit buckets, contract-ingest queue. |
 | **S3** | Immutable file objects (uploads) + offsite backups. |
 

@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional
 
 from .contract_graph_containment import stable_clause_node_id
 from .falkor_graph_service import FalkorGraphService, FalkorGraphError
+from .graph_layers import GraphLayer
 
 logger = logging.getLogger(__name__)
 
@@ -78,7 +79,7 @@ class ContractGraphService:
                 "CREATE INDEX IF NOT EXISTS FOR (c:Clause) ON (c.clause_node_id)",
             ]:
                 try:
-                    self.falkor._execute(cypher, suppress_error_log=True)
+                    self.falkor._execute(cypher, suppress_error_log=True, layer=GraphLayer.CONTRACT_AUTHORITY)
                 except FalkorGraphError as exc:
                     logger.debug("Index creation skipped/failed (%s): %s", cypher, exc)
         except Exception as exc:
@@ -135,14 +136,16 @@ class ContractGraphService:
                 "version": document.version,
                 "organization_id": document.organization_id,
                 "project_id": document.project_id,
+                "graph_layer": GraphLayer.CONTRACT_AUTHORITY.value,
             }
             self.falkor._execute(
                 """
                 MERGE (d:Document {doc_id: $doc_id, organization_id: $organization_id, project_id: $project_id})
-                ON CREATE SET d.title = $title, d.version = $version
-                ON MATCH SET d.title = COALESCE($title, d.title), d.version = COALESCE($version, d.version)
+                ON CREATE SET d.title = $title, d.version = $version, d.graph_layer = $graph_layer
+                ON MATCH SET d.title = COALESCE($title, d.title), d.version = COALESCE($version, d.version), d.graph_layer = $graph_layer
                 """,
                 doc_params,
+                layer=GraphLayer.CONTRACT_AUTHORITY,
             )
 
             # Upsert Section node and edge
@@ -151,20 +154,25 @@ class ContractGraphService:
                 "doc_id": document.doc_id,
                 "organization_id": document.organization_id,
                 "project_id": document.project_id,
+                "graph_layer": GraphLayer.CONTRACT_AUTHORITY.value,
             }
             self.falkor._execute(
                 """
                 MERGE (s:Section {section_id: $section_id, doc_id: $doc_id, organization_id: $organization_id, project_id: $project_id})
+                SET s.graph_layer = $graph_layer
                 """,
                 section_params,
+                layer=GraphLayer.CONTRACT_AUTHORITY,
             )
             self.falkor._execute(
                 """
                 MATCH (d:Document {doc_id: $doc_id, organization_id: $organization_id, project_id: $project_id})
                 MATCH (s:Section {section_id: $section_id, organization_id: $organization_id, project_id: $project_id})
-                MERGE (d)-[:HAS_SECTION]->(s)
+                MERGE (d)-[r:HAS_SECTION]->(s)
+                SET r.graph_layer = $graph_layer
                 """,
                 section_params,
+                layer=GraphLayer.CONTRACT_AUTHORITY,
             )
 
             # Upsert clauses
@@ -188,6 +196,7 @@ class ContractGraphService:
                     "organization_id": document.organization_id,
                     "project_id": document.project_id,
                     "section_id": section_id,
+                    "graph_layer": GraphLayer.CONTRACT_AUTHORITY.value,
                 }
                 self.falkor._execute(
                     """
@@ -198,24 +207,29 @@ class ContractGraphService:
                         c.title = $title,
                         c.text_content = $text_content,
                         c.page_number = $page_number,
-                        c.is_active = $is_active
+                        c.is_active = $is_active,
+                        c.graph_layer = $graph_layer
                     ON MATCH SET
                         c.clause_id = COALESCE($clause_id, c.clause_id),
                         c.clause_number = COALESCE($clause_number, c.clause_number),
                         c.title = COALESCE($title, c.title),
                         c.text_content = COALESCE($text_content, c.text_content),
                         c.page_number = COALESCE($page_number, c.page_number),
-                        c.is_active = COALESCE($is_active, c.is_active)
+                        c.is_active = COALESCE($is_active, c.is_active),
+                        c.graph_layer = $graph_layer
                     """,
                     clause_params,
+                    layer=GraphLayer.CONTRACT_AUTHORITY,
                 )
                 self.falkor._execute(
                     """
                     MATCH (s:Section {section_id: $section_id, organization_id: $organization_id, project_id: $project_id})
                     MATCH (c:Clause {clause_node_id: $clause_node_id, organization_id: $organization_id, project_id: $project_id})
-                    MERGE (s)-[:HAS_CLAUSE]->(c)
+                    MERGE (s)-[r:HAS_CLAUSE]->(c)
+                    SET r.graph_layer = $graph_layer
                     """,
                     clause_params,
+                    layer=GraphLayer.CONTRACT_AUTHORITY,
                 )
 
         except FalkorGraphError as exc:
