@@ -872,7 +872,20 @@ class DocumentService:
             # Fall back to empty update
             return DocumentUpdate()
 
-    async def list_documents(self, query: Dict[str, Any], pagination: Dict[str, Any]) -> tuple[list[Document], int]:
+    async def list_documents(
+        self,
+        query: Dict[str, Any],
+        pagination: Dict[str, Any],
+        *,
+        include_contract_uploads: bool = False,
+    ) -> tuple[list[Document], int]:
+        """List Documents of the general Document Library.
+
+        Contract uploads are not listed here: they belong to the contract
+        library (``ContractService.list_uploads``). ``include_contract_uploads``
+        is for the link picker alone, which offers every linkable Document,
+        contract volumes included, as evidence for a register entry.
+        """
         db = await self._get_db()
         skip = int(pagination.get("skip", 0) or 0)
         limit = int(pagination.get("limit", 50) or 50)
@@ -889,6 +902,10 @@ class DocumentService:
         from .child_document_service import top_level_only
 
         query = top_level_only(query)
+        if not include_contract_uploads:
+            from .contract_source import general_library_only
+
+            query = general_library_only(query)
         raw_items, page = await fetch_paginated(
             db.documents,
             filter=query,

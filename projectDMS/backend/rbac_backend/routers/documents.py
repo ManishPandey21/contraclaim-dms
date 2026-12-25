@@ -53,6 +53,11 @@ from ..services.storage_settings_service import StorageSettingsService
 from ..services.s3_service import S3Service
 from ..services.storage_key_builder import StorageKeyBuilder
 from ..services.file_object_service import FileObjectService
+from ..services.contract_source import (
+    GeneralWorkflowContractTypeRefused,
+    is_contract_upload_type,
+    refuse_contract_type_in_general_workflow,
+)
 from ..services.child_document_service import (
     CHILD_LETTER_IDENTITY_FIELDS,
     ChildDocumentService,
@@ -743,6 +748,9 @@ class DocumentController:
                 # Phase 8: a child's vectors serve retrieval over evidence;
                 # the Document Library search lists top-level documents only.
                 continue
+            if is_contract_upload_type(getattr(document, "uploadType", None)):
+                # A contract upload is searched through the contract library.
+                continue
             await self.policy_service.authorize_document(
                 current_user, Permissions.DOCUMENT_VIEW, document
             )
@@ -830,6 +838,10 @@ class DocumentController:
             # sniffed.
             if not file.filename:
                 raise DocumentError("Missing required fields", status.HTTP_400_BAD_REQUEST)
+            try:
+                refuse_contract_type_in_general_workflow(requested=upload_type, creating=True)
+            except GeneralWorkflowContractTypeRefused as exc:
+                raise DocumentError(str(exc), status.HTTP_422_UNPROCESSABLE_ENTITY) from exc
 
             max_size = max(1, int(settings.GENERAL_UPLOAD_MAX_FILE_SIZE_MB)) * 1024 * 1024
             async with upload_concurrency_limiter.slot(
@@ -1903,7 +1915,11 @@ async def controller_list_documents(
             authorized_query["project_id"] = {"$in": [authorized_query["project_id"], "", None]}
 
         documents, total_count = await self.document_service.list_documents(
-            authorized_query, pagination
+            authorized_query,
+            pagination,
+            # The link picker offers every linkable Document, contract volumes
+            # included; the Document Library never lists a contract upload.
+            include_contract_uploads=bool(filters.get("linkable_only")),
         )
 
         enriched_documents: List[Document] = []
@@ -1969,6 +1985,13 @@ async def controller_update_document(
         update_payload = validated_update.model_dump(
             exclude_unset=True, exclude_none=True
         )
+        try:
+            refuse_contract_type_in_general_workflow(
+                stored=getattr(document, "uploadType", None),
+                requested=update_payload.get("uploadType"),
+            )
+        except GeneralWorkflowContractTypeRefused as exc:
+            raise DocumentError(str(exc), status.HTTP_422_UNPROCESSABLE_ENTITY) from exc
         if is_child_document(document) and any(
             update_payload.get(field) for field in CHILD_LETTER_IDENTITY_FIELDS
         ):
