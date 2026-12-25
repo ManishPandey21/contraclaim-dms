@@ -296,16 +296,27 @@ export const useLetterDrafting = () => {
   );
 
   const approveRun = useCallback(
-    (letterId: string, runId: string) => postAction(letterId, runId, "approve"),
-    [postAction]
+    (letterId: string, runId: string, options?: { stepUpToken?: string }) =>
+      store(
+        requestJson<DraftRunResponse>(`/letters/${letterId}/drafting/runs/${runId}/approve`, {
+          method: "POST",
+          body: "{}",
+          headers: options?.stepUpToken ? { "X-Step-Up-Token": options.stepUpToken } : undefined,
+        })
+      ),
+    [store]
   );
 
   const approveStage = useCallback(
-    (letterId: string, runId: string, payload: ApproveStageRequest) =>
+    (letterId: string, runId: string, payload: ApproveStageRequest, options?: { stepUpToken?: string }) =>
       store(
         requestJson<DraftRunResponse>(
           `/letters/${letterId}/drafting/runs/${runId}/approve-stage`,
-          { method: "POST", body: JSON.stringify(payload) }
+          {
+            method: "POST",
+            body: JSON.stringify(payload),
+            headers: options?.stepUpToken ? { "X-Step-Up-Token": options.stepUpToken } : undefined,
+          }
         )
       ),
     [store]

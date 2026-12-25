@@ -1,3 +1,5 @@
+import { useStepUp } from "@/hooks/useStepUp";
+import { LETTER_FINAL_APPROVAL_ACTION, isStepUpCancelled, runWithStepUp } from "@/services/step-up";
 import { requestErrorText } from "@/services/active-scope";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
@@ -112,6 +114,7 @@ const LetterDraftPage = () => {
     issueRun,
     loading: draftingV2Loading,
   } = useLetterDrafting();
+  const { requestToken, StepUpDialog } = useStepUp();
 
   const letter = useMemo(
     () => letters.find((entry) => entry.id === id),
@@ -593,7 +596,19 @@ const LetterDraftPage = () => {
           title: string;
         }
       > = {
-        approve: { run: approveRun, title: "Draft approved" },
+        // This single button takes whichever stage is next. The server asks
+        // for the password only when that stage is the final one.
+        approve: {
+          run: (letterId, runId) =>
+            runWithStepUp(
+              requestToken,
+              LETTER_FINAL_APPROVAL_ACTION,
+              "Confirm final approval",
+              (stepUpToken) => approveRun(letterId, runId, { stepUpToken }),
+              "Enter your password to give the final approval for this letter."
+            ),
+          title: "Draft approved",
+        },
         export: { run: exportRun, title: "Draft exported" },
         issue: { run: issueRun, title: "Draft issued" },
       };
@@ -610,6 +625,7 @@ const LetterDraftPage = () => {
           description: "Draft run status was updated.",
         });
       } catch (error: any) {
+        if (isStepUpCancelled(error)) return;
         toast({
           title: "Unable to update draft",
           description: error?.message ?? "Draft workflow action failed.",
@@ -617,14 +633,21 @@ const LetterDraftPage = () => {
         });
       }
     },
-    [approveRun, exportRun, fetchLetters, id, issueRun, toast, v2Run]
+    [approveRun, exportRun, fetchLetters, id, issueRun, requestToken, toast, v2Run]
   );
 
   const handleApproveStage = useCallback(
     async (stage: "drafter" | "reviewer" | "final", comment?: string) => {
       if (!id || !v2Run?.run_id) return;
       try {
-        const response = await approveStage(id, v2Run.run_id, { stage, comment });
+        const runId = v2Run.run_id;
+        const response = await runWithStepUp(
+          requestToken,
+          LETTER_FINAL_APPROVAL_ACTION,
+          "Confirm final approval",
+          (stepUpToken) => approveStage(id, runId, { stage, comment }, { stepUpToken }),
+          "Enter your password to give the final approval for this letter."
+        );
         setV2Run(response);
         await fetchLetters();
         toast({
@@ -635,6 +658,7 @@ const LetterDraftPage = () => {
               : "Next approval stage is now pending.",
         });
       } catch (error: any) {
+        if (isStepUpCancelled(error)) return;
         toast({
           title: "Approval failed",
           description: error?.message ?? "Approval stage was rejected.",
@@ -642,7 +666,7 @@ const LetterDraftPage = () => {
         });
       }
     },
-    [approveStage, fetchLetters, id, toast, v2Run]
+    [approveStage, fetchLetters, id, requestToken, toast, v2Run]
   );
 
   const handleUserDirection = useCallback(
@@ -1358,6 +1382,7 @@ const LetterDraftPage = () => {
           </div>
         </CardContent>
       </Card>
+      {StepUpDialog}
     </div>
   );
 };

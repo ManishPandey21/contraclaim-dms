@@ -22,6 +22,8 @@ from ..services.audit_event_service import AuditEventService
 #: Kept for callers that report the lifetime in minutes; the setting is the source.
 STEP_UP_TTL_MINUTES = 5
 WILDCARD_ACTION = "*"
+#: The last signature on a letter, on whichever route records it.
+LETTER_FINAL_APPROVAL_ACTION = "letters.final_approve"
 STEP_UP_ATTEMPT_LIMIT = (5, 300)  # password attempts per user, per seconds
 
 

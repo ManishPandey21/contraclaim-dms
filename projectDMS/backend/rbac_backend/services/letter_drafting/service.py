@@ -6,7 +6,7 @@ import re
 import zipfile
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from fastapi import HTTPException
 
@@ -2251,6 +2251,8 @@ class DraftRunService:
         run_id: str,
         request: ApproveStageRequest,
         current_user: Any,
+        *,
+        confirm_final: Optional[Callable[[], Awaitable[None]]] = None,
     ) -> DraftRun:
         """One step of the drafter -> reviewer -> final approval chain.
 
@@ -2358,6 +2360,13 @@ class DraftRunService:
                 status_code=403,
                 detail="Reviewer approval is restricted to the assigned reviewer",
             )
+
+        # The last signature. Every other reason to refuse has been given by
+        # now, so only someone whose approval would otherwise be recorded is
+        # asked to prove who they are. The commit below still compares against
+        # the run that was checked, so nothing can slip in behind the prompt.
+        if stage == "final" and confirm_final is not None:
+            await confirm_final()
 
         now = datetime.now(timezone.utc)
         step = bound_step(existing, stage, actor, now, request.comment)
@@ -2469,7 +2478,14 @@ class DraftRunService:
         )
         return updated
 
-    async def approve_run(self, letter_id: str, run_id: str, current_user: Any) -> DraftRun:
+    async def approve_run(
+        self,
+        letter_id: str,
+        run_id: str,
+        current_user: Any,
+        *,
+        confirm_final: Optional[Callable[[], Awaitable[None]]] = None,
+    ) -> DraftRun:
         """Legacy single-approve endpoint: advances the next pending stage of
         the drafter -> reviewer -> final chain."""
         existing = await self.repository.get(letter_id, run_id)
@@ -2479,7 +2495,7 @@ class DraftRunService:
         if stage is None:
             raise HTTPException(status_code=409, detail="Approval chain is already complete")
         return await self.approve_stage(
-            letter_id, run_id, ApproveStageRequest(stage=stage), current_user
+            letter_id, run_id, ApproveStageRequest(stage=stage), current_user, confirm_final=confirm_final
         )
 
     async def approve_legacy_workflow_stage(

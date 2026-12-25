@@ -61,6 +61,13 @@ export const requestStepUpToken = async (
   return token;
 };
 
+/** The action name of the last signature on a letter, on whichever route records it. */
+export const LETTER_FINAL_APPROVAL_ACTION = "letters.final_approve";
+
+/** True when the person closed the password prompt without answering it. */
+export const isStepUpCancelled = (error: unknown) =>
+  String((error as { message?: unknown })?.message || "").includes("Step-up verification was cancelled");
+
 type RequestToken = (
   action: string,
   title?: string,
