@@ -37,23 +37,6 @@ function getRuntimeBaseUrl(): string | undefined {
   }
 }
 
-/**
- * Derive a sensible default based on the hosting domain when env/runtime override are absent.
- * This guarantees production builds on web.contraclaim.com talk to the API host.
- */
-function getHostDerivedBaseUrl(): string | undefined {
-  try {
-    if (typeof window === "undefined") return undefined;
-    const host = window.location.hostname;
-    if (host === "web.contraclaim.com") {
-      return "https://api.contraclaim.com/api";
-    }
-    return undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 function normalizeBaseUrl(url: string): string {
   if (!url) return "/api";
   // Trim whitespace
@@ -92,8 +75,10 @@ function preferLocalProxy(base: string): string {
 export function resolveApiBaseUrl(): string {
   const fromEnv = getEnvBaseUrl();
   const fromRuntime = getRuntimeBaseUrl();
-  const fromHost = getHostDerivedBaseUrl();
-  const base = fromEnv || fromRuntime || fromHost || "/api";
+  // Every hostname the application is served on answers /api itself, so the
+  // page calls its own host: one origin, and the session cookies set for it
+  // are the ones the page's requests carry.
+  const base = fromEnv || fromRuntime || "/api";
   return preferLocalProxy(normalizeBaseUrl(base));
 }
 
