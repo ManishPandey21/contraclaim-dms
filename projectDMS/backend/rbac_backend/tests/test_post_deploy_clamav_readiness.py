@@ -109,12 +109,12 @@ def test_the_checker_runs_inside_the_backend_container_from_stdin(tmp_path: Path
 
 
 @needs_bash
-def test_empty_policy_falls_back_to_48_and_24(tmp_path: Path) -> None:
+def test_empty_policy_falls_back_to_48_and_27(tmp_path: Path) -> None:
     args_file = tmp_path / "args.txt"
     result = _run(tmp_path, f'printf "%s\\n" "$@" > "{_posix(args_file)}"\ncat >/dev/null\nexit 0\n')
     assert "PASS:" in result.stdout
     joined = " ".join(args_file.read_text().split())
-    assert "--max-age-hours 48" in joined and "--warn-hours 24" in joined
+    assert "--max-age-hours 48" in joined and "--warn-hours 27" in joined
 
 
 @needs_bash
@@ -123,7 +123,8 @@ def test_empty_policy_falls_back_to_48_and_24(tmp_path: Path) -> None:
     [
         ("ClamAV 1.4.5/28051/Sun Jul  5 06:24:23 2026", "FAIL"),  # production, R-A8Y
         ("ClamAV 1.4.6/28123/Sun Sep 13 20:00:00 2026", "PASS"),
-        ("ClamAV 1.4.6/28123/Sun Sep 13 04:00:00 2026", "WARN"),
+        ("ClamAV 1.4.6/28123/Sun Sep 13 04:00:00 2026", "PASS"),  # 26 h: inside the daily publication cycle
+            ("ClamAV 1.4.6/28122/Sat Sep 12 22:00:00 2026", "WARN"),  # 32 h: a day was missed
         ("ClamAV 1.4.6", "FAIL"),
     ],
 )

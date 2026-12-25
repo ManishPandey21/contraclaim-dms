@@ -69,6 +69,7 @@ const BankGuaranteeRegisterPage = lazyWithRetry(() => import("./pages/BankGuaran
 const InsuranceRegisterPage = lazyWithRetry(() => import("./pages/InsuranceRegisterPage"));
 const ConcernsPage = lazyWithRetry(() => import("./pages/ConcernsPage"));
 const BillingCatalogPage = lazyWithRetry(() => import("./pages/BillingCatalogPage"));
+const StaffAllocationsPage = lazyWithRetry(() => import("./pages/StaffAllocationsPage"));
 const RetrievalConsolePage = lazyWithRetry(() => import("./pages/RetrievalConsolePage"));
 const IPCBillRegisterPage = lazyWithRetry(() => import("./pages/IPCBillRegisterPage"));
 const ObservabilityPage = lazyWithRetry(() => import("./pages/ObservabilityPage"));
@@ -335,6 +336,14 @@ const AppRoutes = () => (
           element={
             <RoleGuard path="/admin/billing-catalog" fallback="/overview">
               <BillingCatalogPage />
+            </RoleGuard>
+          }
+        />
+        <Route
+          path="admin/staff-allocations"
+          element={
+            <RoleGuard path="/admin/staff-allocations" fallback="/overview">
+              <StaffAllocationsPage />
             </RoleGuard>
           }
         />

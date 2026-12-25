@@ -1,6 +1,8 @@
+import { requestErrorText } from "@/services/active-scope";
 import { useState, useEffect, useCallback } from "react";
 import { api } from "@/services/api";
 import { getCurrentUserProfile, SessionProfile } from "@/services/session-api";
+import { getMyNavigationScope } from "@/services/navigation-scope-api";
 
 export type LetterStatus =
   | "Draft"
@@ -273,14 +275,39 @@ export const useLetterWorkflow = () => {
       try {
         setIsLoading(true);
         setError(null);
-        const [profileRes, usersRes, orgsRes, projectsRes] = await Promise.allSettled([
-          getCurrentUserProfile(),
-          api.get<User[]>("/users"),
-          api.get("/organizations", {
-            params: { limit: ORGANIZATION_FETCH_LIMIT },
-          }),
-          api.get<any[]>("/projects"),
-        ]);
+        // The profile comes first. A ContraClaim Staff account has no
+        // organisation of its own: `/users` and `/organizations` refuse it
+        // (403), so its organisations and projects are the ones its live
+        // expert allocations name, and it assigns letters to itself.
+        const [profileRes] = await Promise.allSettled([getCurrentUserProfile()]);
+        const profile = profileRes.status === "fulfilled" ? profileRes.value : null;
+        const profileRoles: string[] = Array.isArray((profile as any)?.roles)
+          ? (profile as any).roles.map(String)
+          : [];
+        const staffScope =
+          profile?.account_type === "contraclaim_staff" && !profileRoles.includes("superadmin");
+        const [usersRes, orgsRes, projectsRes] = staffScope
+          ? await (async () => {
+              const scope = await Promise.allSettled([getMyNavigationScope()]);
+              const refused = Promise.reject(new Error("not available to a staff account"));
+              refused.catch(() => undefined);
+              if (scope[0].status !== "fulfilled") {
+                return Promise.allSettled([refused, refused, refused]);
+              }
+              const { organizations: orgRows, projects: projectRows } = scope[0].value;
+              return Promise.allSettled([
+                refused,
+                Promise.resolve({ data: orgRows }),
+                Promise.resolve({ data: projectRows }),
+              ]);
+            })()
+          : await Promise.allSettled([
+              api.get<User[]>("/users"),
+              api.get("/organizations", {
+                params: { limit: ORGANIZATION_FETCH_LIMIT },
+              }),
+              api.get<any[]>("/projects"),
+            ]);
 
         if (profileRes.status === "fulfilled") {
           setCurrentUser(profileRes.value);
@@ -376,7 +403,7 @@ export const useLetterWorkflow = () => {
           setProjects([]);
         }
       } catch (e: any) {
-        setError(e?.response?.data?.detail || "Failed to load initial data");
+        setError(requestErrorText(e, "Failed to load initial data", "letter"));
       } finally {
         setIsLoading(false);
       }
@@ -398,7 +425,7 @@ export const useLetterWorkflow = () => {
       );
       setLetters(normalized as any);
     } catch (e: any) {
-      setError(e?.response?.data?.detail || "Failed to load letters");
+      setError(requestErrorText(e, "Failed to load letters", "letter"));
     } finally {
       setIsLoading(false);
     }
@@ -426,7 +453,7 @@ export const useLetterWorkflow = () => {
 
         return created as any;
       } catch (e: any) {
-        setError(e?.response?.data?.detail || "Failed to create letter");
+        setError(requestErrorText(e, "Failed to create letter", "letter"));
         throw e;
       } finally {
         setIsLoading(false);
@@ -457,7 +484,7 @@ export const useLetterWorkflow = () => {
 
         return updated as any;
       } catch (e: any) {
-        setError(e?.response?.data?.detail || "Failed to update letter");
+        setError(requestErrorText(e, "Failed to update letter", "letter"));
         throw e;
       } finally {
         setIsLoading(false);
@@ -489,7 +516,7 @@ export const useLetterWorkflow = () => {
         setIsRequestInputDialogOpen(false);
         return data;
       } catch (e: any) {
-        setError(e?.response?.data?.detail || "Failed to create input request");
+        setError(requestErrorText(e, "Failed to create input request", "letter"));
         throw e;
       } finally {
         setIsLoading(false);
@@ -516,8 +543,8 @@ export const useLetterWorkflow = () => {
   );
 
   const approveLetter = useCallback(
-    async (id: string) => {
-      await api.post(`/letters/${id}/approve`, {}, headerFor(id));
+    async (id: string, comment?: string) => {
+      await api.post(`/letters/${id}/approve`, comment ? { comment } : {}, headerFor(id));
       await fetchLetters();
     },
     [fetchLetters, headerFor]
@@ -526,6 +553,16 @@ export const useLetterWorkflow = () => {
   const completeLetter = useCallback(
     async (id: string) => {
       await api.post(`/letters/${id}/complete`, {}, headerFor(id));
+      await fetchLetters();
+    },
+    [fetchLetters, headerFor]
+  );
+
+  // Returns a letter from the stage it waits in, or rejects it at final
+  // approval, without saving its text: reviewers and approvers hold no edit right.
+  const sendBackLetter = useCallback(
+    async (id: string, payload: { comment?: string; reject?: boolean }) => {
+      await api.post(`/letters/${id}/send-back`, payload, headerFor(id));
       await fetchLetters();
     },
     [fetchLetters, headerFor]
@@ -667,6 +704,7 @@ export const useLetterWorkflow = () => {
     submitForReview,
     approveLetter,
     completeLetter,
+    sendBackLetter,
     moveLetterToStrategy,
     addComment,
     reassign,

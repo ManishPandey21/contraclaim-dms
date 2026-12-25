@@ -12,6 +12,11 @@ from rbac_backend.models.task import TaskCommentCreate, TaskCreate, TaskUpdate
 from rbac_backend.routers.tasks import add_task_comment, create_task, list_tasks, update_task
 from rbac_backend.services.policy_service import PolicyService
 from rbac_backend.services.scope_service import ScopeService
+from rbac_backend.tests.selection_fixtures import selection
+
+# CL-4B: a task is changed under the navbar selection of its own scope. These tasks
+# belong to org-A and to no project, so org-A is what the browser has selected.
+_ORG_A_SELECTED = selection(None, "org-A", None)
 
 
 class _Cursor:
@@ -151,7 +156,7 @@ async def test_create_task_persists_fields_and_claim_link():
         title="Review EOT claim", description="Clause 8.4", due_date=due,
         document_id="doc-7", linked_claim_id="claim-9",
     )
-    task = await create_task(body=body, db=db, current_user=_user(), policy=_policy())
+    task = await create_task(body=body, db=db, current_user=_user(), policy=_policy(), selection=_ORG_A_SELECTED)
     assert task.title == "Review EOT claim"
     assert task.due_date == due
     assert task.document_id == "doc-7"
@@ -165,7 +170,7 @@ async def test_create_task_denies_cross_tenant():
     db = _FakeDB()
     body = TaskCreate(title="X", organization_id="org-B")
     with pytest.raises(HTTPException) as exc:
-        await create_task(body=body, db=db, current_user=_user(org="org-A"), policy=_policy())
+        await create_task(body=body, db=db, current_user=_user(org="org-A"), policy=_policy(), selection=_ORG_A_SELECTED)
     assert exc.value.status_code == 403
 
 
@@ -177,7 +182,7 @@ async def test_add_comment_appends_with_author():
     db = _FakeDB(seed=[{"_id": "t-1", "title": "T", "organization_id": "org-A"}])
     task = await add_task_comment(
         task_id="t-1", body=TaskCommentCreate(text="Looks good, approve."),
-        db=db, current_user=_user(), policy=_policy(),
+        db=db, current_user=_user(), policy=_policy(), selection=_ORG_A_SELECTED,
     )
     assert len(task.comments) == 1
     assert task.comments[0].text == "Looks good, approve."
@@ -191,7 +196,7 @@ async def test_add_comment_denied_cross_tenant():
     with pytest.raises(HTTPException) as exc:
         await add_task_comment(
             task_id="t-b", body=TaskCommentCreate(text="should be blocked"),
-            db=db, current_user=_user(org="org-A"), policy=_policy(),
+            db=db, current_user=_user(org="org-A"), policy=_policy(), selection=_ORG_A_SELECTED,
         )
     assert exc.value.status_code == 403
 
@@ -202,7 +207,7 @@ async def test_add_comment_missing_task_404():
     with pytest.raises(HTTPException) as exc:
         await add_task_comment(
             task_id="nope", body=TaskCommentCreate(text="x"),
-            db=db, current_user=_user(), policy=_policy(),
+            db=db, current_user=_user(), policy=_policy(), selection=_ORG_A_SELECTED,
         )
     assert exc.value.status_code == 404
 
@@ -222,13 +227,13 @@ async def test_list_tasks_scoped_and_claim_filter():
     all_tasks = await list_tasks(
         status_filter=None, assigned_to=None, project_id=None, organization_id=None,
         linked_claim_id=None, task_type=None, resource_type=None, resource_id=None,
-        skip=0, limit=100, db=db, current_user=user, policy=_policy(),
+        skip=0, limit=100, db=db, current_user=user, policy=_policy(), selection=_ORG_A_SELECTED,
     )
     assert {t.id for t in all_tasks} == {"t1", "t2"}
     by_claim = await list_tasks(
         status_filter=None, assigned_to=None, project_id=None, organization_id=None,
         linked_claim_id="c1", task_type=None, resource_type=None, resource_id=None,
-        skip=0, limit=100, db=db, current_user=user, policy=_policy(),
+        skip=0, limit=100, db=db, current_user=user, policy=_policy(), selection=_ORG_A_SELECTED,
     )
     assert [t.id for t in by_claim] == ["t1"]
 
@@ -238,6 +243,6 @@ async def test_update_task_status():
     db = _FakeDB(seed=[{"_id": "t1", "title": "A", "organization_id": "org-A", "status": "open"}])
     updated = await update_task(
         task_id="t1", body=TaskUpdate(status="done"),
-        db=db, current_user=_user(), policy=_policy(),
+        db=db, current_user=_user(), policy=_policy(), selection=_ORG_A_SELECTED,
     )
     assert updated.status == "done"

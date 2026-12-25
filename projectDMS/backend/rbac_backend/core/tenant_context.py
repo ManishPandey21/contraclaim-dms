@@ -15,8 +15,17 @@ binds the routes that depend on it:
 * on the shared relationship routes, the target types whose adapter sets
   `active_scope_enforced` (`services/entity_adapter_registry.py`).
 
-Registers not listed (correspondence/letters, tasks, reports, arbitration) keep their
-existing semantics until they are moved deliberately (CL-4B). The browser sends the
+* correspondence (the ``/api/letters`` routes), tasks, reports and concerns (CL-4B).
+  These are older than the navbar and are opened from notifications and task
+  links, so they are held a little differently, see ``require_visible`` and
+  ``require_target``: a list is pinned to the selection; a record is refused
+  when it lies outside a selection that was made; reading with nothing selected
+  ("All Organisations" / "All Projects") stays as it was; and a change needs a
+  selection that names the record's own project, or its organisation when the
+  record belongs to no project.
+
+Registers not listed (arbitration, the drafting-run and Letter Bench routes) keep
+their existing semantics until they are moved deliberately. The browser sends the
 headers on every request, but a route that does not depend on this module never
 reads them.
 
@@ -78,6 +87,19 @@ class TenantContextError(HTTPException):
 
 def _as_id(value: Any) -> str:
     return str(value).strip() if value not in (None, "") else ""
+
+
+def _record_ids(record: Any) -> tuple[str, str]:
+    """``(organization_id, project_id)`` of a stored row or a model, "" when absent."""
+
+    def read(*names: str) -> str:
+        for name in names:
+            value = record.get(name) if isinstance(record, Mapping) else getattr(record, name, None)
+            if _as_id(value):
+                return _as_id(value)
+        return ""
+
+    return read("organization_id", "organizationId"), read("project_id", "projectId")
 
 
 def _object_id_candidates(value: str) -> list:
@@ -178,6 +200,43 @@ class ActiveScope:
                 disclose=False,
             )
 
+    async def require_visible(self, record: Any) -> None:
+        """Refuse a record that lies outside the selection, when one was made (CL-4B).
+
+        With a project selected the record must be in it; a record that belongs to
+        no project is held to the organisation. With only an organisation selected
+        the record must be in that organisation. With nothing selected nothing is
+        refused here: the route's own membership and permission checks decide, as
+        they did before these modules read the selection.
+        """
+        organization_id, project_id = _record_ids(record)
+        if self.project_id and project_id:
+            await self.require_project(project_id, organization_id)
+        elif self.organization_id and organization_id:
+            await self.require_organization(organization_id)
+
+    async def require_target(self, record: Any) -> None:
+        """A change needs a selection that names the record's own scope (CL-4B).
+
+        A record in a project needs that project selected; a record that belongs
+        to an organisation and no project needs that organisation selected. With
+        "All" selected the target is ambiguous and the change is 400
+        ``selection_required``; a selection that names another project or
+        organisation is 403 ``context_forbidden``. A row that names neither is in
+        no scope to hold it to.
+        """
+        organization_id, project_id = _record_ids(record)
+        if project_id:
+            await self.require_project(project_id, organization_id)
+        elif organization_id:
+            if not self.organization_id:
+                raise TenantContextError(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    code=SELECTION_REQUIRED,
+                    message="Select an organisation in the navbar to continue.",
+                )
+            await self.require_organization(organization_id)
+
     def narrows(self, project_id: Any) -> bool:
         """For listings: whether a row in ``project_id`` is visible under the selection."""
         return not self.project_id or _as_id(project_id) == self.project_id
@@ -252,7 +311,38 @@ async def _forbid(
     return TenantContextError(status_code=status.HTTP_403_FORBIDDEN, code=CONTEXT_FORBIDDEN, message=message, **echoed)
 
 
-async def resolve_active_scope(db: Any, user: Any, *, organization_id: Any, project_id: Any) -> ActiveScope:
+async def _staff_allocated(
+    scope: Any, user: Any, organization_id: str, project_id: Optional[str], *, item_allocations: bool = False
+) -> bool:
+    """Whether a ContraClaim Staff account may SELECT this organisation or project.
+
+    A staff account belongs to no client, so the membership test above always
+    refuses it. Its only tie to a client is a live expert allocation: one that
+    names the project, or one made for the whole organisation. An allocation made
+    for a single package, letter or drafting request does not open the project,
+    except on the correspondence routes (``item_allocations``): there such an
+    allocation is exactly what lets the account work on its one letter, and each
+    letter is still authorised on its own.
+
+    Selecting is not permission. Every route still asks for the permission of its
+    action, which the allocation has to name, and bounds its own rows; an account
+    that is not staff never passes here.
+    """
+    if not scope.is_staff(user):
+        return False
+    allocations = await scope.active_expert_allocations(
+        user, organization_id=organization_id, project_id=project_id or None
+    )
+    return any(
+        item_allocations
+        or not (row.get("package_id") or row.get("letter_id") or row.get("drafting_request_id"))
+        for row in allocations
+    )
+
+
+async def resolve_active_scope(
+    db: Any, user: Any, *, organization_id: Any, project_id: Any, item_allocations: bool = False
+) -> ActiveScope:
     """Validate a requested selection against the principal's real scope."""
     from ..services.scope_service import ScopeService
 
@@ -262,7 +352,11 @@ async def resolve_active_scope(db: Any, user: Any, *, organization_id: Any, proj
 
     if not requested_project:
         if requested_org and not scope.is_superadmin(user):
-            if not await scope.is_client_scope_allowed(user, organization_id=requested_org):
+            if not await scope.is_client_scope_allowed(
+                user, organization_id=requested_org
+            ) and not await _staff_allocated(
+                scope, user, requested_org, None, item_allocations=item_allocations
+            ):
                 raise await _forbid(db, user, "This organisation is not accessible to your account.", requested_org, "")
         return ActiveScope(db, user, requested_org or None, None)
 
@@ -284,8 +378,12 @@ async def resolve_active_scope(db: Any, user: Any, *, organization_id: Any, proj
             db, user, unusable, requested_org, requested_project,
             audit_reason="The selected project does not belong to the selected organisation.",
         )
-    if not scope.is_superadmin(user) and not await scope.is_client_scope_allowed(
-        user, organization_id=project_org, project_id=requested_project
+    if (
+        not scope.is_superadmin(user)
+        and not await scope.is_client_scope_allowed(user, organization_id=project_org, project_id=requested_project)
+        and not await _staff_allocated(
+            scope, user, project_org, requested_project, item_allocations=item_allocations
+        )
     ):
         raise await _forbid(
             db, user, unusable, requested_org, requested_project,
@@ -305,6 +403,27 @@ async def active_scope(
         current_user,
         organization_id=_first_header(request, ORG_HEADERS),
         project_id=_first_header(request, PROJECT_HEADERS),
+    )
+
+
+async def correspondence_scope(
+    request: Request,
+    db=Depends(get_db),
+    current_user: CurrentUser = Depends(get_current_user),
+) -> ActiveScope:
+    """The validated navbar selection, for the correspondence, task and concern routes.
+
+    Same as ``active_scope``, except that a ContraClaim Staff account allocated to
+    a single letter, package or drafting request may select that item's project:
+    the navbar offers it, and the routes behind this dependency authorise every
+    record on its own.
+    """
+    return await resolve_active_scope(
+        db,
+        current_user,
+        organization_id=_first_header(request, ORG_HEADERS),
+        project_id=_first_header(request, PROJECT_HEADERS),
+        item_allocations=True,
     )
 
 

@@ -25,6 +25,7 @@ from .routers import (
     contracts,
     contract_appraisal,
     contract_clauses,
+    contract_precedence,
     contract_master,
     contract_master_api,
     claims,
@@ -266,6 +267,7 @@ app.include_router(contracts.router, prefix="/api", tags=["contracts"])
 app.include_router(claims.router, prefix="/api", tags=["claims"])
 app.include_router(contract_appraisal.router, prefix="/api", tags=["contract-appraisal"])
 app.include_router(contract_clauses.router, prefix="/api", tags=["contract-clauses"])
+app.include_router(contract_precedence.router, prefix="/api", tags=["contract-precedence"])
 app.include_router(contract_master.router, prefix="/api", tags=["contract-master"])
 app.include_router(contract_master_api.router, prefix="/api", tags=["contract-master-v1"])
 app.include_router(key_dates.router, prefix="/api", tags=["key-dates"])

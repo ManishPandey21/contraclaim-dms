@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useSkillStep } from "@/hooks/useLetterBench";
+import { degradedReason } from "./benchLogic";
 import type { SkillStep } from "@/types/letterBench";
 
 const ANALYSIS_PARTS: Array<[string, string]> = [
@@ -190,8 +191,7 @@ export const SkillStepDrawer: React.FC<SkillStepDrawerProps> = ({
                 <p role="status" className="flex gap-2 rounded-md border border-amber-600 bg-amber-50 p-2 text-sm dark:bg-amber-950">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                   <span>
-                    The language model was unavailable, so this is the rule-based result. Run it again when the
-                    service is back.
+                    {degradedReason(step.error)}
                   </span>
                 </p>
               )}

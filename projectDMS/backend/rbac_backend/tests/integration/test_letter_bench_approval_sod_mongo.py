@@ -205,7 +205,11 @@ class Env:
         if PERSONAS[persona]["projects"]:
             headers["X-Proj-Id"] = PERSONAS[persona]["projects"][0]
         else:
+            # An account with no project of its own (the Super Admin) has the
+            # letter's project selected in the navbar: since CL-4B a letter is
+            # changed under its own project and never under "All Projects".
             headers["X-Org-Id"] = ORG
+            headers["X-Proj-Id"] = PROJ
         return await self._client.request(method, path, headers=headers, **kwargs)
 
     async def approve(self, persona: str, stage: str, run_id: str = "bench-1", **extra: Any) -> httpx.Response:

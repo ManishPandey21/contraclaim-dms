@@ -1,3 +1,4 @@
+import { requestErrorText } from "@/services/active-scope";
 import React, { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { AlertCircle, Edit, Loader2, MessageSquareWarning, PlusCircle, Trash2 } from "lucide-react";
@@ -157,7 +158,7 @@ const ConcernsPage = () => {
       setDialogOpen(false);
       await load();
     } catch (e: any) {
-      toast.error(e?.response?.data?.detail || e?.message || "Failed to save concern");
+      toast.error(requestErrorText(e, "Failed to save concern", "concern"));
     } finally {
       setSaving(false);
     }
@@ -170,7 +171,7 @@ const ConcernsPage = () => {
       toast.success("Concern deleted");
       setItems((prev) => prev.filter((x) => x.id !== c.id));
     } catch (e: any) {
-      toast.error(e?.response?.data?.detail || e?.message || "Failed to delete concern");
+      toast.error(requestErrorText(e, "Failed to delete concern", "concern"));
     }
   };
 

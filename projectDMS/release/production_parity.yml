@@ -72,7 +72,7 @@ required_tests:
       approved revision. Drafter, reviewer and final approver are three
       different people, with no drafting.admin or Super Admin exemption, on
       every approval path.
-    source: "Letter Bench atomic approval and separation of duties (not yet in production)"
+    source: "Letter Bench atomic approval and separation of duties (in production since prod-approval-controls-2026-12-17)"
     tests:
       - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_two_reviewers_racing_for_one_stage_exactly_one_wins
       - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_two_final_approvers_racing_exactly_one_locks_the_letter
@@ -103,7 +103,7 @@ required_tests:
       Everyone who wrote for a letter is barred from reviewing or approving any
       later draft of it, and no status update, notification action or complete
       call finalizes a letter outside the approval chain.
-    source: "PR #140 (not yet in production)"
+    source: "PR #140 (in production since prod-approval-controls-2026-12-17)"
     tests:
       - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_the_author_of_a_revised_draft_cannot_review_or_approve_the_revision
       - backend/rbac_backend/tests/integration/test_letter_bench_approval_sod_mongo.py::test_authorship_survives_several_revisions_by_several_people
@@ -232,6 +232,79 @@ approvals:
     approved_on: "2026-12-17"
     expires_on: "2026-12-31"
     evidence: "Owner's written approval of the pointer and ledger changes on 2026-12-17; this record was merged by the owner."
+  # The owner's approval for bringing the record of the 17 December release
+  # (the pointer names prod-approval-controls-2026-12-17; its backport is
+  # marked complete) and the CI must-run entry for the staff allocation suite
+  # of #154 into release/contraclaim-rc1 through the next release pull
+  # request. It covers only these three files. It expires on 2026-12-31.
+  - id: gov-2026-12-18-staff-access-release-rc1
+    kind: governance_change
+    scope:
+      paths:
+        - .github/workflows/ci.yml
+        - projectDMS/release/production_pointer.yml
+        - projectDMS/release/production_parity.yml
+    reason: "Record that production runs prod-approval-controls-2026-12-17 (a7aa6c45) on the release branch, and add the staff allocation suite of #154 to the must-run CI step, in the staff access release."
+    baseline_sha: f2be5bc90c8b2e70669f5b0985c1138ba81755c7
+    reviewed_change: "#154 and #155, through the release pull request into release/contraclaim-rc1 that follows this record"
+    approved_by: ManishPandey21
+    approved_on: "2026-12-17"
+    expires_on: "2026-12-31"
+    evidence: "Owner's written approval at 2026-12-17T20:17Z (01:47 IST on 18 December) of one owner merge of this record on the release branch; this record was merged by the owner."
+
+  # The clause grounding release (#159) adds one line to the CI must-run step:
+  # the document authorisation suite. This record lets that one file reach
+  # release/contraclaim-rc1 through the next release pull request. The
+  # baseline is the release this branch's pointer names; the pointer for the
+  # staff access release (e6098048) is not recorded yet. Expires 2026-12-31.
+  - id: gov-2026-12-18-clause-grounding-release-rc1
+    kind: governance_change
+    scope:
+      paths:
+        - .github/workflows/ci.yml
+    reason: "Add the contract clause document authorisation suite of #159 to the must-run CI step, in the clause grounding release."
+    baseline_sha: a7aa6c454ce887355f5dca8e5f95c814434f6265
+    reviewed_change: "#159, through the release pull request into release/contraclaim-rc1 that follows this record"
+    approved_by: ManishPandey21
+    approved_on: "2026-12-18"
+    expires_on: "2026-12-31"
+    evidence: "This record has effect only through the owner's own merge of it on the release branch; it was merged by the owner."
+
+  # The contract structure release (#163 and #164) adds one line to the CI
+  # must-run step: the contract structure suite that runs against real
+  # MongoDB. This record lets that one file reach release/contraclaim-rc1
+  # through the next release pull request. The baseline is the release this
+  # branch's pointer names; the pointers for the two releases of 18 December
+  # (e6098048 and 1584b5f7) are not recorded yet. Expires 2026-12-31.
+  - id: gov-2026-12-19-contract-structure-release-rc1
+    kind: governance_change
+    scope:
+      paths:
+        - .github/workflows/ci.yml
+    reason: "Add the contract structure suite of #163 to the must-run CI step, in the contract structure release."
+    baseline_sha: a7aa6c454ce887355f5dca8e5f95c814434f6265
+    reviewed_change: "#163 and #164, through the release pull request into release/contraclaim-rc1 that follows this record"
+    approved_by: ManishPandey21
+    approved_on: "2026-12-19"
+    expires_on: "2026-12-31"
+    evidence: "This record has effect only through the owner's own merge of it on the release branch; it was merged by the owner."
+  # The clause correction release (#169 and #172) adds one line to the CI
+  # must-run step: the clause correction suite that runs against real MongoDB.
+  # This record also brings to release/contraclaim-rc1 the production pointer
+  # and the three ledger entries already on main (#170, #171), so that the
+  # branch names the release running now (38bb9f0b). Expires 2026-12-31.
+  - id: gov-2026-12-20-clause-correction-release-rc1
+    kind: governance_change
+    scope:
+      paths:
+        - .github/workflows/ci.yml
+    reason: "Add the clause correction suite of #169 to the must-run CI step, in the clause correction release."
+    baseline_sha: 38bb9f0b3536d64a956c46f70d54d361100877fd
+    reviewed_change: "#169 and #172, through the release pull request into release/contraclaim-rc1 that follows this record"
+    approved_by: ManishPandey21
+    approved_on: "2026-12-20"
+    expires_on: "2026-12-31"
+    evidence: "This record has effect only through the owner's own merge of it on the release branch."
 
 # One entry per production release tag: who brings the release back to main,
 # through which PR, and whether that is done. Status:
@@ -281,3 +354,126 @@ backport_ledger:
     status: complete
     completed_by: ab9d210e1e5dc5c8b88f9afee70d674c50858c82
     evidence: "#142 merged 2026-12-04 (pre-merge CI run 47312640282 green); f2be5bc9 is an ancestor of ab9d210e"
+  # Promoted 2026-12-17T23:04:15+05:30 from release/contraclaim-rc1 (merge of
+  # #149). This entry lands before the tag is created, because the gate reads
+  # the ledger from the base branch. Marked complete in a change of its own,
+  # after #152 merged and the tag was created (tag object 44e3d240).
+  - release_tag: prod-approval-controls-2026-12-17
+    production_sha: a7aa6c454ce887355f5dca8e5f95c814434f6265
+    backport_pr: "#152"
+    owner: ManishPandey21
+    status: complete
+    completed_by: c4650e8c42baa54a6a40075ea3058dd740e83363
+    evidence: "#152 merged 2026-12-17 (pre-merge CI run 50118649729, 5/5 green); a7aa6c45 is an ancestor of c4650e8c"
+  # Three releases promoted on 18 and 19 December 2026 from
+  # release/contraclaim-rc1, each already brought back to main by its own pull
+  # request (completed_by is the first main merge that contains the release).
+  # These entries land before the tags are created, because the gate reads the
+  # ledger from the base branch. Tag names approved by the owner on 2026-12-20.
+  - release_tag: prod-staff-access-2026-12-18
+    production_sha: e6098048e328e7520ffcb7eafb049de029683db8
+    backport_pr: "#158"
+    owner: ManishPandey21
+    status: complete
+    completed_by: e30386e95013ee71a88ae9d50400c09169f5887b
+    evidence: "e6098048 is the merge of #157 into release/contraclaim-rc1 (promoted 2026-12-18T12:10:32+05:30); #158 merged it into main"
+  - release_tag: prod-clause-grounding-2026-12-18
+    production_sha: 1584b5f78ef09c8c2074b20fac57d43debce5b43
+    backport_pr: "#162"
+    owner: ManishPandey21
+    status: complete
+    completed_by: 7e78bccdbae3561e30a0f619ff347d9397e4c77a
+    evidence: "1584b5f7 is the merge of #161 into release/contraclaim-rc1 (promoted 2026-12-18T22:45:28+05:30); #162 merged it into main"
+  - release_tag: prod-contract-structure-2026-12-19
+    production_sha: 38bb9f0b3536d64a956c46f70d54d361100877fd
+    backport_pr: "#167"
+    owner: ManishPandey21
+    status: complete
+    completed_by: 47e22aa6066553a0c6bd445401dc107627e01ba2
+    evidence: "38bb9f0b is the merge of #166 into release/contraclaim-rc1 (promoted 2026-12-19T12:32:43+05:30); #167 merged it into main"
+  # Two releases promoted on 23 December 2026 from release/contraclaim-rc1,
+  # each already brought back to main by its own pull request (completed_by is
+  # the main merge that contains the release). These entries land before the
+  # tags are created, because the gate reads the ledger from the base branch.
+  # Tag names approved by the owner on 2026-12-23. The three releases between
+  # prod-contract-structure-2026-12-19 and these (052240e5, 9f89bcb9,
+  # f4b434ae) were recorded later the same day; see the end of this ledger.
+  - release_tag: prod-precedence-navbar-2026-12-23
+    production_sha: 3edcd7ca35c73dda70349e0917c48ab7dfe64ddd
+    backport_pr: "#188"
+    owner: ManishPandey21
+    status: complete
+    completed_by: c1bffda36e95aef735797b745010f3accfb74125
+    evidence: "3edcd7ca is the merge of #187 into release/contraclaim-rc1 (promoted 2026-12-23T13:10:40+05:30); #188 merged it into main"
+  - release_tag: prod-terms-sidebar-2026-12-23
+    production_sha: fbdc55bbfc94524c5db6df079791ab6795990fa8
+    backport_pr: "#192"
+    owner: ManishPandey21
+    status: complete
+    completed_by: 32830f8fb38569aaf401c3b54b0ef14f59622937
+    evidence: "fbdc55bb is the merge of #191 into release/contraclaim-rc1 (promoted 2026-12-23T17:14:47+05:30); #192 merged it into main"
+  # Four more releases from release/contraclaim-rc1: three promoted between
+  # 21 and 22 December 2026 that had been left without a record, and the one
+  # promoted on the night of 23 December. Each was already brought back to
+  # main by its own pull request. These entries land before the tags are
+  # created, because the gate reads the ledger from the base branch. Tag names
+  # approved by the owner on 2026-12-23. prod-reindex-navbar carries the date
+  # of its switch (2026-12-21T22:35:05+05:30); it was promoted after midnight.
+  - release_tag: prod-clause-correction-2026-12-21
+    production_sha: 052240e5674fd0baf6cc362df0000c23b2f932cb
+    backport_pr: "#175"
+    owner: ManishPandey21
+    status: complete
+    completed_by: e00f1602a1dc61a0415a5754f172790c4bd7ca88
+    evidence: "052240e5 is the merge of #174 into release/contraclaim-rc1 (promoted 2026-12-21T00:53:09+05:30); #175 merged it into main"
+  - release_tag: prod-reindex-navbar-2026-12-21
+    production_sha: 9f89bcb95e0a5574855f6abfb378de1270060c25
+    backport_pr: "#180"
+    owner: ManishPandey21
+    status: complete
+    completed_by: 7ceff58c35ce5cb1eacd8ae57219577351a79e00
+    evidence: "9f89bcb9 is the merge of #179 into release/contraclaim-rc1 (promoted 2026-12-22T00:02:51+05:30); #180 merged it into main"
+  - release_tag: prod-qdrant-files-2026-12-22
+    production_sha: f4b434aec3a9eaa5f9b8a6cbb70707b865850d7c
+    backport_pr: "#183"
+    owner: ManishPandey21
+    status: complete
+    completed_by: e425291ce1d4c799ff49161c30442bb7f7d3f77a
+    evidence: "f4b434ae is the merge of #182 into release/contraclaim-rc1 (promoted 2026-12-22T12:25:03+05:30); #183 merged it into main"
+  - release_tag: prod-bench-staff-2026-12-23
+    production_sha: d250e07ab23e713679b8a418b490c40db881aec2
+    backport_pr: "#196"
+    owner: ManishPandey21
+    status: complete
+    completed_by: 10f943431611135c68b07e9e266e552da5bd8318
+    evidence: "d250e07a is the merge of #195 into release/contraclaim-rc1 (promoted 2026-12-23T23:19:28+05:30); #196 merged it into main"
+  # The combined release of 24 December 2026. The entry lands before the tag is
+  # created, because the gate reads the ledger from the base branch. Tag name
+  # approved by the owner on 2026-12-24.
+  - release_tag: prod-staff-allocation-2026-12-24
+    production_sha: 53ae8f49ff0ebdf6723c03054343918bcd73359e
+    backport_pr: "#205"
+    owner: ManishPandey21
+    status: complete
+    completed_by: f6b9efa328131d639f5a4e440041c56faad8f4cc
+    evidence: "53ae8f49 is the merge of #207 into release/contraclaim-rc1 (promoted 2026-12-24T14:46:04+05:30); #205 merged it into main"
+  # The evening release of 24 December 2026. The entry lands before the tag is
+  # created, because the gate reads the ledger from the base branch. Tag name
+  # approved by the owner on 2026-12-24.
+  - release_tag: prod-bench-clauses-2026-12-24
+    production_sha: 19f2e00c57fa88661f51cc2957059c8b202b9eb6
+    backport_pr: "#213"
+    owner: ManishPandey21
+    status: complete
+    completed_by: 5ed108345cac8fe509361ad1c6325297f2b6dfc5
+    evidence: "19f2e00c is the merge of #210 into release/contraclaim-rc1 (promoted 2026-12-24T20:21:47+05:30); #213 merged it into main"
+  # The release of 25 December 2026. The entry lands before the tag is created,
+  # because the gate reads the ledger from the base branch. Tag name approved by
+  # the owner on 2026-12-25.
+  - release_tag: prod-bench-approval-2026-12-25
+    production_sha: 54ed871049b5f04bf43700acbbfe4d7dedb6ad62
+    backport_pr: "#220"
+    owner: ManishPandey21
+    status: complete
+    completed_by: c38d64a81e2eb4e24ecdc48e775e5974f0eba699
+    evidence: "54ed8710 is the merge of #219 into release/contraclaim-rc1 (promoted 2026-12-25T02:18:40+05:30); #220 merged it into main"

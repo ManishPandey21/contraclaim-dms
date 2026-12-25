@@ -1,3 +1,4 @@
+import { requestErrorText } from "@/services/active-scope";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { ArrowLeft, Sparkles, CheckCircle, Edit3, Loader2 } from "lucide-react";
@@ -336,9 +337,7 @@ const LetterStrategicPlanPage = () => {
         await fetchLetters();
       } catch (error: any) {
         const description =
-          error?.response?.data?.detail ??
-          error?.message ??
-          "Unable to save role preference.";
+          requestErrorText(error, "Unable to save role preference.", "letter");
         toast({
           title: "Role update failed",
           description,
@@ -384,9 +383,7 @@ const LetterStrategicPlanPage = () => {
       });
     } catch (error: any) {
       const description =
-        error?.response?.data?.detail ??
-        error?.message ??
-        "Unable to generate contexts.";
+        requestErrorText(error, "Unable to generate contexts.", "letter");
       toast({
         title: "Context generation failed",
         description,
@@ -492,9 +489,7 @@ const LetterStrategicPlanPage = () => {
       });
     } catch (error: any) {
       const description =
-        error?.response?.data?.detail ??
-        error?.message ??
-        "Unable to generate background.";
+        requestErrorText(error, "Unable to generate background.", "letter");
       toast({
         title: "Background generation failed",
         description,
@@ -561,9 +556,7 @@ const LetterStrategicPlanPage = () => {
       });
     } catch (error: any) {
       const description =
-        error?.response?.data?.detail ??
-        error?.message ??
-        "Drafting engine planning failed.";
+        requestErrorText(error, "Drafting engine planning failed.", "letter");
       toast({
         title: "Unable to generate plan",
         description,
@@ -615,9 +608,7 @@ const LetterStrategicPlanPage = () => {
       setIsEditing(false);
     } catch (error: any) {
       const description =
-        error?.response?.data?.detail ??
-        error?.message ??
-        "Unable to save the plan.";
+        requestErrorText(error, "Unable to save the plan.", "letter");
       toast({
         title: "Save failed",
         description,

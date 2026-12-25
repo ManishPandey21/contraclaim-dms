@@ -192,6 +192,22 @@ else
   fi
 fi
 
+# The daily antivirus freshness monitor (scripts/clamav_daily_freshness.sh, host
+# cron) is what notices a stopped signature updater between deployments. Its
+# record is read here so that a monitor which was never installed, or has
+# itself stopped, is said at every deployment. A warning, not a gate: the
+# release's own measurement of clamd is post_deploy_verify.sh's.
+if [[ -z "$PYTHON_BIN" ]]; then
+  warn "No Python interpreter was available to read the daily antivirus freshness record"
+else
+  clamav_monitor_out=$("$PYTHON_BIN" "$ROOT_DIR/scripts/clamav_monitor_status.py" 2>&1) && clamav_monitor_rc=0 || clamav_monitor_rc=$?
+  if [[ "$clamav_monitor_rc" -eq 0 ]]; then
+    pass "Daily antivirus freshness monitor ran and recorded OK (${clamav_monitor_out})"
+  else
+    warn "Daily antivirus freshness monitor (exit ${clamav_monitor_rc}): ${clamav_monitor_out:-no output}; see docs/CLAMAV_SIGNATURE_FRESHNESS.md section 4"
+  fi
+fi
+
 if [[ -f "$ROOT_DIR/docs/OPERATIONS.md" && -f "$ROOT_DIR/docs/PRODUCTION_READINESS_RELEASE_GATE.md" ]]; then
   pass "Operations runbook and release gate exist"
 else

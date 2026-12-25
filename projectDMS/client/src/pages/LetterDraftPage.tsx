@@ -1,3 +1,4 @@
+import { requestErrorText } from "@/services/active-scope";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { ArrowLeft, CheckCircle2, FileDown, RefreshCw, Send, Sparkles } from "lucide-react";
@@ -402,9 +403,7 @@ const LetterDraftPage = () => {
       });
     } catch (error: any) {
       const description =
-        error?.response?.data?.detail ??
-        error?.message ??
-        "Drafting engine background generation failed.";
+        requestErrorText(error, "Drafting engine background generation failed.", "letter");
       toast({
         title: "Unable to generate background",
         description,
@@ -501,9 +500,7 @@ const LetterDraftPage = () => {
       return response.draft_artifact?.draft_letter ?? null;
     } catch (error: any) {
       const description =
-        error?.response?.data?.detail ??
-        error?.message ??
-        "Structured drafting workflow failed.";
+        requestErrorText(error, "Structured drafting workflow failed.", "letter");
       toast({
         title: "Unable to generate draft",
         description,

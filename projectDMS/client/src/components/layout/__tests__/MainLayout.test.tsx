@@ -5,7 +5,9 @@ import { describe, expect, it, vi } from "vitest";
 import MainLayout from "../MainLayout";
 
 vi.mock("../Sidebar", () => ({ default: () => <nav>Sidebar</nav> }));
-vi.mock("../Navbar", () => ({ default: () => <header>Navbar</header> }));
+vi.mock("../Navbar", () => ({
+  default: ({ compact }: { compact?: boolean }) => <header data-compact={compact || undefined}>Navbar</header>,
+}));
 vi.mock("@/contexts/TenantContext", () => ({
   TenantProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   useTenant: () => ({ selectedOrganizationId: "org-1", selectedProjectId: "proj-1" }),
@@ -18,6 +20,8 @@ function renderAt(path: string) {
         <Route element={<MainLayout />}>
           <Route path="/documentviewer/:id" element={<p>viewer page</p>} />
           <Route path="/overview" element={<p>overview page</p>} />
+          <Route path="/letters/:id/bench" element={<p>bench page</p>} />
+          <Route path="/letters/:id/review" element={<p>review page</p>} />
         </Route>
       </Routes>
     </MemoryRouter>
@@ -36,6 +40,19 @@ describe("MainLayout height contract", () => {
     // scroller for short windows; the page shell itself never scrolls.
     expect(main).toHaveClass("min-h-0", "overflow-auto");
     expect(outlet).toHaveClass("h-full", "min-h-0");
+  });
+
+  it("bounds the shell and tightens the top bar for the Letter Bench, and for no other letter page", () => {
+    const { main, shell } = renderAt("/letters/abc123/bench");
+    expect(shell).toHaveClass("h-screen", "overflow-hidden");
+    expect(main).toHaveClass("min-h-0", "overflow-auto");
+    expect(screen.getByRole("banner")).toHaveAttribute("data-compact", "true");
+  });
+
+  it("leaves the letter review page on the ordinary shell", () => {
+    const { shell } = renderAt("/letters/abc123/review");
+    expect(shell).toHaveClass("min-h-screen");
+    expect(screen.getByRole("banner")).not.toHaveAttribute("data-compact");
   });
 
   it("keeps the page-scrolling shell on every other route", () => {

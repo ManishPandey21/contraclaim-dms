@@ -28,9 +28,9 @@ clamav_antivirus_disabled() {
 }
 
 # clamav_readiness_check <max_age_hours> <warn_hours>
-#   Empty arguments fall back to the checker's defaults (48 / 24).
+#   Empty arguments fall back to the checker's defaults (48 / 27).
 clamav_readiness_check() {
-  local max_age=${1:-48} warn_hours=${2:-24} out rc summary
+  local max_age=${1:-48} warn_hours=${2:-27} out rc summary
   # `|| rc=$?` keeps a non-zero checker from tripping the caller's `set -e`:
   # a FAIL must be reported and counted, not abort the rest of verification.
   out=$(docker compose --env-file "$ENV_FILE" $COMPOSE_FILES exec -T backend \

@@ -196,6 +196,15 @@ def _bench(monkeypatch, llm: StubLLM, *, clause_index: bool = True, config: Any 
             ]
             return context, sources, []
 
+        async def clause_sources_by_number(self, letter, numbers, current_user):
+            return [
+                SourceEvidence(
+                    source_id="S-clause-20.2", source_type="contract_clause", allowed_use="clause",
+                    label="Clause 20.2 Claims for Payment and/or EOT", clause_number="20.2",
+                    text="The claiming Party shall give a Notice within 28 days.",
+                )
+            ] if "20.2" in numbers else []
+
     monkeypatch.setattr(service_module, "DraftContextBuilder", _ContextBuilder)
     executor = SkillExecutor(PromptRegistry(None), llm=llm)
     service = LetterBenchService(db, draft_service=drafts, executor=executor, config=config)
@@ -250,13 +259,13 @@ def test_rollout_is_off_by_default_and_canary_is_allow_listed() -> None:
     assert bench_rollout("org1", SimpleNamespace(LETTER_BENCH_ROLLOUT_MODE="banana")).rollout_mode == "off"
 
 
-def test_availability_answers_only_for_the_callers_organisation(monkeypatch) -> None:
+async def test_availability_answers_only_for_the_callers_organisation(monkeypatch) -> None:
     canary = SimpleNamespace(LETTER_BENCH_ROLLOUT_MODE="canary", LETTER_BENCH_CANARY_TENANT_IDS="org-other")
     service, _, _ = _bench(monkeypatch, StubLLM(down=True), config=canary)
     user = _user()  # organisation org1, not on the allow-list
-    assert service.availability_for(user, "org-other").enabled is False  # cannot probe another org
+    assert (await service.availability_for(user, "org-other")).enabled is False  # cannot probe another org
     superadmin = SimpleNamespace(id="sa", roles=["superadmin"], organization_id=None, projects=[])
-    assert service.availability_for(superadmin, "org-other").enabled is True
+    assert (await service.availability_for(superadmin, "org-other")).enabled is True
 
 
 async def test_bench_is_refused_when_switched_off(monkeypatch) -> None:
@@ -668,6 +677,17 @@ async def test_compose_writes_one_paragraph_per_assertion_into_a_governed_run(mo
     assert len(blockers) == 1 and "confirmation placeholder" in blockers[0]
     # Submit-for-review binds by hash: the letter body is exactly the governed artifact.
     assert db.letters.docs[0]["content"] == letter
+
+
+async def test_the_writer_is_given_the_wording_of_the_clauses_relied_on(monkeypatch) -> None:
+    llm = StubLLM(analysis={"assertions": []})
+    service, _, _ = _bench(monkeypatch, llm)
+    letter_id = await _opened(service)
+    await _composed(service, letter_id)
+    written = [prompt for prompt in llm.calls if "write the reply paragraph" in prompt]
+    with_wording = [p for p in written if "shall give a Notice within 28 days" in p]
+    assert len(with_wording) == 1  # only the point that relies on 20.2
+    assert "Sub-Clause 20.2" in with_wording[0].split("<assertion>")[1]
 
 
 class _GroundedLLM(StubLLM):
@@ -1427,8 +1447,8 @@ async def test_a_user_outside_the_pilot_cannot_open_or_read_the_bench(monkeypatc
     with pytest.raises(HTTPException) as read:
         await service.get(opened.letter_id, _user("user9"))
     assert read.value.status_code == 404
-    assert service.availability_for(_user("user9")).enabled is False
-    assert service.availability_for(_user("user1")).enabled is True
+    assert (await service.availability_for(_user("user9"))).enabled is False
+    assert (await service.availability_for(_user("user1"))).enabled is True
 
 
 async def test_a_letter_outside_the_pilot_projects_is_refused(monkeypatch) -> None:
@@ -1460,3 +1480,25 @@ async def test_a_source_that_is_no_longer_available_blocks_approval(monkeypatch)
     assert any("no longer available" in b for b in await bench_approval_blockers(db, run))
     db.documents.docs.clear()
     assert any("no longer available" in b for b in await bench_approval_blockers(db, run))
+
+
+async def test_a_staff_drafter_sees_the_bench_for_an_organisation_its_allocation_names(monkeypatch) -> None:
+    """A ContraClaim Staff account has no organisation of its own. Asked about
+    the organisation it works in, it is answered for that organisation when one
+    of its own live allocations names it, and for nothing else."""
+    pilot = _pilot(LETTER_BENCH_CANARY_USER_IDS="staff1")
+    service, _, _ = _bench(monkeypatch, StubLLM(down=True), config=pilot)
+    scope_service = service.drafts.policy_service.scope_service
+
+    async def navigation(user: Any) -> dict:
+        if getattr(user, "id", None) == "staff1":
+            return {"organizations": [{"_id": ORG, "name": "Pilot JV"}], "projects": []}
+        return {"organizations": [], "projects": []}
+
+    monkeypatch.setattr(scope_service, "staff_navigation_scope", navigation, raising=False)
+    staff = SimpleNamespace(id="staff1", roles=[], organization_id=None, projects=[], account_type="contraclaim_staff")
+    assert (await service.availability_for(staff)).enabled is False  # no organisation of its own
+    assert (await service.availability_for(staff, ORG)).enabled is True
+    assert (await service.availability_for(staff, "org-other")).enabled is False  # not allocated there
+    stranger = SimpleNamespace(id="staff2", roles=[], organization_id=None, projects=[], account_type="contraclaim_staff")
+    assert (await service.availability_for(stranger, ORG)).enabled is False  # no allocation, not on the list

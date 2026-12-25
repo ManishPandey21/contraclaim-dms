@@ -1,3 +1,4 @@
+import { requestErrorText } from "@/services/active-scope";
 import React, { useCallback, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { BenchReviewLink } from '@/components/letter-bench/BenchRoutes';
@@ -20,7 +21,7 @@ const LetterReviewPage = () => {
     users,
     handleLetterUpdate,
     approveLetter,
-    fetchLetters,
+    sendBackLetter,
   } = useLetterWorkflow();
   const { toast } = useToast();
 
@@ -34,66 +35,37 @@ const LetterReviewPage = () => {
   );
 
   const handleReview = useCallback(
-    async (updatedLetter: any) => {
-      if (!id) return;
-
-      const patch: Record<string, unknown> = {
-        content: updatedLetter.content,
-        comments: updatedLetter.comments,
-      };
-
-      if (updatedLetter.status === 'Draft') {
-        patch.status = 'Draft';
-      }
-
-      await handleLetterUpdate(id, patch);
-      await fetchLetters();
-
-      if (updatedLetter.status === 'Approval') {
-        try {
-          await approveLetter(id);
-          await fetchLetters();
-          toast({
-            title: 'Letter approved',
-            description: 'Letter progressed to the approval stage.',
-          });
-          navigate(`/letters/${id}/approval`);
-        } catch (error: any) {
-          const description =
-            error?.response?.data?.detail ??
-            error?.message ??
-            'Unable to move letter to approval.';
-          toast({
-            title: 'Approval failed',
-            description,
-            variant: 'destructive',
-          });
+    async (updatedLetter: UILetter, note?: string) => {
+      if (!id || !uiLetter) return;
+      const approving = updatedLetter.status === 'Approval';
+      try {
+        // Save only a text the reviewer changed. Saving needs the drafter's edit
+        // right, which a reviewer does not hold and does not need for either step.
+        if (updatedLetter.content !== uiLetter.content) {
+          await handleLetterUpdate(id, { content: updatedLetter.content });
         }
-        return;
-      }
-
-      if (updatedLetter.status === 'Draft') {
+        if (approving) await approveLetter(id, note);
+        else await sendBackLetter(id, { comment: note });
+      } catch (error: unknown) {
         toast({
-          title: 'Sent back to draft',
-          description: 'Letter returned to drafter with your comments.',
+          title: approving ? 'Approval failed' : 'Letter not sent back',
+          description: requestErrorText(
+            error,
+            approving ? 'Unable to move letter to approval.' : 'Unable to send the letter back.',
+            'letter'
+          ),
+          variant: 'destructive',
         });
-        navigate(`/letters/${id}/draft`);
         return;
       }
-
-      toast({
-        title: 'Review notes saved',
-        description: 'Changes stored successfully.',
-      });
+      toast(
+        approving
+          ? { title: 'Letter approved', description: 'Letter progressed to the approval stage.' }
+          : { title: 'Sent back to draft', description: 'Letter returned to drafter with your comments.' }
+      );
+      navigate(`/letters/${id}/${approving ? 'approval' : 'draft'}`);
     },
-    [
-      id,
-      handleLetterUpdate,
-      approveLetter,
-      fetchLetters,
-      navigate,
-      toast,
-    ]
+    [id, uiLetter, handleLetterUpdate, approveLetter, sendBackLetter, navigate, toast]
   );
 
   const handleCancel = () => {

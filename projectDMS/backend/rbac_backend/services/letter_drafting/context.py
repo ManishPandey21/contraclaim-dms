@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from textwrap import shorten
+import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ...models.letter import Letter
@@ -29,10 +30,45 @@ def condense_text(value: Optional[str], width: int = 600) -> Optional[str]:
 
 
 from ..publication_policy import consumable_fact_text, consumable_summary
+from .clause_checker import normalize_cited_clause, parent_and_item
+
+_NAMED_CLAUSES = re.compile(
+    r"\b(?:sub-?clauses?|clauses?|GCC|SCC|PCC|COPA)\s*"
+    r"((?:\d+(?:\.\d+)*(?:\s?\([a-z0-9]{1,3}\))*(?:\s*(?:,|and|&|to|or|read with)\s*(?:sub-?clauses?\s*)?(?=\d))?)+)",
+    re.IGNORECASE,
+)
+_CLAUSE_NUMBER = re.compile(r"\d+(?:\.\d+)*(?:\s?\([a-z0-9]{1,3}\))*", re.IGNORECASE)
+
+
+def named_clause_numbers(*texts: Optional[str]) -> List[str]:
+    """Clause numbers a text names, in order, one per clause.
+
+    Every number of a list counts ("Sub-Clauses 17.8 and 17.9"), and an item is
+    read as its clause ("17.5(b)" as 17.5), because the clause is the record.
+    """
+    numbers: List[str] = []
+    for text in texts:
+        for listed in _NAMED_CLAUSES.findall(text or ""):
+            for cited in _CLAUSE_NUMBER.findall(listed):
+                number = normalize_cited_clause(re.sub(r"\s+", "", cited)) or ""
+                item = parent_and_item(number)
+                number = item[0] if item else number
+                if number and number not in numbers:
+                    numbers.append(number)
+    return numbers
 
 
 class DraftContextBuilder:
     """Builds a scoped v2 context bundle and deterministic source ledger."""
+
+    #: Eligible rows ranked for a draft. A volume holds several hundred
+    #: authorised clauses, so a small cap here hides most of the contract.
+    CLAUSE_ROWS_RANKED = 3000
+    #: Clauses offered by ranking, besides the ones the request names.
+    RANKED_CLAUSES = 6
+    #: Clauses the request names are always offered, up to this many.
+    NAMED_CLAUSES = 20
+    NAMED_CLAUSE_CHARS = 4000
 
     def __init__(
         self,
@@ -273,6 +309,25 @@ class DraftContextBuilder:
             warnings.append(f"Contract evidence unavailable: {exc}")
             return None
 
+    async def clause_sources_by_number(
+        self, letter: Letter, numbers: Sequence[str], current_user: Any
+    ) -> List[SourceEvidence]:
+        """The governing wording of the named clauses, and of what amends them.
+
+        The same universe and the same authorisation as a draft run: a clause
+        that may not be evidence there is not shown to the writer here either.
+        """
+        org_id = str(getattr(letter, "organization_id", "") or "")
+        project_id = str(getattr(letter, "project_id", "") or "")
+        wanted = [number for number in numbers if number]
+        if not wanted:
+            return []
+        warnings: List[str] = []
+        universe = await self._contract_evidence_universe(org_id, project_id, current_user, warnings)
+        request = DraftRunCreateRequest(clauses_to_consider=wanted)
+        found = await self._clause_record_sources(letter, request, org_id, project_id, universe, warnings)
+        return [source for source in found if source.clause_number in set(wanted)]
+
     async def _clause_record_sources(
         self,
         letter: Letter,
@@ -323,17 +378,49 @@ class DraftContextBuilder:
             if part
         ).lower()
         terms = {t for t in query_text.split() if len(t) > 3}
+        named = list(
+            dict.fromkeys(
+                [
+                    *(n for n in (normalize_cited_clause(c) for c in request.clauses_to_consider) if n),
+                    *named_clause_numbers(
+                        *request.clauses_to_consider,
+                        request.points,
+                        request.subject or letter.subject,
+                        request.purpose,
+                        request.background_facts,
+                        *(answer.answer for answer in request.user_direction_answers),
+                    ),
+                ]
+            )
+        )[: self.NAMED_CLAUSES]
         try:
-            cursor = self.db.contract_clauses.find(
-                {
-                    "org_id": org_id,
-                    "project_id": project_id,
-                    "is_current": True,
-                    "is_authorised_for_ai": True,
-                    "document_id": {"$in": eligible},
-                }
-            ).limit(60)
-            records = [doc async for doc in cursor]
+            governing = {
+                "org_id": org_id,
+                "project_id": project_id,
+                "is_current": True,
+                "is_authorised_for_ai": True,
+                "document_id": {"$in": eligible},
+            }
+            # A cover or contents line of a file whose structure is confirmed
+            # is not a provision, whatever its authorisation flag says.
+            records = [
+                doc
+                async for doc in self.db.contract_clauses.find(governing).limit(self.CLAUSE_ROWS_RANKED)
+                if not doc.get("excluded_from_ai")
+            ]
+            if named:
+                # Asked for by number as well, so that a clause the request
+                # relies on is found however many rows the contract has.
+                known = {str(doc.get("_id")) for doc in records}
+                records.extend(
+                    [
+                        doc
+                        async for doc in self.db.contract_clauses.find(
+                            {**governing, "clause_no": {"$in": named}}
+                        ).limit(self.NAMED_CLAUSES * 10)
+                        if not doc.get("excluded_from_ai") and str(doc.get("_id")) not in known
+                    ]
+                )
         except Exception as exc:
             warnings.append(f"Clause record retrieval skipped: {exc}")
             return []
@@ -349,17 +436,19 @@ class DraftContextBuilder:
                 )
             ).lower()
             hits = sum(1 for term in terms if term in haystack)
-            requested = any(
-                record.get("clause_no") == wanted.strip()
-                for wanted in request.clauses_to_consider
-            )
+            requested = record.get("clause_no") in named
             score = hits / max(len(terms), 1) + (1.0 if requested else 0.0)
             if score > 0:
                 scored.append((score, record))
         scored.sort(key=lambda item: item[0], reverse=True)
         sources: List[SourceEvidence] = []
-        for score, record in scored[:6]:
-            text = condense_text(record.get("cleaned_text"), 1000)
+        relied_on = [item for item in scored if item[1].get("clause_no") in named]
+        ranked = [item for item in scored if item[1].get("clause_no") not in named]
+        for score, record in [*relied_on, *ranked[: max(self.RANKED_CLAUSES - len(relied_on), 0)]]:
+            # A clause the reply relies on is quoted in full: its second stage or
+            # its time limit is often past the first thousand characters.
+            relied = record.get("clause_no") in named
+            text = condense_text(record.get("cleaned_text"), self.NAMED_CLAUSE_CHARS if relied else 1000)
             clause_no = record.get("clause_no")
             pages = [p for p in [record.get("page_start"), record.get("page_end")] if p]
             sources.append(
@@ -380,9 +469,105 @@ class DraftContextBuilder:
                     metadata={
                         "clause_uid": record.get("clause_uid"),
                         "document_type": record.get("document_type"),
+                        "contract_section": record.get("contract_section"),
+                        "special_conditions_part": record.get("special_conditions_part"),
                         "structured": True,
                     },
                 )
+            )
+        sources.extend(
+            await self._special_condition_sources(
+                [str(s.clause_number) for s in sources if s.clause_number],
+                org_id,
+                project_id,
+                eligible,
+                warnings,
+            )
+        )
+        return sources
+
+    async def _special_condition_sources(
+        self,
+        clause_numbers: List[str],
+        org_id: str,
+        project_id: str,
+        eligible: List[str],
+        warnings: List[str],
+    ) -> List[SourceEvidence]:
+        """The Special Conditions items that touch the clauses just selected.
+
+        A General Conditions clause is not offered to the drafter without the
+        items that amend it. Each part's item is its own source, with its own
+        wording and pages: two parts amending one clause are never joined, and
+        neither is placed above the other. Only an item a person has verified
+        is evidence; an unverified one is named in a warning so that it is
+        checked by hand rather than silently left out.
+        """
+        from ..contract_clause.structure_service import load_modifications
+
+        if not clause_numbers:
+            return []
+        try:
+            found = await load_modifications(
+                self.db, org_id, project_id, clause_numbers, document_ids=eligible
+            )
+        except Exception as exc:
+            warnings.append(f"Special Conditions for the selected clauses could not be read: {exc}")
+            return []
+        sources: List[SourceEvidence] = []
+        seen: set = set()
+        for number, items in found.items():
+            for item in items:
+                part = item.get("special_conditions_part")
+                name = f"SCC Part {part}" if part else "Special Conditions"
+                ref = f"{name} item {item.get('item_no')} (page {item.get('page_start')})"
+                if not item.get("verified"):
+                    warnings.append(
+                        f"{ref} touches Clause {number} but its reading has not been verified; "
+                        "check the Special Conditions wording by hand before relying on Clause "
+                        f"{number}."
+                    )
+                    continue
+                key = str(item.get("modification_id"))
+                if key in seen:
+                    continue
+                seen.add(key)
+                effect = str(item.get("effect") or "").replace("_", " ")
+                scope = f" ({item['part_scope']})" if item.get("part_scope") else ""
+                text = condense_text(item.get("text"), self.NAMED_CLAUSE_CHARS)
+                pages = [p for p in [item.get("page_start"), item.get("page_end")] if p]
+                sources.append(
+                    SourceEvidence(
+                        source_id=f"special_condition:{key}",
+                        source_type="contract_clause",
+                        allowed_use="clause",
+                        organization_id=org_id,
+                        project_id=project_id,
+                        label=f"{name}{scope} item {item.get('item_no')}: {effect} GCC Clause {number}",
+                        text=text,
+                        snippet=condense_text(text, 300),
+                        document_id=str(item.get("document_id") or "") or None,
+                        clause_number=number,
+                        clause_title=item.get("title"),
+                        page_numbers=sorted(set(int(p) for p in pages)),
+                        score=1.0,
+                        metadata={
+                            "modification_id": key,
+                            "contract_section": "special_conditions",
+                            "special_conditions_part": part,
+                            "part_scope": item.get("part_scope"),
+                            "effect": item.get("effect"),
+                            "effect_phrase": item.get("effect_phrase"),
+                            "modifies_clause": number,
+                            "structured": True,
+                        },
+                    )
+                )
+        if len({s.metadata.get("special_conditions_part") for s in sources}) > 1:
+            warnings.append(
+                "More than one part of the Special Conditions amends the selected clauses. "
+                "Apply the part that governs the work concerned; where the matter concerns "
+                "both, evaluate each part separately and refer any conflict for contractual review."
             )
         return sources
 

@@ -486,7 +486,99 @@ class ClauseChunkingAgent:
             )
             return ClauseProcessingSummary(document_id=str(document.get("_id") or document_id))
 
-        scope = DocumentScope(
+        scope = self.scope_for_document(document, document_id)
+
+        self._ensure_phase3_services()
+        # Once a person has confirmed the document's structure, its clause
+        # records are the ones people review, correct, verify and authorise.
+        # A re-index must not read the flat text over them again (that rewrote
+        # reviewed wording and added records in production): it keeps every
+        # record as it is and only writes the search vectors still owed for
+        # records a person has authorised.
+        from .structure_service import confirmed_structure_for
+
+        if await confirmed_structure_for(self.db, scope.document_id):
+            return await self.reindex_confirmed_document(current_user, scope)
+
+        pages = await self._load_ocr_pages(scope.document_id)
+        cleaned_text, page_index = self._assemble_pages(pages)
+        clauses = self._detect_clauses(cleaned_text, page_index)
+        # General Conditions pages a person had rebuilt from the page layout
+        # are not written from the flat text again: their records come from
+        # the rebuild below, so an unchanged clause keeps its review state.
+        from .structure_service import rebuilt_general_conditions_ranges
+
+        rebuilt = await rebuilt_general_conditions_ranges(self.db, scope.document_id)
+        if rebuilt:
+            clauses = [
+                clause
+                for clause in clauses
+                if not (clause.page_start and any(a <= int(clause.page_start) <= b for a, b in rebuilt))
+            ]
+        tables = self.detect_tables(pages) + self.detect_boq_tables(pages)
+        summary = await self.process(current_user, scope, clauses, tables, total_pages=len(pages))
+        # Re-indexing writes clause records afresh. A structure a person has
+        # confirmed for this document still holds, so its sections are put
+        # back on the records rather than left to a later, forgotten step.
+        from .structure_service import reapply_confirmed_structure
+
+        await reapply_confirmed_structure(self.db, scope.document_id)
+        # Where a person had the General Conditions rebuilt from the page
+        # layout, a re-index must not bring the flat-text records back.
+        from .structure_service import rerun_general_conditions_rebuild
+
+        try:
+            await rerun_general_conditions_rebuild(self.db, self, document, scope)
+        except Exception as exc:
+            logger.warning("General Conditions rebuild after re-index failed for %s: %s", scope.document_id, exc)
+            summary.errors.append(f"general_conditions_rebuild_failed: {exc}")
+            summary.human_review_required = True
+        return summary
+
+    async def reindex_confirmed_document(self, current_user: Any, scope: DocumentScope) -> ClauseProcessingSummary:
+        """Re-index of a document with a confirmed structure: records kept, vectors owed written."""
+        await self.storage.authorize_processing_run(
+            current_user,
+            org_id=scope.org_id,
+            project_id=scope.project_id,
+            contract_id=scope.contract_id,
+            document_id=scope.document_id,
+        )
+        summary = ClauseProcessingSummary(document_id=scope.document_id)
+        summary.records_written = {"kept": 0, "embedded": 0}
+        summary.errors.append("structure_confirmed: clause records kept as reviewed; only search vectors written")
+        collection = self.db[self.storage.COLLECTION]
+        summary.records_written["kept"] = await collection.count_documents({"document_id": scope.document_id})
+        rows = [
+            row
+            async for row in collection.find(
+                {
+                    "document_id": scope.document_id,
+                    "is_current": True,
+                    "is_authorised_for_ai": True,
+                    "excluded_from_ai": {"$ne": True},
+                    "withheld_from_ai": {"$ne": True},
+                    "embedding_status": {"$ne": "done"},
+                }
+            )
+        ]
+        if rows and self.embedding_service is not None:
+            if await self._publication_withheld(scope.document_id):
+                summary.errors.append("embedding_withheld: publication authority")
+            else:
+                try:
+                    records = [ContractClause(**{k: v for k, v in row.items() if k != "_id"}) for row in rows]
+                    emb = await self.embedding_service.index_clauses(records)
+                    summary.records_written["embedded"] = emb.get("embedded", 0)
+                except Exception as exc:  # pragma: no cover - external service
+                    logger.warning("clause embedding failed: %s", exc)
+                    summary.errors.append(f"embedding_failed: {exc}")
+        await self._write_run(current_user, scope, summary)
+        return summary
+
+    @staticmethod
+    def scope_for_document(document: Dict[str, Any], document_id: str) -> DocumentScope:
+        return DocumentScope(
             org_id=str(document.get("organization_id") or ""),
             project_id=str(document.get("project_id") or ""),
             contract_id=str(document.get("contract_id") or document.get("_id") or document_id),
@@ -497,13 +589,6 @@ class ClauseChunkingAgent:
             revision=document.get("revision"),
             source_file_path=document.get("filepath_local") or document.get("file_path"),
         )
-
-        self._ensure_phase3_services()
-        pages = await self._load_ocr_pages(scope.document_id)
-        cleaned_text, page_index = self._assemble_pages(pages)
-        clauses = self._detect_clauses(cleaned_text, page_index)
-        tables = self.detect_tables(pages) + self.detect_boq_tables(pages)
-        return await self.process(current_user, scope, clauses, tables, total_pages=len(pages))
 
     @staticmethod
     def detect_boq_tables(pages: List[Dict[str, Any]]) -> List[DetectedTable]:

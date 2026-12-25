@@ -176,6 +176,7 @@ class ClauseStorageService:
         chunk_part: int,
         chunk_index: int = 0,
         duplicate_ordinal: int = 1,
+        namespace: Optional[str] = None,
     ) -> str:
         """Deterministic per-clause-part identity for idempotent upserts.
 
@@ -184,10 +185,19 @@ class ClauseStorageService:
         ``clause_no`` appearing more than once in a document) are disambiguated
         by ``duplicate_ordinal`` so they do not collide onto one record (req #2).
         The first occurrence keeps the legacy key for backward compatibility.
+
+        ``namespace`` keeps records written by a section-specific reader (for
+        example the General Conditions rebuild) apart from the records of other
+        sections of the same document that print the same clause number (a
+        contents line "13.3.4", a Special Conditions item "13.3.4").  Without
+        it they share one identity and one would be written over the other.
+        Records written without a namespace keep their legacy identity.
         """
         key = cls.normalize_clause_no(clause_no) or f"__section_{chunk_index}"
         if duplicate_ordinal and duplicate_ordinal > 1:
             key = f"{key}#dup{duplicate_ordinal}"
+        if namespace:
+            key = f"{namespace}::{key}"
         raw = "|".join(
             [str(org_id), str(project_id), str(contract_id), str(document_id), key, str(chunk_part)]
         )
@@ -211,12 +221,14 @@ class ClauseStorageService:
             quality_status = "needs_review"
         else:
             quality_status = "validated"
-        # Only fully validated, high/medium-confidence clauses are auto-authorised for AI.
-        is_authorised = quality_status == "validated"
+        # A reader never authorises a clause for AI use, however confident it
+        # is: only a person does, on the review screen or by authorising the
+        # document (index_service), so AI reads only reviewed wording.
+        # ``quality_status`` stays the reader's own judgement of its output.
         return {
             "quality_status": quality_status,
             "human_review_required": human_review,
-            "is_authorised_for_ai": is_authorised,
+            "is_authorised_for_ai": False,
         }
 
     # ------------------------------------------------------------------ #
@@ -349,6 +361,13 @@ class ClauseStorageService:
         collection = self.db[self.COLLECTION]
         now = datetime.utcnow()
         existing = await collection.find_one({"clause_uid": record.clause_uid})
+        if existing and existing.get("correction_locked") and not force_reset:
+            # A person corrected this record on the review screen (wording,
+            # number, boundary, classification) or retired it in a merge. A
+            # reader running again must not put its own reading back: the
+            # record, its history and its review state are left exactly as
+            # they are. What the reader extracted is kept on the record.
+            return "preserved"
 
         doc = record.to_mongo()
         doc.pop("created_at", None)  # created_at is set once, on insert
@@ -357,6 +376,23 @@ class ClauseStorageService:
         human_edited = bool(existing and existing.get("manually_edited") and not force_reset)
         if existing is not None:
             content_changed = existing.get("checksum") != record.checksum
+            if existing.get("verified_by") and not human_edited and not force_reset:
+                if content_changed:
+                    # A person verified (and perhaps authorised) the wording
+                    # the reader has now read differently. Their decision does
+                    # not carry over to wording they never saw: the record
+                    # goes back for review and out of AI use.
+                    doc["is_authorised_for_ai"] = False
+                    doc["verified_by"] = None
+                    doc["verified_at"] = None
+                    doc["human_review_required"] = True
+                    doc["reader_wording_changed_at"] = now
+                    doc["verified_wording_checksum"] = existing.get("checksum")
+                else:
+                    # Same wording as the person verified: keep their decision.
+                    for field in self._HUMAN_EDIT_FIELDS:
+                        if field in existing:
+                            doc[field] = existing[field]
             if content_changed:
                 doc["embedding_status"] = "pending"
                 doc["qdrant_point_id"] = None

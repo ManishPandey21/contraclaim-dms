@@ -488,7 +488,7 @@ const ContractViewerPage: React.FC = () => {
               </TabsContent>
 
               <TabsContent value="clauses" className="m-0 p-4">
-                <ClauseIndexTab documentId={selectedDocId} onOpenPage={openSourcePage} />
+                <ClauseIndexTab documentId={selectedDocId} onOpenPage={openSourcePage} pdfUrl={pdfUrl} />
               </TabsContent>
             </Tabs>
           </CardContent>

@@ -17,8 +17,15 @@ import type {
 
 const bench = (letterId: string) => `/letters/${encodeURIComponent(letterId)}/bench`;
 
-export async function fetchBenchAvailability(): Promise<BenchAvailability> {
-  const { data } = await api.get<BenchAvailability>("/letters/bench/availability");
+/**
+ * Whether the Bench is on. A ContraClaim Staff account has no organisation of
+ * its own, so it names the organisation it is working in (the navbar
+ * selection); the server honours that only when the caller is entitled to it.
+ */
+export async function fetchBenchAvailability(organizationId?: string): Promise<BenchAvailability> {
+  const { data } = await api.get<BenchAvailability>("/letters/bench/availability", {
+    params: organizationId ? { organization_id: organizationId } : undefined,
+  });
   return data;
 }
 

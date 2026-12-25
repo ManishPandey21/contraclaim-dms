@@ -256,11 +256,44 @@ export const BENCH_MIN_HEIGHT = 420;
 
 /** Height that fills the viewport below the element's top edge, never less than a usable minimum. */
 export function fillHeight(viewportHeight: number, top: number): number {
-  return Math.max(BENCH_MIN_HEIGHT, Math.round(viewportHeight - Math.max(0, top)));
+  return Math.max(BENCH_MIN_HEIGHT, Math.floor(viewportHeight - Math.max(0, top)));
 }
 
 /** On a phone the Bench takes the whole screen instead of the sliver the app shell leaves it. */
 export const BENCH_FULLSCREEN_MAX = 640;
+/**
+ * The same on a short window (a small laptop, or a browser zoomed far in): below
+ * this height the app's top bar would leave the panes too little room, and the
+ * page would have to scroll as well as its panes.
+ */
+export const BENCH_FULLSCREEN_SHORT = 560;
+
+export function needsWholeScreen(viewportWidth: number, viewportHeight: number): boolean {
+  if (viewportWidth <= 0 || viewportHeight <= 0) return false;
+  return viewportWidth < BENCH_FULLSCREEN_MAX || viewportHeight < BENCH_FULLSCREEN_SHORT;
+}
+
+/** Narrowest a side-by-side pane may be dragged, in pixels. */
+export const BENCH_PANE_MIN_WIDTH = 320;
+
+/**
+ * The range the letter/positions divider may move in, as a share of the
+ * container: never past the fixed limits, and never so far that a pane is
+ * narrower than it can be read at this width.
+ */
+export function splitRange(containerWidth: number, min: number, max: number): { min: number; max: number } {
+  if (containerWidth <= 0) return { min, max };
+  const floor = Math.min(50, (BENCH_PANE_MIN_WIDTH / containerWidth) * 100);
+  const low = Math.max(min, Math.ceil(floor));
+  return { min: low, max: Math.max(low, Math.min(max, 100 - low)) };
+}
+
+/** F6 moves between the Bench's regions; Shift+F6 goes back. */
+export function nextRegionIndex(current: number, count: number, backwards: boolean): number {
+  if (count <= 0) return -1;
+  if (current < 0) return backwards ? count - 1 : 0;
+  return (current + (backwards ? -1 : 1) + count) % count;
+}
 
 /**
  * Bring an element into view by scrolling ONLY its own Bench pane. Unlike
@@ -289,4 +322,42 @@ export function unresolvedStatements(grounding: GroundingStatement[] | undefined
   return (grounding ?? []).filter(
     (s) => s.material && BLOCKING_GROUNDING.has(s.status) && s.classification !== "requires_confirmation"
   );
+}
+
+/** [CONFIRM: ...] placeholders still in the reply. The server refuses approval while one is open. */
+export function openPlaceholders(grounding: GroundingStatement[] | undefined): GroundingStatement[] {
+  return (grounding ?? []).filter(
+    (s) => s.classification === "requires_confirmation" && BLOCKING_GROUNDING.has(s.status)
+  );
+}
+
+/** One line on what still holds approval, or that nothing does. */
+export function groundingSummary(grounding: GroundingStatement[] | undefined): string {
+  const facts = unresolvedStatements(grounding).length;
+  const placeholders = openPlaceholders(grounding).length;
+  if (!facts && !placeholders) {
+    return "Every factual statement is backed by a source, a user input or a recorded confirmation.";
+  }
+  const parts: string[] = [];
+  if (facts) parts.push(facts === 1 ? "1 statement is not backed by the sources" : `${facts} statements are not backed by the sources`);
+  if (placeholders) {
+    parts.push(placeholders === 1 ? "1 placeholder still needs to be filled" : `${placeholders} placeholders still need to be filled`);
+  }
+  return `${parts.join(", and ")}. The draft cannot be approved until this is resolved.`;
+}
+
+/**
+ * Why a step shows the rule-based result. The server stores the cause as
+ * "ErrorType: message"; an answer in the wrong form is not an outage, and
+ * waiting for the service to come back would not help the person.
+ */
+export function degradedReason(error?: string | null): string {
+  const text = error ?? "";
+  if (/not sent to the language model/i.test(text)) {
+    return text.replace(/^\w+:\s*/, "");
+  }
+  if (/^ValidationError|^SkillStepError: Model reply/.test(text)) {
+    return "The language model answered, but its answer was not in a usable form, so this is the rule-based result. Run it again, and report it if it happens twice.";
+  }
+  return "The language model was unavailable, so this is the rule-based result. Run it again when the service is back.";
 }

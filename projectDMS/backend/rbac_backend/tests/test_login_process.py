@@ -187,3 +187,135 @@ def test_me_controller_returns_effective_permissions():
     assert resolved["email"] == "superadmin@example.com"
     assert resolved["roles"] == ["superadmin"]
     assert resolved["permissions"] == ["dms.document.view", "dms.document.upload"]
+
+
+def test_me_controller_returns_names_of_custom_roles():
+    """A custom role is stored on the user by id; /me must also give its name.
+
+    Without the name the sidebar can only print the raw role id under the
+    person's name.
+    """
+
+    class UserService:
+        async def get_user_by_id(self, _user_id):
+            return current_user
+
+        async def get_role_names(self, role_ids):
+            assert role_ids == ["6b23bf0c273ba417a00681ad"]
+            return {"6b23bf0c273ba417a00681ad": "Letter Drafter - System"}
+
+    class PermissionService:
+        async def get_effective_permission_names(self, _user_id):
+            return []
+
+    controller = auth.AuthController(
+        auth_service=object(),
+        user_service=UserService(),
+        authorization_service=object(),
+        rate_limiter=object(),
+        audit_logger=object(),
+    )
+    controller.permission_service = PermissionService()
+
+    current_user = CurrentUser(
+        id="6b23c3d529cd3ea3ba7d5d44",
+        username="drafter",
+        email="drafter@example.com",
+        roles=["6b23bf0c273ba417a00681ad"],
+        organization_id=None,
+        organizations=[],
+        projects=[],
+        disabled=False,
+    )
+
+    import anyio
+
+    resolved = anyio.run(controller.get_current_user_info, current_user)
+
+    assert resolved["roles"] == ["6b23bf0c273ba417a00681ad"]
+    assert resolved["role_names"] == {
+        "6b23bf0c273ba417a00681ad": "Letter Drafter - System"
+    }
+
+
+def test_me_controller_survives_a_failed_role_name_lookup():
+    class UserService:
+        async def get_user_by_id(self, _user_id):
+            return current_user
+
+        async def get_role_names(self, _role_ids):
+            raise RuntimeError("roles collection unavailable")
+
+    class PermissionService:
+        async def get_effective_permission_names(self, _user_id):
+            return []
+
+    controller = auth.AuthController(
+        auth_service=object(),
+        user_service=UserService(),
+        authorization_service=object(),
+        rate_limiter=object(),
+        audit_logger=object(),
+    )
+    controller.permission_service = PermissionService()
+
+    current_user = CurrentUser(
+        id="6b23c3d529cd3ea3ba7d5d44",
+        username="drafter",
+        email="drafter@example.com",
+        roles=["6b23bf0c273ba417a00681ad"],
+        organization_id=None,
+        organizations=[],
+        projects=[],
+        disabled=False,
+    )
+
+    import anyio
+
+    resolved = anyio.run(controller.get_current_user_info, current_user)
+
+    assert resolved["roles"] == ["6b23bf0c273ba417a00681ad"]
+    assert resolved["role_names"] == {}
+
+
+def test_user_service_resolves_role_names_by_object_id_and_string_id():
+    from rbac_backend.services.user_service import UserService
+
+    object_id = ObjectId("6b23bf0c273ba417a00681ad")
+
+    class _Cursor:
+        def __init__(self, docs):
+            self._docs = docs
+
+        async def to_list(self, length=None):
+            return self._docs
+
+    class _Roles:
+        def find(self, query, projection=None):
+            wanted = set()
+            for clause in query["$or"]:
+                wanted.update(clause["_id"]["$in"])
+            docs = [
+                {"_id": object_id, "name": "Letter Drafter - System"},
+                {"_id": "orgadmin", "name": "orgadmin"},
+                {"_id": ObjectId(), "name": "Someone else's role"},
+            ]
+            return _Cursor([doc for doc in docs if doc["_id"] in wanted])
+
+    class _Db:
+        roles = _Roles()
+
+    service = UserService.__new__(UserService)
+    service.db = _Db()
+
+    import anyio
+
+    names = anyio.run(
+        service.get_role_names,
+        ["6b23bf0c273ba417a00681ad", "orgadmin", "missing-role"],
+    )
+
+    assert names == {
+        "6b23bf0c273ba417a00681ad": "Letter Drafter - System",
+        "orgadmin": "orgadmin",
+    }

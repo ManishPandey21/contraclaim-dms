@@ -9,11 +9,11 @@
 # closed. Hashes come from the server's release manifests; no credential or
 # server access is needed to verify them in CI.
 current:
-  release_tag: prod-role-scope-2026-12-04
-  release_sha: f2be5bc90c8b2e70669f5b0985c1138ba81755c7
-  manifest_sha256: ca84ff4297a7f87852dbe1559b4b6081ccc66b9900ed6b82991b104782cafa2e
-  receipt_sha256: 38519634a61810cf6d9218de2a2ee16b2e66d7415376d455524578023cdf671f
-  promoted_at: "2026-12-04T14:43:00+05:30"
+  release_tag: prod-bench-clauses-2026-12-24
+  release_sha: 19f2e00c57fa88661f51cc2957059c8b202b9eb6
+  manifest_sha256: 55fdfa581a9b8fff3a832b0557f98db1c5a193f179a38cb99b20176e0e63f08d
+  receipt_sha256: 25a2ba5131de6d87097d897edfcbcaff42327ac21eac22059e02ef4ec009fa68
+  promoted_at: "2026-12-24T20:21:47+05:30"
 history:
   - event: promote
     release_tag: prod-letterbench-2026-11-29
@@ -35,3 +35,51 @@ history:
     release_tag: prod-role-scope-2026-12-04
     release_sha: f2be5bc90c8b2e70669f5b0985c1138ba81755c7
     at: "2026-12-04T14:43:00+05:30"
+  - event: promote
+    release_tag: prod-approval-controls-2026-12-17
+    release_sha: a7aa6c454ce887355f5dca8e5f95c814434f6265
+    at: "2026-12-17T23:04:15+05:30"
+  - event: promote
+    release_tag: prod-staff-access-2026-12-18
+    release_sha: e6098048e328e7520ffcb7eafb049de029683db8
+    at: "2026-12-18T12:10:32+05:30"
+  - event: promote
+    release_tag: prod-clause-grounding-2026-12-18
+    release_sha: 1584b5f78ef09c8c2074b20fac57d43debce5b43
+    at: "2026-12-18T22:45:28+05:30"
+  - event: promote
+    release_tag: prod-contract-structure-2026-12-19
+    release_sha: 38bb9f0b3536d64a956c46f70d54d361100877fd
+    at: "2026-12-19T12:32:43+05:30"
+  - event: promote
+    release_tag: prod-clause-correction-2026-12-21
+    release_sha: 052240e5674fd0baf6cc362df0000c23b2f932cb
+    at: "2026-12-21T00:53:09+05:30"
+  - event: promote
+    release_tag: prod-reindex-navbar-2026-12-21
+    release_sha: 9f89bcb95e0a5574855f6abfb378de1270060c25
+    at: "2026-12-22T00:02:51+05:30"
+  - event: promote
+    release_tag: prod-qdrant-files-2026-12-22
+    release_sha: f4b434aec3a9eaa5f9b8a6cbb70707b865850d7c
+    at: "2026-12-22T12:25:03+05:30"
+  - event: promote
+    release_tag: prod-precedence-navbar-2026-12-23
+    release_sha: 3edcd7ca35c73dda70349e0917c48ab7dfe64ddd
+    at: "2026-12-23T13:10:40+05:30"
+  - event: promote
+    release_tag: prod-terms-sidebar-2026-12-23
+    release_sha: fbdc55bbfc94524c5db6df079791ab6795990fa8
+    at: "2026-12-23T17:14:47+05:30"
+  - event: promote
+    release_tag: prod-bench-staff-2026-12-23
+    release_sha: d250e07ab23e713679b8a418b490c40db881aec2
+    at: "2026-12-23T23:19:28+05:30"
+  - event: promote
+    release_tag: prod-staff-allocation-2026-12-24
+    release_sha: 53ae8f49ff0ebdf6723c03054343918bcd73359e
+    at: "2026-12-24T14:46:04+05:30"
+  - event: promote
+    release_tag: prod-bench-clauses-2026-12-24
+    release_sha: 19f2e00c57fa88661f51cc2957059c8b202b9eb6
+    at: "2026-12-24T20:21:47+05:30"

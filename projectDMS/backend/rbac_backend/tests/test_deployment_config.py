@@ -114,6 +114,19 @@ def test_gateway_healthcheck_probes_http() -> None:
     )
 
 
+def test_qdrant_may_hold_enough_open_files_for_every_collection() -> None:
+    """Production, 21 Dec 2026: on the container default of 1,024 open files
+    Qdrant stopped answering ("Too many open files") once the contract_clauses
+    collection began to fill. The limit must be raised in the compose file, so
+    it survives a container restart and a server reboot."""
+    text = COMPOSE_PROD.read_text(encoding="utf-8")
+    qdrant_block = text.split("\n  qdrant:", 1)[1].split("\n  falkordb:", 1)[0]
+    match = re.search(r"ulimits:\s*\n\s*nofile:\s*\n\s*soft:\s*(\d+)\s*\n\s*hard:\s*(\d+)", qdrant_block)
+    assert match, "the qdrant service must set ulimits.nofile"
+    soft, hard = int(match.group(1)), int(match.group(2))
+    assert soft >= 65536 and hard >= soft
+
+
 def test_falkordb_entrypoint_loads_graph_module() -> None:
     text = COMPOSE_PROD.read_text(encoding="utf-8")
     falkor_block = text.split("\n  falkordb:", 1)[1].split("\n  redis:", 1)[0]

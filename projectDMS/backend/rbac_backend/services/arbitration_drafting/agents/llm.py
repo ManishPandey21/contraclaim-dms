@@ -49,7 +49,7 @@ from ..paragraph_positions import sync_paragraph_position_projection
 
 logger = logging.getLogger(__name__)
 
-LLM_PROMPT_VERSION = "arbitration-agents-llm-1"
+LLM_PROMPT_VERSION = "arbitration-agents-llm-2"
 DEFAULT_LLM_MODEL = "gpt-4o-mini"
 
 _ISSUE_TYPES = {
@@ -259,6 +259,29 @@ class LLMArbitrationAgent(DeterministicArbitrationAgent):
 
     # --- LLM-driven handlers ---------------------------------------------------
 
+    async def _clause_instruction(self) -> str:
+        """The clause task, with the project's approved order of priority when it has one."""
+        try:
+            from ...contract_clause.precedence_governance import (
+                precedence_instruction,
+                read_approved_precedence,
+            )
+
+            rule = precedence_instruction(
+                await read_approved_precedence(
+                    self.db, self.case.get("organization_id"), self.case.get("project_id")
+                )
+            )
+        except Exception:  # the matrix is still built from its sources
+            rule = None
+        if not rule:
+            return CLAUSE_INSTRUCTION
+        return (
+            f"{CLAUSE_INSTRUCTION}\n"
+            f"When stating the main risk of a clause that another contract document amends or contradicts: {rule} "
+            "This order is guidance for reading the sources; it is not a source and is never a source_id."
+        )
+
     async def _clause_interpretation(self, agent_type: str) -> None:
         clauses = await self._clause_source_rows()
         if not clauses and self.case.get("arbitration_clause"):
@@ -282,7 +305,7 @@ class LLMArbitrationAgent(DeterministicArbitrationAgent):
         if not sources:
             self.warnings.append("Clause agent found no scoped contract clauses or arbitration clause text.")
             return
-        for row in await self._generate_rows(agent_type, CLAUSE_INSTRUCTION, sources):
+        for row in await self._generate_rows(agent_type, await self._clause_instruction(), sources):
             source_id = str(row["source_id"])
             clause = by_id[source_id]
             clause_number = _first(clause, "clause_number", "clause", "section_number", "reference") or "Unnumbered clause"

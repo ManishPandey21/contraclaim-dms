@@ -99,7 +99,8 @@ class ContractClause(BaseModel):
     is_current: bool = True
     is_superseded: bool = False
     superseded_by_clause_id: Optional[str] = None
-    is_authorised_for_ai: bool = True
+    #: Set only by a person (review screen, document authorisation).
+    is_authorised_for_ai: bool = False
     human_review_required: bool = False
 
     # --- Manual editorial state (Clause Index UI, req 25) ---

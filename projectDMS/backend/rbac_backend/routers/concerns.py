@@ -8,7 +8,8 @@ from fastapi import APIRouter, Depends, HTTPException, status, Query
 import logging
 from datetime import datetime
 
-from ..core.security import get_current_user, CurrentUser
+from ..core.security import get_current_user, CurrentUser, authorize_scope
+from ..core.tenant_context import ActiveScope, correspondence_scope
 from ..services.concern_service import ConcernService
 from ..services.party_service import PartyService
 from ..services.authorization_service import AuthorizationService
@@ -58,6 +59,13 @@ class ConcernController:
 
             # Validate and sanitize input
             validated_data = await self._validate_concern_input(concern_data)
+
+            # The concern's own organisation / project must be the caller's
+            authorize_scope(
+                current_user,
+                organization_id=validated_data.organization_id,
+                project_id=validated_data.project_id,
+            )
 
             # Validate party access if party is specified
             if validated_data.party_id:
@@ -282,6 +290,8 @@ class ConcernController:
             ) if concern_data.description else None,
             party_id=validate_object_id(concern_data.party_id)
                 if concern_data.party_id else None,
+            organization_id=concern_data.organization_id,
+            project_id=concern_data.project_id,
             status=concern_data.status or "open",
             priority=concern_data.priority or "medium"
         )
@@ -335,9 +345,22 @@ async def get_concern_controller() -> ConcernController:
 async def create_concern(
     concern_data: ConcernCreate,
     controller: ConcernController = Depends(get_concern_controller),
-    current_user: CurrentUser = Depends(get_current_user)
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
-    """Create new concern with validation."""
+    """Create a new concern in the navbar selection."""
+    # The page sends no organisation or project: the concern is raised where the
+    # navbar points. A body that names them must name the selection.
+    placed = {}
+    if not concern_data.project_id and selection.project_id:
+        placed["project_id"] = selection.project_id
+    if not concern_data.organization_id and selection.organization_id:
+        placed["organization_id"] = selection.organization_id
+    if placed:
+        concern_data = concern_data.model_copy(update=placed)
+    if not concern_data.organization_id:
+        selection.require_selection()
+    await selection.require_target(concern_data)
     return await controller.create_concern(concern_data, current_user)
 
 
@@ -351,10 +374,14 @@ async def get_concerns(
     status: Optional[str] = Query(None),
     priority: Optional[str] = Query(None),
     controller: ConcernController = Depends(get_concern_controller),
-    current_user: CurrentUser = Depends(get_current_user)
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
-    """Get concerns with filtering and pagination."""
+    """Get concerns with filtering and pagination, pinned to the navbar selection."""
+    organization_id, project_id = await selection.list_filters()
     filters = {
+        "organization_id": organization_id,
+        "project_id": project_id,
         "party_id": party_id,
         "search": search,
         "status": status,
@@ -370,10 +397,13 @@ async def get_concerns(
 async def get_concern(
     concern_id: str,
     controller: ConcernController = Depends(get_concern_controller),
-    current_user: CurrentUser = Depends(get_current_user)
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
     """Get specific concern by ID."""
-    return await controller.get_concern(concern_id, current_user)
+    concern = await controller.get_concern(concern_id, current_user)
+    await selection.require_visible(concern)
+    return concern
 
 
 @router.put("/{concern_id}", response_model=Concern)
@@ -382,9 +412,11 @@ async def update_concern(
     concern_id: str,
     update_data: ConcernUpdate,
     controller: ConcernController = Depends(get_concern_controller),
-    current_user: CurrentUser = Depends(get_current_user)
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
     """Update concern with validation."""
+    await selection.require_target(await controller.get_concern(concern_id, current_user))
     return await controller.update_concern(concern_id, update_data, current_user)
 
 
@@ -393,7 +425,9 @@ async def update_concern(
 async def delete_concern(
     concern_id: str,
     controller: ConcernController = Depends(get_concern_controller),
-    current_user: CurrentUser = Depends(get_current_user)
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
     """Delete concern with authorization checks."""
+    await selection.require_target(await controller.get_concern(concern_id, current_user))
     return await controller.delete_concern(concern_id, current_user)

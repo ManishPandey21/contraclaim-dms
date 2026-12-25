@@ -708,6 +708,10 @@ class UserService:
         u.hashed_password = stored_password_hash(doc) or ""
         u.credential_version = credential_version(doc)
         u.organization_id = doc.get("organization_id")
+        # What the account is (client user or ContraClaim staff). The users API
+        # reports it and the "only a Super Admin changes it" check compares with
+        # it; dropped here, every account read back as a client user.
+        u.account_type = doc.get("account_type") or "client_user"
         # Preserve profile metadata so profile routes can read/write them
         u.first_name = doc.get("first_name") or doc.get("firstName")
         u.last_name = doc.get("last_name") or doc.get("lastName")
@@ -806,6 +810,41 @@ class UserService:
         except Exception as e:
             logger.warning(f"get_project_names failed: {_describe_error(e)}")
             return []
+
+    async def get_role_names(self, role_ids: List[str]) -> Dict[str, str]:
+        """
+        Resolve display names for role ids, keyed by the id as given.
+
+        A user's ``roles`` holds built-in role keys (``orgadmin``) and, for
+        custom roles, the role document's id. Ids with no role document are
+        left out; a failed lookup returns an empty mapping.
+        """
+        try:
+            wanted = [str(rid).strip() for rid in (role_ids or []) if str(rid).strip()]
+            if not wanted:
+                return {}
+            obj_ids: List[ObjectId] = []
+            for rid in wanted:
+                try:
+                    obj_ids.append(ObjectId(rid))
+                except Exception:
+                    continue
+            or_filters: List[Dict[str, Any]] = [{"_id": {"$in": wanted}}]
+            if obj_ids:
+                or_filters.append({"_id": {"$in": obj_ids}})
+            docs = await self.db.roles.find(
+                {"$or": or_filters}, {"name": 1}
+            ).to_list(length=None)
+            names: Dict[str, str] = {}
+            for doc in docs:
+                name = str((doc or {}).get("name") or "").strip()
+                key = str((doc or {}).get("_id") or "")
+                if name and key in wanted:
+                    names[key] = name
+            return names
+        except Exception as e:
+            logger.warning(f"get_role_names failed: {_describe_error(e)}")
+            return {}
 
     async def get_users_paginated(self, query: Dict[str, Any], pagination: Dict[str, int]):
         """

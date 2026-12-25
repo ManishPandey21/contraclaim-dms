@@ -6,6 +6,7 @@ from ..core.database import get_database
 from ..core.security import get_current_user
 from ..core.tenant_context import ActiveScope, active_scope
 from ..models.user import User
+from ..services.authorization_service import AuthorizationService
 from ..services.policy_service import PolicyService
 from ..services.scope_service import ScopeService
 from ..services.child_document_service import TOP_LEVEL_DOCUMENTS
@@ -89,7 +90,26 @@ async def search_documents(
 
         # RBAC scoping
         roles = set(current_user.roles or [])
-        if "superadmin" not in roles:
+        if "superadmin" not in roles and ScopeService().is_staff(current_user):
+            # A ContraClaim Staff account belongs to no client organisation: it
+            # searches the documents its live allocations let it view, bounded
+            # as the document list is. The filters only narrow that.
+            selected = {
+                key: value
+                for key, value in (("organization_id", pinned_org), ("project_id", pinned_project))
+                if value
+            }
+            match_conditions.update(await AuthorizationService().build_document_query(current_user, selected))
+            narrowed = [
+                {field: {"$in": [str(value) for value in values]}}
+                for field, values in (("organization_id", organizations), ("project_id", projects))
+                if values
+            ]
+            if narrowed:
+                match_conditions["$and"] = [*match_conditions.get("$and", []), *narrowed]
+            organizations, projects = [], []
+            pinned_org = pinned_project = None
+        elif "superadmin" not in roles:
             scope = ScopeService()
             allowed_orgs = await scope.client_organization_ids(current_user)
             allowed_projects = await scope.client_project_ids(current_user)
@@ -316,7 +336,17 @@ async def get_search_suggestions(
             **TOP_LEVEL_DOCUMENTS,
         }
         roles = set(current_user.roles or [])
-        if "superadmin" not in roles:
+        pinned_org, pinned_project = await selection.list_filters(None, None)
+        if "superadmin" not in roles and ScopeService().is_staff(current_user):
+            # As in /search/documents: names come only from allocated documents.
+            selected = {
+                key: value
+                for key, value in (("organization_id", pinned_org), ("project_id", pinned_project))
+                if value
+            }
+            match_condition.update(await AuthorizationService().build_document_query(current_user, selected))
+            pinned_org = pinned_project = None
+        elif "superadmin" not in roles:
             scope = ScopeService()
             allowed_orgs = await scope.client_organization_ids(current_user)
             allowed_projects = await scope.client_project_ids(current_user)
@@ -330,7 +360,6 @@ async def get_search_suggestions(
                 match_condition["project_id"] = {"$in": sorted(allowed_projects)}
             else:
                 return {"suggestions": []}
-        pinned_org, pinned_project = await selection.list_filters(None, None)
         if pinned_org:
             match_condition["organization_id"] = pinned_org
         if pinned_project:

@@ -1,3 +1,4 @@
+import { requestErrorText } from "@/services/active-scope";
 import React, { useCallback, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { BenchReviewLink } from '@/components/letter-bench/BenchRoutes';
@@ -18,9 +19,8 @@ const LetterApprovalPage = () => {
   const {
     letters,
     users,
-    handleLetterUpdate,
     completeLetter,
-    fetchLetters,
+    sendBackLetter,
   } = useLetterWorkflow();
   const { toast } = useToast();
 
@@ -33,80 +33,37 @@ const LetterApprovalPage = () => {
     [letter, users]
   );
 
+  // The letter's text is never saved here: the final approver signs it as it
+  // stands and holds no edit right.
   const handleApproval = useCallback(
-    async (updatedLetter: any) => {
+    async (updatedLetter: UILetter, note?: string) => {
       if (!id) return;
-
-      const patch: Record<string, unknown> = {
-        content: updatedLetter.content,
-        comments: updatedLetter.comments,
-      };
-
-      if (updatedLetter.status === 'Review') {
-        patch.status = 'Review';
-      }
-      if (updatedLetter.status === 'Rejected') {
-        patch.status = 'Rejected';
-      }
-
-      await handleLetterUpdate(id, patch);
-      await fetchLetters();
-
-      if (updatedLetter.status === 'Completed') {
-        try {
-          await completeLetter(id);
-          await fetchLetters();
-          toast({
-            title: 'Letter completed',
-            description: 'Letter marked as completed.',
-          });
-          navigate(`/letters/${id}/completed`);
-        } catch (error: any) {
-          const description =
-            error?.response?.data?.detail ??
-            error?.message ??
-            'Unable to complete letter.';
-          toast({
-            title: 'Completion failed',
-            description,
-            variant: 'destructive',
-          });
-        }
+      const { status } = updatedLetter;
+      try {
+        if (status === 'Completed') await completeLetter(id);
+        else await sendBackLetter(id, status === 'Rejected' ? { reject: true } : { comment: note });
+      } catch (error: unknown) {
+        const [title, fallback] =
+          status === 'Completed'
+            ? ['Completion failed', 'Unable to complete letter.']
+            : status === 'Rejected'
+              ? ['Letter not rejected', 'Unable to reject the letter.']
+              : ['Letter not sent back', 'Unable to send the letter back.'];
+        toast({ title, description: requestErrorText(error, fallback, 'letter'), variant: 'destructive' });
         return;
       }
-
-      if (updatedLetter.status === 'Review') {
-        toast({
-          title: 'Sent back for review',
-          description: 'Letter returned to reviewers.',
-        });
-        navigate(`/letters/${id}/review`);
-        return;
-      }
-
-      if (updatedLetter.status === 'Rejected') {
-        toast({
-          title: 'Letter rejected',
-          description: 'Letter marked as rejected.',
-          variant: 'destructive',
-        });
+      if (status === 'Completed') {
+        toast({ title: 'Letter completed', description: 'Letter marked as completed.' });
+        navigate(`/letters/${id}/completed`);
+      } else if (status === 'Rejected') {
+        toast({ title: 'Letter rejected', description: 'Letter marked as rejected.', variant: 'destructive' });
         navigate('/letters');
-        return;
+      } else {
+        toast({ title: 'Sent back for review', description: 'Letter returned to reviewers.' });
+        navigate(`/letters/${id}/review`);
       }
-
-      toast({
-        title: 'Approval notes saved',
-        description: 'Updates stored successfully.',
-      });
     },
-    [
-      id,
-      handleLetterUpdate,
-      completeLetter,
-      fetchLetters,
-      navigate,
-      toast,
-    ]
+    [id, completeLetter, sendBackLetter, navigate, toast]
   );
 
   const handleCancel = () => {

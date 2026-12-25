@@ -305,6 +305,9 @@ class _FakeLetterController:
         self._store[letter_id] = _StoredLetter(letter)
         return letter
 
+    async def get_letter(self, letter_id: str, current_user: CurrentUser) -> Letter:
+        return self._store[letter_id].model
+
     async def get_conversation_chain(self, letter_id: str, current_user: CurrentUser) -> List[Letter]:
         return await self.conversation_service.get_conversation_chain(letter_id, current_user)
 
@@ -331,11 +334,16 @@ def fake_letter_controller():
     from rbac_backend.routers.letters import get_current_user as letters_get_current_user
 
     app.dependency_overrides[letters_get_current_user] = _override_user
+    # CL-4B: these letters live in org1 / proj1, so that is the navbar selection.
+    from rbac_backend.core.tenant_context import ActiveScope, correspondence_scope
+
+    app.dependency_overrides[correspondence_scope] = lambda: ActiveScope(None, None, "org1", "proj1")
     try:
         yield controller
     finally:
         app.dependency_overrides.pop(get_letter_controller, None)
         app.dependency_overrides.pop(letters_get_current_user, None)
+        app.dependency_overrides.pop(correspondence_scope, None)
 
 
 async def test_create_root_letter(fake_letter_controller) -> None:

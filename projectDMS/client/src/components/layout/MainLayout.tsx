@@ -16,12 +16,17 @@ const MainLayoutContent = () => {
   // window the viewer's own minimum height makes <main> scroll a little
   // instead of crushing the panes. Every other route keeps the page-scrolling
   // shell.
-  const boundedShell = location.pathname.startsWith('/documentviewer/');
+  // The Letter Bench is a working screen that fills the window: the top bar
+  // gives it back the height its padding would take, and the shell is bounded
+  // for it too, so the window itself never scrolls while its panes do.
+  const benchRoute = /^\/letters\/[^/]+\/bench\/?$/.test(location.pathname);
+  const compactNavbar = benchRoute;
+  const boundedShell = benchRoute || location.pathname.startsWith('/documentviewer/');
   return (
     <div className={`bg-docsumo-light flex ${boundedShell ? 'h-screen overflow-hidden' : 'min-h-screen'}`}>
       <Sidebar />
       <div className={`flex flex-col flex-1 overflow-hidden ${boundedShell ? 'min-h-0' : ''}`}>
-        <Navbar />
+        <Navbar compact={compactNavbar} />
         <main className={`flex-1 overflow-auto p-6 transition-all animate-fade-in ${boundedShell ? 'min-h-0' : ''}`}>
           {/*
             Section-level boundary: a crash in the routed page is contained to

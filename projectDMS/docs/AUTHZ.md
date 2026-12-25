@@ -273,6 +273,324 @@ promote a candidate of Y.
   User - so `ORG_TIER_ONLY_PERMISSIONS` does not survive to the policy. Measured
   against the real seeds on 2026-09-24.
 
+## ContraClaim staff reach a client only through an expert allocation
+
+A staff account (`account_type=contraclaim_staff`) has no organisation and no
+project list, and usually a custom role referenced by id. None of the role-name
+tiers in `authorize_scope` / `build_scope_query` apply to it. Its whole tie to a
+client is an `expert_allocations` row: organisation, project (or none for the
+whole organisation), status, optional dates, and `permissions_granted`.
+
+`ScopeService.has_expert_allocation` is the one reading of that row:
+
+* the account must be staff, the allocation `active` and inside its dates;
+* an organisation must be named; on a check of one record (`record_bound`, and always
+  with `explicit_only`) an allocation made for a project says
+  nothing about a record that has no project;
+* the role must hold the permission as well: `PolicyService.authorize` checks
+  `has_permission` first, so an allocation never makes up for a role.
+
+Where it is consulted:
+
+| Caller | Rule |
+|---|---|
+| `PolicyService.authorize`, `drafting.*` | Client scope for `drafting.request.create` / `drafting.skill.read`, otherwise the allocation. A staff account without client scope is admitted to those two by an allocation that grants them |
+| `PolicyService.authorize`, `dms.*` (client DMS) | Client scope, otherwise an allocation that **names the permission itself** (`explicit_only`): `*` and `assignment_role` grant nothing outside drafting |
+| `AuthorizationService.check_letter_access` | When `authorize_scope` refuses a staff account, the action is judged by its drafting permission instead of the client one: read `drafting.request.view`, update/write `drafting.draft.edit`, and the submit / approve / complete transitions by the stage permission the route names (`staff_permission`). `delete`, and an `admin` action that names no permission, are refused |
+| `AuthorizationService.build_letter_query` | A staff account with no client scope lists the letters of the allocations that grant `drafting.request.view`; request filters only narrow |
+
+The tenant-context routes (`core/tenant_context.py`: Documents, Contract Master,
+registers) answer membership with `is_client_scope_allowed`, which a staff account
+never passes. `resolve_active_scope` therefore also admits a staff account to the
+project a live allocation names, or to any project of an organisation it is
+allocated to as a whole (`_staff_allocated`); an allocation made for one package,
+letter or drafting request does not open the project. Selecting is not permission:
+each route still asks `PolicyService` for the permission of its action, which the
+allocation has to name, so a drafter allocated with `dms.document.view` reads
+documents and cannot reach a register its allocation does not name. Contract
+Master is not opened by this: `ContractService` still judges scope by client
+membership and refuses a staff account with 403. Document
+listings for staff are bounded by `AuthorizationService._staff_document_query` to
+the allocations that grant `dms.document.view`; fields stored on the staff user row
+grant nothing. `tests/test_staff_selection_scope.py` pins this. In practice a client
+user starts the request (`drafting.request.create`); staff work on the letter it
+creates.
+`tests/integration/test_letter_bench_staff_allocation_mongo.py` pins all of this
+with accounts shaped like the pilot's.
+
+### Managing allocations
+
+The Staff and Expert Allocations screen (`/admin/staff-allocations`) is the one
+place allocations are made and changed; `AllocationService` is the only writer.
+It adds no second authorization model: the rows it writes are the rows
+`ScopeService` reads, and nothing on the screen is a check.
+
+| Route (`/api/rbac-monetization/expert-allocations…`) | Gate |
+|---|---|
+| `GET` (listing), `GET /options`, `GET /{id}/history` | `drafting.request.assign` with no organisation named: a Super Admin or a holder of `drafting.admin` (the ContraClaim Drafting Manager role) |
+| `POST` | step-up `expert_allocation.manage`, then `drafting.request.assign` for the organisation and project the allocation names |
+| `PUT /{id}` | step-up `expert_allocation.manage`, then `drafting.request.assign` with no organisation named, checked before the row is read |
+
+What the writer refuses, so that a stored row means what the administrator meant:
+
+* an account that does not exist, is disabled, or is not `contraclaim_staff`;
+* an organisation or project that does not exist, or a project of another organisation;
+* no permission, `*`, `drafting.admin`, `dms.admin`, or a name outside the drafting
+  and client-DMS catalogues (the only two domains in which an allocation is consulted);
+* an end date before the start date, or already past at creation;
+* a second standing allocation (active or suspended, not past its end date) for the
+  same account, organisation and project: revoking one would otherwise leave access;
+* any change to a revoked allocation (a new one is created instead);
+* suspending or revoking without a reason.
+
+Dates are stored as dates. Before this they were stored as text, which the access
+check never matches, so a dated allocation gave no access at all. One allocation
+names one project or the whole organisation (`project_id` null); several projects
+are several rows, each with its own role, permissions, dates and status. The
+service roles `approver`, `contract_expert` and `contract_manager` imply no
+permission: an allocation in one of them grants only what it names (the older
+`drafter` / `reviewer` / `senior_reviewer` / `drafting_manager` keep their implied
+reading only for a row with an empty permission list, which this writer no
+longer creates). The listing's `state` (`active`, `scheduled`, `suspended`,
+`expired`, `revoked`) describes a row to a person; `ScopeService` alone decides
+access. Each write emits an `expert_allocation.*` audit event with the row before
+and after, and the history route reads those events back.
+
+Separation of drafter, reviewer and approver is enforced per letter by the
+approval chain (`test_letter_bench_approval_sod_mongo.py`), not by the allocation.
+An allocation that names more than one stage-signing permission is accepted and
+reported (`stage_signing_conflict`) so the administrator sees it. The Letter
+Bench rollout settings (canary organisation, project and users) are untouched: an
+allocation does not open the Bench to an account the rollout does not name.
+
+**Letters, tasks, reports and concerns follow the selection (CL-4B).** These
+modules are older than the navbar and are opened from notifications and task
+links, so they read the selection through the same module with two rules of
+their own (`ActiveScope.require_visible`, `ActiveScope.require_target`):
+
+| Request | No selection ("All") | Organisation selected | Project selected |
+|---|---|---|---|
+| List (`GET /letters`, `/tasks`, `/tasks/board`, `/concerns/`, report preview and download, audit export and review queue) | bounded by the caller's own scope, as before | pinned to that organisation | pinned to that project |
+| Read one record | as before | 403 `context_forbidden` if it is in another organisation | 403 `context_forbidden` if it is in another project |
+| Create, edit, assign, re-thread, submit, approve, complete, comment, delete | 400 `selection_required` | 400 `selection_required` for a record in a project; allowed for a record that belongs to the organisation and to no project | allowed for that project only, 403 `context_forbidden` otherwise |
+
+A filter in the request may narrow the selection and never leave it (403). The
+route's own authorisation still answers first: a record the caller may not read
+keeps the answer it had, so the selection reveals nothing about it. Letters,
+tasks and concerns use `correspondence_scope`, which also lets a staff account
+allocated to a single letter, package or drafting request select that item's
+project; reports use `active_scope`. Not bound: the drafting-run routes
+(`/letters/{id}/drafting/...`), the Letter Bench routes and arbitration.
+
+The concern routes called two `AuthorizationService` methods that did not exist
+(`build_concern_query`, `check_concern_access`), so listing, reading, editing and
+deleting a concern answered 500. They exist now: the list is bounded by
+`build_scope_query`, a single concern by `authorize_scope` and the `concerns:*`
+permission of the action, and a new concern is stored in the selected
+organisation and project (the page sends neither).
+
+**Navbar lists.** `GET /api/organizations` and `GET /api/projects` answer client
+membership, so they refuse a staff account. Its navbar is filled from
+`GET /api/rbac-monetization/expert-allocations/my-navigation-scope`
+(`ScopeService.staff_navigation_scope`): the organisation of each live allocation,
+and the project it names or, for a whole-organisation allocation, that
+organisation's active projects. The route answers about the caller only and takes
+no parameter. It returns names to choose from, not an entitlement: selecting one
+grants nothing, and "All Organisations" / "All Projects" in the navbar is the
+absence of a selection (no `X-Org-Id` / `X-Proj-Id`), never a wider scope.
+The letter workflow's Initiate New Letter form reads the same lists for a staff
+account (and offers the signed-in account as the drafter), instead of calling
+`/organizations` and `/users`, which refuse it.
+
+**Letter Bench availability hint.** `GET /api/letters/bench/availability` answers
+for the caller's own organisation. A staff account has none, so it may name the
+organisation it works in (`organization_id`, the navbar selection) and is
+answered for it only when one of its own live allocations names that
+organisation; Super Admin may name any. Anyone else is answered for their own
+organisation whatever they name, so the canary allow-list cannot be probed. The
+hint decides only whether the screen is shown: every Bench route still checks the
+letter's own organisation, project and the caller against the rollout lists.
+Pinned by `test_letter_bench_pilot_mongo.py`
+(`test_a_staff_drafter_with_no_organisation_sees_the_bench_where_it_is_allocated`).
+
+**Contract evidence.** The contract evidence universe
+(`resolve_authorized_project_universe`) is the set of contract documents whose
+clause text may reach a draft. For a client account it is decided by membership
+(`authorize_scope`), as before. A staff account belongs to no client, so it is
+admitted only where its role holds `dms.document.view` and a live allocation for
+that organisation and project names it; a wildcard or an assignment role grants
+nothing. Pinned by `test_letter_bench_staff_allocation_mongo.py`.
+
+**Authorising clauses for AI.** `POST /contracts/{id}/clauses/authorise`
+authorises every current clause of one contract document. It needs
+`dms.contract.clause.create` in the document's scope **and** a Super Admin, a
+reason of at least ten characters, and a document that may publish. Staff
+accounts cannot reach it. Pinned by
+`test_contract_clause_document_authorisation_mongo.py`.
+
+**Structure of a conditions-of-contract file, and a project's order of
+priority.** One uploaded file can bind the General Conditions, several parts
+of the Special Conditions and their schedules, so a clause is not classified
+by the file it came from. All routes hold the document (or the item) to the
+navbar selection.
+
+| Route | Needs | Effect |
+|---|---|---|
+| `POST /contracts/{id}/structure/propose` | `dms.contract.clause.create` and `dms.ai.contract_processing.run` | Reads the stored page text and keeps a *proposed* section map and item list. Changes no clause record. Refused once a structure is confirmed. |
+| `GET /contracts/{id}/structure` | `dms.contract.clause.read` | The stored map, the Special Conditions items, clause counts per section. |
+| `POST /contracts/{id}/structure/confirm` | `dms.contract.clause.create` **and** a Super Admin, reason of ten characters or more | Confirms the proposal, or a corrected map sent with the request. Every clause record of the document then carries `contract_section`, `special_conditions_part`, `excluded_from_ai`; cover and contents lines lose any AI authorisation. Audit `contract_structure.confirmed`. |
+| `POST /contracts/{id}/structure/rebuild-general-conditions` | `dms.contract.clause.create` **and** a Super Admin, reason of ten characters or more | Needs a confirmed structure. Reads the General Conditions pages of the stored PDF by word position (margin titles kept apart from the wording) and writes one clause record per printed number (`text_reader: margin_layout`, `margin_title`). Earlier records that start on those pages are retired (`is_current: false`, `retired_by_reader`), never deleted; a record a person edited or verified is neither overwritten nor retired. Nothing is authorised for AI by this step; a clause whose start the page does not settle carries `start_needs_review` and `human_review_required`. Refused with 409, changing nothing, when the file is not stored, has no text layer, or is not printed with a margin-title column. A later re-index of a document whose structure is confirmed rewrites no clause record at all (see below). Audit `contract_structure.general_conditions_rebuilt`. |
+| `POST /contract-structure/items/verify` | `dms.contract.clause.create` **and** a Super Admin, reason | Confirms or corrects what one Special Conditions item does to a General Conditions clause. An item whose effect the document does not state cannot be verified until a person states it. Audit `contract_structure.item_verified`. |
+| `GET /contract-structure/precedence-profile` | `dms.contract.clause.read` | The selected project's order of priority and discipline rules. |
+| `PUT /contract-structure/precedence-profile` | `dms.contract.master.manage` **and** a Super Admin, reason | Records the order of priority as the project's contract states it (the contract's own markers, gaps kept) and which part of the Special Conditions each discipline reads. Refused with 409 once the order is confirmed: an order in force is changed only through a proposal (below). Audit `contract_structure.precedence_profile_saved`. |
+
+#### Governing the order of priority once it is recorded
+
+Service `services/contract_clause/precedence_governance.py`, routes
+`routers/contract_precedence.py`, screen: Contract Master, "Document precedence".
+Every route needs a project selected in the navbar ("All Projects" is refused
+400 `selection_required`) and acts on that project only.
+
+| Route | Needs | Effect |
+|---|---|---|
+| `GET /contract-structure/precedence` | `dms.contract.clause.read` | The recorded order, whether it is in force, any change awaiting review, the Contract Agreement record, linked documents and the history. |
+| `POST /contract-structure/precedence/confirm` | `dms.contract.master.manage` **and** a reviewer (the Super Admin, or an Organisation Admin of that organisation), reason, the revision that was read | Puts the recorded order in force (or records that it was confirmed again). 409 when the revision is stale. Audit `contract_precedence.confirmed`. |
+| `POST /contract-structure/precedence/changes` | `dms.contract.master.manage` **and** one of the four proposing roles (below), contractual reference, justification of twenty characters or more | Stores a proposed order beside the one in force. Changes nothing. One proposal per project at a time; supporting documents must be held for the same project. Audit `contract_precedence.change_proposed`. |
+| `POST /contract-structure/precedence/changes/{id}/decision` | `dms.contract.master.manage` **and** an approver for the proposer's role (below), reason | Approve: the proposal replaces the order in force as the next revision. Reject: nothing changes. 409 when the order in force moved on after the proposal was written. Audit `contract_precedence.change_approved` / `.change_rejected`. |
+| `POST /contract-structure/precedence/changes/{id}/withdraw` | `dms.contract.master.manage`, and the proposer or anyone who may decide it, reason | Closes a proposal awaiting review. Audit `contract_precedence.change_withdrawn`. |
+| `POST /contract-structure/precedence/documents` | `dms.contract.master.manage`, note | Links documents held for the project to its order. The order is not changed. Audit `contract_precedence.document_linked`. |
+| `POST /contract-structure/precedence/documents/unlink` | `dms.contract.master.manage` **and** a reviewer, reason | Removes a link; the history keeps that it existed. Audit `contract_precedence.document_unlinked`. |
+| `POST /contract-structure/precedence/agreement` | `dms.contract.master.manage`; a reviewer for every step except linking the uploaded document | The executed Contract Agreement's own verification record (`contract_agreement_verifications`). Audit `contract_agreement.*`. |
+
+Rules the code keeps, each pinned by `test_contract_structure_mongo.py`:
+
+- **Only a confirmed or approved order is applied.** `read_approved_precedence`
+  is the one read used by the clause check (Letter Bench), contract question
+  answering (which Claim Bench's assessment and the contract appraisal run on)
+  and the arbitration context and clause agent. A recorded but unconfirmed
+  order, and a proposal awaiting review, are reported and never applied. A
+  project with no approved order keeps the general wording those prompts had.
+- **An order in force is never edited in place.** A change needs a contractual
+  reference and a justification, and takes effect only on approval.
+- **Who proposes and who approves** (owner's decision, 22 December 2026). The
+  role is read when the proposal is written and stored on it
+  (`proposed_by_role`); the decision stores `decided_by_role`.
+
+  | Proposed by | Approved by |
+  |---|---|
+  | Project Admin (`projectadmin` on the project) | an Organisation Admin of that organisation |
+  | Organisation Admin (`orgadmin` of the organisation) | an Organisation Admin of that organisation, the proposer included |
+  | ContraClaim Staff (allocated to the project) | a different ContraClaim Staff member allocated to the project |
+  | Super Admin | the Super Admin, the proposer included |
+
+  The Super Admin may approve any proposal. Everyone else acts only inside
+  their own organisations and projects: a client account through the navbar
+  selection check, a staff account through a live allocation for that
+  organisation and project that names `dms.contract.master.manage` (the
+  routes admit such a staff account, which the general selection check
+  refuses; an allocation made for one letter or package does not count).
+  An account in none of the four roles cannot propose, whatever permission
+  its role carries. Confirming a recorded order, verifying the Contract
+  Agreement and removing a document link are for the Super Admin and for an
+  Organisation Admin within their own organisation (owner's decision of the
+  same day); a Project Admin and ContraClaim Staff cannot.
+- **A staff account is judged project by project.** It may hold allocations
+  for several projects in different organisations. Each request is answered
+  for the organisation and project it names, from the allocation for that
+  project: an allocation elsewhere, or one that does not name the
+  permission, gives nothing here.
+- **The history only grows.** `contract_precedence_history` receives one row
+  per step (recorded, confirmed, proposed, approved, rejected, withdrawn,
+  document linked or unlinked, each Contract Agreement step) with the actor,
+  the reason and the order as it stood. No route updates or deletes a row.
+- **The executed Contract Agreement is its own record.** Confirming the order
+  never marks it verified. It becomes verified only when a reviewer records
+  a review of an uploaded, linked document, or expressly confirms its relevant
+  provisions with a statement; either way the reviewer says whether it changes
+  the order. An agreement that changes the order changes nothing by itself: the
+  change is proposed and approved like any other. The order in force does not
+  wait for the agreement, and prompts say that the agreement is not verified.
+- An approved order of priority is part of the arbitration generation hash, so
+  a pleading generated under one approved order is not reused under the next.
+
+Rules the code keeps, each pinned by `test_contract_structure_mongo.py`:
+
+- Nothing here is a rule for all contracts. The order of priority and the
+  discipline rules are stored per organisation, project and contract; a
+  project with none configured gets "contractual review is needed", never a
+  default order.
+- A proposal has no effect. Only a confirmed structure reaches the clause
+  check, drafting, or authorisation; a document whose structure is proposed
+  but not confirmed cannot be authorised for AI as a whole.
+- An unverified item is never evidence. The clause check names it as
+  "not verified"; drafting receives a warning naming the item instead of its
+  text.
+- Two parts amending one General Conditions clause are reported as two
+  answers, never joined and never ranked against each other; which part
+  governs depends on the work concerned and is left to the person, with a
+  review flag.
+- A cover or contents line is not a provision: it cannot be authorised by the
+  document action or by "mark verified".
+
+**Only a person authorises a clause for AI.** No reader (flat text, page
+layout, re-index) sets `is_authorised_for_ai`; a clause is authorised only by
+a Super Admin verifying it on the review screen or authorising the document.
+When a reader runs again over a record a person verified, the decision stands
+only if the wording is unchanged; new wording loses its verification and its
+authorisation and goes back for review (`reader_wording_changed_at`). Once a
+document's structure is confirmed, Re-index and Run indexing keep every clause
+record as it is (none added, changed or retired) and only write the search
+vectors owed for records a person authorised. Clause vectors are stored under
+a UUID5 point id derived from `clause_uid` (`retrieval.point_ids.clause_point_id`);
+the payload keeps `clause_id` = `clause_uid`. The Clause Index list leaves out
+records a page-layout rebuild retired unless `include_retired=true`.
+
+**Correcting and reviewing clause records.** The uploaded PDF is never
+changed. A clause record and a Special Conditions item each keep what the
+reader first extracted (`original_extraction`), the corrected wording, and one
+history row per change in `contract_clause_revisions` (who, when, why, before
+and after). Every route holds the record to the navbar selection, takes a
+reason of ten characters or more, and (for a change) the revision the caller
+read: a write made on an older revision is refused with 409 and changes
+nothing. *Correct* means `dms.contract.clause.create` **and**
+`dms.contract.update` in the record's scope; *review* means
+`dms.contract.clause.create` **and** a Super Admin.
+
+| Route | Needs | Effect |
+|---|---|---|
+| `GET /contracts/clauses/{uid}/review` | `dms.contract.clause.read` | The record beside its source pages (stored page text), first extraction, neighbours, the Special Conditions provisions that affect it (one answer per part), the project's order of priority, and its history. |
+| `GET /contracts/clauses/{uid}/history` | `dms.contract.clause.read` | Every recorded change, newest first. |
+| `GET /contracts/{id}/clauses/review-summary` | `dms.contract.clause.read` | Counts per review state for one document. |
+| `GET /contracts/{id}/page-text` | `dms.contract.clause.read` | Stored text of named pages, for comparison. |
+| `POST /contracts/clauses/{uid}/corrections` | correct | Wording, number, title, pages, document type, section and part, disciplines; related clauses and a note on a misprint in the source (these two change no wording and leave the review standing). |
+| `PATCH /contracts/clauses/{uid}` | correct (title); review (verify, supersede) | The earlier quick actions, now recorded through the same service. |
+| `POST /contracts/clauses/{uid}/split`, `POST /contracts/clauses/merge`, `POST /contracts/clauses/boundary` | correct | Divide a record, join records, or move wording across the boundary between neighbours. No word is added or dropped; no record is deleted (a merged record is retired with `merged_into`). |
+| `POST /contracts/{id}/clauses` | correct | Add a clause the reader missed, as printed (`origin: added_by_person`). |
+| `POST /contracts/clauses/{uid}/review` | review | `verify`, `authorise`, `verify_and_authorise`, `require_correction`, `withhold`, `release`, `supersede`, `restore`. |
+| `POST /contract-structure/items/correct`, `POST /contract-structure/items/split`, `POST /contracts/{id}/structure/items` | correct | Correct an item's stored wording, heading, number or pages; divide an item that holds more than one provision; add an item the reader missed. |
+| `POST /contract-structure/items/classify` | review | States what the provision does (supplement or addition, partial modification, full substitution, deletion, new independent provision, clarification, applicability requiring contractual review) and the exact clause, paragraph or sentence affected. |
+| `GET /contract-structure/items/history` | `dms.contract.clause.read` | History of one item. |
+
+Rules the code keeps, each pinned by `test_contract_clause_correction_mongo.py`:
+
+- A material correction (wording, number, title, pages, classification,
+  split, merge, boundary) withdraws the record's verification and its AI
+  authorisation in the same write, removes it from the clause index, and
+  leaves it `corrected_awaiting_verification` until a Super Admin reviews the
+  corrected version. Authorising a whole document skips such records.
+- Clause search drops a vector hit whose record is no longer current,
+  authorised, or of the same wording (checksum), so a stale index entry
+  cannot return superseded text.
+- A whole clause is recorded as replaced or deleted only when the words of
+  the Special Conditions that say so are quoted and are found in the item;
+  anything less is a partial modification. Part 1 and Part 2 provisions are
+  separate records and are never joined.
+- A record a person corrected or added is not overwritten by a re-index or by
+  confirming the structure again.
+- Not covered: the page-chunk evidence projection of Contract Master
+  (`document_vectors`) is built from stored page text and does not take up a
+  clause correction.
+
 ## Removed / forbidden
 
 These were removed in the Week-1 consolidation and are blocked by a pre-commit hook

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import { useWorkspaceLayoutStore } from "@/stores/useWorkspaceLayoutStore";
 import { NavLink, useLocation } from "react-router-dom";
 import {
   LayoutDashboard,
@@ -6,6 +7,7 @@ import {
   Upload,
   Users,
   UserCog,
+  UserCheck,
   Settings,
   ChevronLeft,
   ChevronRight,
@@ -45,38 +47,27 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import useRBAC from "@/hooks/useRBAC";
-import { useSidebarIdentity } from "@/hooks/useSidebarIdentity";
-import { isRouteAllowedByPermission, labelForRole } from "@/config/rolePermissions";
+import {
+  resolveSidebarRoleLabel,
+  useSidebarIdentity,
+} from "@/hooks/useSidebarIdentity";
+import { isRouteAllowedByPermission } from "@/config/rolePermissions";
 
 const Sidebar = () => {
-  const [collapsed, setCollapsed] = useState(false);
+  // Kept in the browser, so a collapsed sidebar stays collapsed on the next page and visit.
+  const collapsed = useWorkspaceLayoutStore((state) => state.sidebarCollapsed);
+  const toggleSidebar = useWorkspaceLayoutStore((state) => state.toggleSidebar);
   const [arbitrationOpen, setArbitrationOpen] = useState(false);
   const location = useLocation();
   const { roles, can } = useRBAC();
 
-  const { displayName, initials, profilePhotoUrl } = useSidebarIdentity();
+  const { displayName, initials, profilePhotoUrl, roleNames } =
+    useSidebarIdentity();
 
-  const roleLabel = useMemo(() => {
-    const priority = [
-      "superadmin",
-      "orgadmin",
-      "projectadmin",
-      "contraclaim_billing_admin",
-      "contraclaim_drafting_manager",
-      "doccontroller",
-      "reporter",
-      "settings_manager",
-      "orguser",
-      "projectuser",
-      "limited_user",
-    ];
-    const selected = priority.find((role) => roles.includes(role)) || roles[0];
-    return selected ? labelForRole(selected) : "User";
-  }, [roles]);
-
-  const toggleSidebar = () => {
-    setCollapsed(!collapsed);
-  };
+  const roleLabel = useMemo(
+    () => resolveSidebarRoleLabel(roles, roleNames),
+    [roles, roleNames],
+  );
 
   const sidebarLinks = useMemo(() => [
     { path: "/overview", icon: <Home size={20} />, label: "Overview" },
@@ -251,6 +242,12 @@ const Sidebar = () => {
     { path: "/users", icon: <Users size={20} />, label: "Users" },
     { path: "/permissions", icon: <UserCog size={20} />, label: "Permissions" },
     {
+      path: "/admin/staff-allocations",
+      icon: <UserCheck size={20} />,
+      label: "Staff Allocations",
+      permission: "drafting.request.assign",
+    },
+    {
       path: "/plan-settings",
       icon: <Settings size={20} />,
       label: "Plan Settings",
@@ -291,12 +288,14 @@ const Sidebar = () => {
 
   return (
     <aside
+      aria-label="Main menu"
+      data-collapsed={collapsed || undefined}
       className={cn(
-        "bg-white border-r border-gray-200 h-screen flex flex-col transition-all duration-300 ease-in-out relative",
-        collapsed ? "w-20" : "w-64",
+        "bg-white border-r border-gray-200 h-screen flex flex-col shrink-0 transition-all duration-300 ease-in-out motion-reduce:transition-none relative",
+        collapsed ? "w-16" : "w-64",
       )}
     >
-      <div className="flex items-center p-4 border-b border-gray-200">
+      <div className={cn("flex items-center border-b border-gray-200", collapsed ? "px-2 py-4" : "p-4")}>
         {!collapsed && (
           <div className="w-60 flex justify-center">
             <img
@@ -314,15 +313,19 @@ const Sidebar = () => {
           />
         )}
         <button
+          type="button"
           onClick={toggleSidebar}
-          className="absolute right-[-12px] top-12 bg-white rounded-full p-1 border border-gray-200 text-gray-500 hover:text-docsumo-blue transition-colors"
+          aria-expanded={!collapsed}
+          aria-label={collapsed ? "Expand the menu" : "Collapse the menu"}
+          title={collapsed ? "Expand the menu" : "Collapse the menu"}
+          className="absolute right-[-14px] top-11 z-20 flex h-7 w-7 items-center justify-center rounded-full border border-gray-400 bg-white text-gray-700 shadow-sm transition-colors hover:border-docsumo-blue hover:bg-docsumo-blue hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-docsumo-blue focus-visible:ring-offset-2"
         >
-          {collapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
+          {collapsed ? <ChevronRight size={18} aria-hidden="true" /> : <ChevronLeft size={18} aria-hidden="true" />}
         </button>
       </div>
 
-      <nav className="flex-1 py-4 overflow-y-auto">
-        <ul className="space-y-1 px-3">
+      <nav aria-label="Main" className="cc-scrollbars flex-1 py-4 overflow-y-auto overflow-x-hidden">
+        <ul className={cn("space-y-1", collapsed ? "px-2" : "px-3")}>
           {visibleLinks.map((link) => {
             const dividerAfter = new Set<string>([
               "Dashboard", // After Overview & Dashboard
@@ -349,15 +352,18 @@ const Sidebar = () => {
                     <button
                       type="button"
                       onClick={() => setArbitrationOpen((o) => !o)}
+                      aria-expanded={arbitrationOpen}
+                      aria-label={collapsed ? link.label : undefined}
+                      title={collapsed ? link.label : undefined}
                       className={cn(
-                        "w-full flex items-center space-x-3 px-3 py-2 rounded-md text-sm font-medium transition-all duration-200",
+                        "w-full flex items-center space-x-3 px-3 py-2 rounded-md text-sm font-medium transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-docsumo-blue",
                         anySubActive
                           ? "bg-docsumo-blue/10 text-docsumo-blue"
                           : "text-gray-600 hover:bg-docsumo-blue/5 hover:text-docsumo-blue",
                         collapsed && "justify-center",
                       )}
                     >
-                      <span>{link.icon}</span>
+                      <span aria-hidden="true">{link.icon}</span>
                       {!collapsed && (
                         <>
                           <span className="flex-1 text-left">{link.label}</span>
@@ -386,9 +392,11 @@ const Sidebar = () => {
                 <li>
                   <NavLink
                     to={link.path}
+                    aria-label={collapsed ? link.label : undefined}
+                    title={collapsed ? link.label : undefined}
                     className={({ isActive }) =>
                       cn(
-                        "flex items-center space-x-3 rounded-md text-sm font-medium transition-all duration-200",
+                        "flex items-center space-x-3 rounded-md text-sm font-medium transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-docsumo-blue",
                         isSub ? "px-3 py-1.5 pl-8" : "px-3 py-2",
                         isSub && "text-xs",
                         isActive
@@ -398,7 +406,7 @@ const Sidebar = () => {
                       )
                     }
                   >
-                    <span>{isSub ? <span className="text-gray-400">›</span> : link.icon}</span>
+                    <span aria-hidden="true">{isSub ? <span className="text-gray-400">›</span> : link.icon}</span>
                     {!collapsed && <span>{link.label}</span>}
                   </NavLink>
                 </li>
@@ -413,12 +421,15 @@ const Sidebar = () => {
         </ul>
       </nav>
 
-      <div className="p-4 border-t border-gray-200">
+      <div className={cn("border-t border-gray-200", collapsed ? "p-2" : "p-4")}>
         <NavLink
           to="/profile"
+          aria-label={collapsed ? `Profile: ${displayName}` : undefined}
+          title={collapsed ? displayName : undefined}
           className={({ isActive }) =>
             cn(
-              "flex items-center space-x-3 px-3 py-2 rounded-md text-sm font-medium transition-all duration-200",
+              "flex items-center space-x-3 py-2 rounded-md text-sm font-medium transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-docsumo-blue",
+              collapsed ? "px-1" : "px-3",
               isActive
                 ? "bg-docsumo-blue/10 text-docsumo-blue"
                 : "text-gray-600 hover:bg-docsumo-blue/5 hover:text-docsumo-blue",
@@ -426,7 +437,7 @@ const Sidebar = () => {
             )
           }
         >
-          <div className="w-8 h-8 rounded-full bg-docsumo-blue/20 flex items-center justify-center text-docsumo-blue overflow-hidden">
+          <div className="w-8 h-8 shrink-0 rounded-full bg-docsumo-blue/20 flex items-center justify-center text-docsumo-blue overflow-hidden">
             {profilePhotoUrl ? (
               <img
                 src={profilePhotoUrl}

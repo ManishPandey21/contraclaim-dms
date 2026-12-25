@@ -46,7 +46,9 @@ import asyncio
 
 
 
+from ..core.permissions import Permissions
 from ..core.security import get_current_user, CurrentUser, authorize_scope
+from ..core.tenant_context import ActiveScope, correspondence_scope
 
 
 
@@ -72,7 +74,7 @@ from ..services.workflow import workflow_engine
 
 
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 
@@ -140,6 +142,19 @@ class StrategyRoleUpdateRequest(BaseModel):
 class GovernedTransitionRequest(BaseModel):
     draft_run_id: Optional[str] = None
     expected_draft_hash: Optional[str] = None
+
+
+class ApproveLetterRequest(GovernedTransitionRequest):
+    """Approve or complete, with the approver's own note on the letter."""
+
+    comment: Optional[str] = Field(default=None, max_length=4000)
+
+
+class SendBackLetterRequest(BaseModel):
+    """Return a letter one stage, or reject it at final approval."""
+
+    comment: Optional[str] = Field(default=None, max_length=4000)
+    reject: bool = False
 
 
 class SubmitLetterRequest(GovernedTransitionRequest):
@@ -2119,6 +2134,43 @@ async def get_letter_controller(db=Depends(get_db)) -> LetterController:
 
 
 
+async def _hold_to_selection(
+    controller: "LetterController",
+    letter_id: str,
+    current_user: CurrentUser,
+    selection: ActiveScope,
+    *,
+    change: bool,
+) -> None:
+    """Hold a letter route to the navbar selection (CL-4B, core/tenant_context.py).
+
+    Reading: a letter outside a selection that was made is refused; with nothing
+    selected the route is unchanged. Changing: the letter's own project must be
+    selected (its organisation, for a letter in no project), so "All" cannot
+    carry a change.
+
+    Only a letter the caller may read is held here. A missing or unreadable one
+    is left to the route's own check, so its answer stays what it was and the
+    selection reveals nothing about a letter the caller cannot see.
+    """
+    if not change and not selection.organization_id:
+        return
+    try:
+        letter = await controller.get_letter(letter_id, current_user)
+    except BaseDomainError as exc:
+        if exc.http_status in (status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND):
+            return
+        raise
+    except HTTPException as exc:
+        if exc.status_code in (status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND):
+            return
+        raise
+    if change:
+        await selection.require_target(letter)
+    else:
+        await selection.require_visible(letter)
+
+
 # API Endpoints with minimal logic
 
 
@@ -2132,95 +2184,35 @@ async def get_letter_controller(db=Depends(get_db)) -> LetterController:
 
 
 async def get_letters(
-
-
-
     skip: int = Query(0, ge=0),
-
-
-
     limit: int = Query(100, ge=1, le=1000),
-
-
-
     status_filter: Optional[str] = Query(None, alias="status"),
-
-
-
     tab: Optional[str] = Query(None),
-
-
-
     organization_id: Optional[str] = Query(None),
-
-
-
     project_id: Optional[str] = Query(None),
-
-
-
     q: Optional[str] = Query(None),
-
-
-
     controller: LetterController = Depends(get_letter_controller),
-
-
-
-    current_user: CurrentUser = Depends(get_current_user)
-
-
-
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
+    """Get letters with filtering and pagination, pinned to the navbar selection."""
 
+    def _named(value: Optional[str]) -> Optional[str]:
+        text = (value or "").strip()
+        return None if not text or text.lower() == "all" else text
 
-
-    """Get letters with filtering and pagination."""
-
-
-
+    # A filter may narrow the selection and never leave it (403 otherwise); the
+    # caller's own scope still bounds the rows in ``build_letter_query``.
+    organization_id, project_id = await selection.list_filters(_named(organization_id), _named(project_id))
     filters = {
-
-
-
         'status': status_filter or tab,
-
-
-
         'organization_id': organization_id,
-
-
-
         'project_id': project_id,
-
-
-
         'search_query': q
-
-
-
     }
-
-
-
     pagination = {'skip': skip, 'limit': limit}
 
-
-
-
-
-
-
     return await controller.get_letters(filters, pagination, current_user)
-
-
-
-
-
-
-
-
-
 
 
 @router.get("/letters/{letter_id}", response_model=Letter)
@@ -2243,19 +2235,16 @@ async def get_letter(
 
 
 
-    current_user: CurrentUser = Depends(get_current_user)
-
-
-
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
 
 
 
     """Get specific letter by ID."""
-
-
-
-    return await controller.get_letter(letter_id, current_user)
+    letter = await controller.get_letter(letter_id, current_user)
+    await selection.require_visible(letter)
+    return letter
 
 
 
@@ -2276,39 +2265,16 @@ async def get_letter(
 
 
 async def create_letter(
-
-
-
     letter_data: LetterCreate,
-
-
-
     controller: LetterController = Depends(get_letter_controller),
-
-
-
-    current_user: CurrentUser = Depends(get_current_user)
-
-
-
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
-
-
-
     """Create new letter with conversation chain validation."""
-
-
-
+    # A new letter goes into the selected project (or organisation, for a letter
+    # in no project): "All" cannot place it, and another project is refused.
+    await selection.require_target(letter_data)
     return await controller.create_letter(letter_data, current_user)
-
-
-
-
-
-
-
-
-
 
 
 @router.put("/letters/{letter_id}", response_model=Letter)
@@ -2335,15 +2301,14 @@ async def update_letter(
 
 
 
-    current_user: CurrentUser = Depends(get_current_user)
-
-
-
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
 
 
 
     """Update existing letter."""
+    await _hold_to_selection(controller, letter_id, current_user, selection, change=True)
 
 
 
@@ -2357,6 +2322,7 @@ async def assign_contract_drafter(
     payload: AssignDrafterRequest,
     controller: LetterController = Depends(get_letter_controller),
     current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
     """Assign a contract letter drafter and drafting representation profile."""
     letter = await controller.letter_service.get_letter_by_id(letter_id)
@@ -2364,6 +2330,7 @@ async def assign_contract_drafter(
         raise LetterError("Letter not found", status.HTTP_404_NOT_FOUND)
 
     await controller.auth_service.check_letter_access(current_user, letter, "update")
+    await selection.require_target(letter)
     can_assign = await controller.auth_service.has_permission(
         current_user,
         "drafting.request.assign",
@@ -2449,15 +2416,14 @@ async def get_letter_chain(
 
 
 
-    current_user: CurrentUser = Depends(get_current_user)
-
-
-
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
 
 
 
     """Get conversation chain for a letter."""
+    await _hold_to_selection(controller, letter_id, current_user, selection, change=False)
 
 
 
@@ -2493,15 +2459,14 @@ async def get_conversation_tree(
 
 
 
-    current_user: CurrentUser = Depends(get_current_user)
-
-
-
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
 
 
 
     """Get conversation tree structure."""
+    await _hold_to_selection(controller, letter_id, current_user, selection, change=False)
 
 
 
@@ -2541,15 +2506,14 @@ async def reparent_letter(
 
 
 
-    current_user: CurrentUser = Depends(get_current_user)
-
-
-
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
 
 
 
     """Reparent letter with cycle prevention."""
+    await _hold_to_selection(controller, letter_id, current_user, selection, change=True)
 
 
 
@@ -2598,9 +2562,10 @@ async def get_letter_context_documents(
     letter_id: str,
     controller: LetterController = Depends(get_letter_controller),
     current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
     """Return curated context documents for the specified letter."""
-    await controller.get_letter(letter_id, current_user)
+    await selection.require_visible(await controller.get_letter(letter_id, current_user))
     return await controller.letter_service.get_context_documents(letter_id, current_user)
 
 
@@ -2611,10 +2576,12 @@ async def update_letter_context_documents(
     payload: ContextDocumentUpdateRequest,
     controller: LetterController = Depends(get_letter_controller),
     current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
     """Persist curated context documents for a letter."""
     letter = await controller.get_letter(letter_id, current_user)
     await controller.auth_service.check_letter_access(current_user, letter, "write")
+    await selection.require_target(letter)
     return await controller.letter_service.save_context_documents(
         letter_id, payload.document_ids, current_user
     )
@@ -2629,9 +2596,10 @@ async def generate_letter_strategy_context(
     request: StrategyContextRequest,
     controller: LetterController = Depends(get_letter_controller),
     current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
     """Generate consolidated contexts for contractor, engineer, and employer perspectives."""
-    await controller.get_letter(letter_id, current_user)
+    await selection.require_target(await controller.get_letter(letter_id, current_user))
     context_service = StrategyContextService(
         letter_service=controller.letter_service,
         conversation_service=controller.conversation_service,
@@ -2666,9 +2634,10 @@ async def update_strategy_role(
     payload: StrategyRoleUpdateRequest,
     controller: LetterController = Depends(get_letter_controller),
     current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
     """Persist the selected strategy role and target recipient."""
-    await controller.get_letter(letter_id, current_user)
+    await selection.require_target(await controller.get_letter(letter_id, current_user))
     await controller.letter_service.update_letter(
         letter_id,
         {
@@ -2830,6 +2799,7 @@ async def move_letter_to_strategy(
     letter_id: str,
     controller: LetterController = Depends(get_letter_controller),
     current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
     """Transition a letter from Input to the Strategy stage."""
     letter = await controller.letter_service.get_letter(letter_id)
@@ -2838,7 +2808,10 @@ async def move_letter_to_strategy(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Letter not found",
         )
-    await controller.auth_service.check_letter_access(current_user, letter, "admin")
+    await controller.auth_service.check_letter_access(
+        current_user, letter, "admin", staff_permission=Permissions.DRAFTING_DRAFT_EDIT
+    )
+    await selection.require_target(letter)
     if (letter.status or "").lower() != "input":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -2875,10 +2848,8 @@ async def submit_letter(
 
 
 
-    current_user: CurrentUser = Depends(get_current_user)
-
-
-
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
 
 
@@ -2887,7 +2858,10 @@ async def submit_letter(
     letter = await controller.letter_service.get_letter(letter_id)
     if not letter:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Letter not found")
-    await controller.auth_service.check_letter_access(current_user, letter, "admin")
+    await controller.auth_service.check_letter_access(
+        current_user, letter, "admin", staff_permission=Permissions.DRAFTING_DRAFT_SUBMIT_FOR_REVIEW
+    )
+    await selection.require_target(letter)
     _enforce_letter_transition(letter, "Review")
 
 
@@ -2941,6 +2915,66 @@ async def submit_letter(
 
 
 
+def _transition_comment(payload: Optional[Any]) -> Optional[str]:
+    return str(getattr(payload, "comment", None) or "").strip() or None
+
+
+@router.post("/letters/{letter_id}/send-back")
+@handle_exceptions
+async def send_back_letter(
+    letter_id: str,
+    payload: SendBackLetterRequest = Body(...),
+    controller: LetterController = Depends(get_letter_controller),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(correspondence_scope),
+):
+    """Return a letter from the stage it is waiting in, by the person whose stage it is.
+
+    Review goes back to Draft, Approval goes back to Review, and Approval may be
+    rejected. The letter's text is not touched: a reviewer or final approver does
+    not hold the right to edit the draft, and does not need it to send it back.
+    """
+    letter = await controller.letter_service.get_letter(letter_id)
+    if not letter:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Letter not found")
+    current = str(getattr(letter, "status", "") or "")
+    # At any other stage the reviewer's right is asked for, so a caller with no
+    # right on the letter learns nothing about its status.
+    staff_permission = (
+        Permissions.DRAFTING_FINAL_APPROVE
+        if current == "Approval"
+        else Permissions.DRAFTING_REVIEW_RETURN_FOR_REVISION
+    )
+    await controller.auth_service.check_letter_access(
+        current_user, letter, "update", staff_permission=staff_permission
+    )
+    await selection.require_target(letter)
+
+    if current == "Review" and not payload.reject:
+        target = "Draft"
+    elif current == "Approval":
+        target = "Rejected" if payload.reject else "Review"
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"A letter in '{current}' cannot be {'rejected' if payload.reject else 'sent back'} here",
+        )
+    comment = _transition_comment(payload)
+    if not comment and not payload.reject:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Say what needs to change before sending the letter back",
+        )
+    # Approval back to Review is this route's own step, outside the state machine.
+    return await controller.letter_service.change_status(
+        letter_id,
+        target,
+        comment,
+        user_id=getattr(current_user, "id", None),
+        validate_transition=target != "Review",
+    )
+
+
 @router.post("/letters/{letter_id}/approve")
 
 
@@ -2955,7 +2989,7 @@ async def approve_letter(
 
     letter_id: str,
 
-    payload: Optional[GovernedTransitionRequest] = Body(default=None),
+    payload: Optional[ApproveLetterRequest] = Body(default=None),
 
 
 
@@ -2963,10 +2997,8 @@ async def approve_letter(
 
 
 
-    current_user: CurrentUser = Depends(get_current_user)
-
-
-
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
 
 
@@ -2975,7 +3007,10 @@ async def approve_letter(
     letter = await controller.letter_service.get_letter(letter_id)
     if not letter:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Letter not found")
-    await controller.auth_service.check_letter_access(current_user, letter, "admin")
+    await controller.auth_service.check_letter_access(
+        current_user, letter, "admin", staff_permission=Permissions.DRAFTING_REVIEW_APPROVE
+    )
+    await selection.require_target(letter)
     _enforce_letter_separation_of_duties(letter, current_user)
     _enforce_letter_transition(letter, "Approval")
 
@@ -2986,6 +3021,7 @@ async def approve_letter(
         current_user,
         run_id=payload.draft_run_id if payload else None,
         expected_draft_hash=payload.expected_draft_hash if payload else None,
+        comment=_transition_comment(payload),
     )
 
 
@@ -2994,7 +3030,7 @@ async def approve_letter(
 
 
 
-        letter_id, "Approval", user_id=getattr(current_user, "id", None), validate_transition=True
+        letter_id, "Approval", _transition_comment(payload), user_id=getattr(current_user, "id", None), validate_transition=True
 
 
 
@@ -3020,7 +3056,7 @@ async def complete_letter(
 
     letter_id: str,
 
-    payload: Optional[GovernedTransitionRequest] = Body(default=None),
+    payload: Optional[ApproveLetterRequest] = Body(default=None),
 
 
 
@@ -3028,10 +3064,8 @@ async def complete_letter(
 
 
 
-    current_user: CurrentUser = Depends(get_current_user)
-
-
-
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(correspondence_scope),
 ):
 
 
@@ -3040,7 +3074,10 @@ async def complete_letter(
     letter = await controller.letter_service.get_letter(letter_id)
     if not letter:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Letter not found")
-    await controller.auth_service.check_letter_access(current_user, letter, "admin")
+    await controller.auth_service.check_letter_access(
+        current_user, letter, "admin", staff_permission=Permissions.DRAFTING_FINAL_APPROVE
+    )
+    await selection.require_target(letter)
     _enforce_letter_separation_of_duties(letter, current_user)
     _enforce_letter_transition(letter, "Completed")
 
@@ -3051,6 +3088,7 @@ async def complete_letter(
         current_user,
         run_id=payload.draft_run_id if payload else None,
         expected_draft_hash=payload.expected_draft_hash if payload else None,
+        comment=_transition_comment(payload),
     )
 
 
@@ -3059,7 +3097,7 @@ async def complete_letter(
 
 
 
-        letter_id, "Completed", user_id=getattr(current_user, "id", None), validate_transition=True
+        letter_id, "Completed", _transition_comment(payload), user_id=getattr(current_user, "id", None), validate_transition=True
 
 
 

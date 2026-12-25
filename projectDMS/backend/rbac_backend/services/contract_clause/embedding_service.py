@@ -10,6 +10,7 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from ...models.contract_clause import ContractClause
+from ...retrieval.point_ids import clause_point_id
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +56,9 @@ class ClauseEmbeddingService:
             "chunk_type": clause.chunk_type,
             "is_current": clause.is_current,
             "is_authorised_for_ai": clause.is_authorised_for_ai,
+            # The wording this vector was made from: retrieval drops a hit
+            # whose record has since been corrected (see retrieval/service.py).
+            "checksum": clause.checksum,
         }
 
     @staticmethod
@@ -91,13 +95,15 @@ class ClauseEmbeddingService:
             }
             for c in targets
         ]
-        await self.vector_client.upsert(vectors, chunks, namespace="contract_clauses")
+        await self.vector_client.upsert(
+            vectors, chunks, namespace="contract_clauses", point_id_for=clause_point_id
+        )
 
         if self.db is not None:
             for clause in targets:
                 await self.db["contract_clauses"].update_one(
                     {"clause_uid": clause.clause_uid},
-                    {"$set": {"embedding_status": "done", "qdrant_point_id": clause.clause_uid}},
+                    {"$set": {"embedding_status": "done", "qdrant_point_id": clause_point_id(clause.clause_uid)}},
                 )
         return {"embedded": len(targets), "skipped": skipped}
 
