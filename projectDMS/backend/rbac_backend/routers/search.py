@@ -10,6 +10,7 @@ from ..services.authorization_service import AuthorizationService
 from ..services.policy_service import PolicyService
 from ..services.scope_service import ScopeService
 from ..services.child_document_service import TOP_LEVEL_DOCUMENTS
+from ..services.contract_source import NOT_A_CONTRACT_UPLOAD
 import re
 from bson import ObjectId
 import logging
@@ -86,7 +87,8 @@ async def search_documents(
         pipeline = []
         # Phase 8: child documents are reached through their parent, not
         # listed beside it (also bounds the facets built from this match).
-        match_conditions: Dict[str, Any] = dict(TOP_LEVEL_DOCUMENTS)
+        # Contract uploads are searched through the contract library only.
+        match_conditions: Dict[str, Any] = {**TOP_LEVEL_DOCUMENTS, **NOT_A_CONTRACT_UPLOAD}
 
         # RBAC scoping
         roles = set(current_user.roles or [])
@@ -334,6 +336,7 @@ async def get_search_suggestions(
         match_condition: Dict[str, Any] = {
             "name": {"$regex": re.escape(q), "$options": "i"},
             **TOP_LEVEL_DOCUMENTS,
+            **NOT_A_CONTRACT_UPLOAD,
         }
         roles = set(current_user.roles or [])
         pinned_org, pinned_project = await selection.list_filters(None, None)
