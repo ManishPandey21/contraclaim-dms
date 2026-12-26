@@ -489,7 +489,7 @@ class DecisionFindingService:
             pass
 
         def here(row: Optional[Mapping[str, Any]], org: str = "organization_id") -> bool:
-            return bool(row) and str(row.get(org) or "") == key["organization_id"] and \
+            return row is not None and str(row.get(org) or "") == key["organization_id"] and \
                 str(row.get("project_id") or "") == key["project_id"]
 
         async def by_id(collection: str) -> Optional[Dict[str, Any]]:

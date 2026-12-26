@@ -64,7 +64,7 @@ def _iso(value: Any) -> Optional[str]:
 
 
 def _publishable(decision: Optional[Dict[str, Any]]) -> bool:
-    return bool(decision) and decision.get("status") == "source_verified"
+    return decision is not None and decision.get("status") == "source_verified"
 
 
 def plan_decision(
@@ -231,7 +231,7 @@ class AdjudicationGraphService:
         later_keys: Dict[str, str] = {}
         for entry in (decision or {}).get("subsequent") or []:
             later = await self.db[DECISIONS].find_one({**key, "decision_id": str(entry.get("by_decision_id"))})
-            if _publishable(later):
+            if later is not None and _publishable(later):
                 later_keys[str(later["decision_id"])] = decision_key(later)
         return plan_decision(
             decision, passages, decision_id=str(decision_id), scope=f"{key['organization_id']}:{key['project_id']}",
