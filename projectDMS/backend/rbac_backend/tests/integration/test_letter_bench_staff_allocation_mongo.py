@@ -1459,31 +1459,82 @@ def test_an_organisation_wide_allocation_is_checked_for_every_project_it_reaches
     _run(scenario)
 
 
-def test_a_conflict_found_on_allocations_already_at_work_is_flagged_and_their_access_is_left(monkeypatch) -> None:
+def test_a_conflict_found_on_allocations_already_at_work_holds_the_newer_one(monkeypatch) -> None:
     async def scenario() -> None:
         async with _engaged(monkeypatch) as env:
             admin, reviewer = Manage(env), Review(env)
             first = await admin.created(project_id=PILOT)
             second = await admin.created(organization_id=OTHER_ORG, project_id=FOREIGN)
             assert (first["state"], second["state"]) == ("active", "active")
+            assert await _opens(env, FOREIGN_LETTER, OTHER_ORG, FOREIGN) == 200
             # The link is made afterwards. Neither party is stated, so they may oppose.
             linked = await reviewer.link((ORG, PILOT), (OTHER_ORG, FOREIGN))
             assert linked.json()["allocations_raised_for_review"] == [second["id"]]
             rows = {row["id"]: row for row in await admin.listed(expert_user_id=SUBJECT)}
-            assert rows[second["id"]]["conflict_review"]["state"] == "flagged" and rows[second["id"]]["state"] == "active"
+            assert rows[second["id"]]["state"] == "held" and rows[first["id"]]["state"] == "active"
             assert rows[first["id"]]["conflict_review"] is None
+            # The later engagement stops until the review; the earlier one goes on.
             assert await _opens(env, LETTER, ORG, PILOT) == 200
-            assert await _opens(env, FOREIGN_LETTER, OTHER_ORG, FOREIGN) == 200
+            assert await _opens(env, FOREIGN_LETTER, OTHER_ORG, FOREIGN) != 200
             (review,) = await reviewer.open_reviews()
-            assert review["effect"] == "flagged" and review["trigger"] == "project_records_linked"
+            assert review["effect"] == "held" and review["trigger"] == "project_records_linked"
             # Stating the parties changes the facts under review; it is not raised twice while it waits.
             await _opposed(env, link=False)
             assert len(await reviewer.open_reviews()) == 1
-            # A rejection ends the later engagement.
+            # An approval covers the parties it was given for. They were stated while this one
+            # waited, so the hold stays and the reviewer is asked again on the facts as they now are.
+            assert (await reviewer.decide(review["id"], **APPROVAL)).status_code == 200
+            assert await _opens(env, FOREIGN_LETTER, OTHER_ORG, FOREIGN) != 200
+            (again,) = await reviewer.open_reviews()
+            assert again["trigger"] == "facts_changed_during_review"
+            assert sorted(ref["represented_party"] for ref in again["basis"][0]["projects"]) == ["contractor", "employer"]
+            assert (await reviewer.decide(again["id"], **APPROVAL)).status_code == 200
+            assert await reviewer.open_reviews() == []
+            assert await _opens(env, FOREIGN_LETTER, OTHER_ORG, FOREIGN) == 200
+
+    _run(scenario)
+
+
+def test_setting_a_represented_party_holds_a_working_allocation_and_tells_the_setter_nothing(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _engaged(monkeypatch) as env:
+            admin, reviewer = Manage(env), Review(env)
+            # Both sides the Contractor (two members of a joint venture): no conflict.
+            await _opposed(env, foreign={**CONTRACTOR, "represented_party_name": "ABC Infra JV (second member)"})
+            await admin.created(project_id=PILOT)
+            second = await admin.created(organization_id=OTHER_ORG, project_id=FOREIGN)
+            assert second["state"] == "active"
+            # Organisation B's own admin corrects its record: it acts for the Employer.
+            changed = await _set_party(env, "other_orgadmin", OTHER_ORG, FOREIGN, **EMPLOYER,
+                                       reason="We act for the Employer on this package")
+            assert changed.status_code == 200, changed.text
+            assert "conflict" not in changed.text and ORG not in changed.text and PILOT not in changed.text
+            assert await _opens(env, FOREIGN_LETTER, OTHER_ORG, FOREIGN) != 200
+            assert await _opens(env, LETTER, ORG, PILOT) == 200
+            (review,) = await reviewer.open_reviews()
+            assert review["allocation_id"] == second["id"] and review["trigger"] == "represented_party_set"
+
+    _run(scenario)
+
+
+def test_with_the_switch_off_a_later_conflict_is_only_flagged(monkeypatch) -> None:
+    async def scenario() -> None:
+        from rbac_backend.services import conflict_of_interest_service
+
+        monkeypatch.setattr(conflict_of_interest_service, "HOLD_ALLOCATIONS_ALREADY_LIVE", False)
+        async with _engaged(monkeypatch) as env:
+            admin, reviewer = Manage(env), Review(env)
+            await admin.created(project_id=PILOT)
+            second = await admin.created(organization_id=OTHER_ORG, project_id=FOREIGN)
+            await reviewer.link((ORG, PILOT), (OTHER_ORG, FOREIGN))
+            (row,) = await admin.listed(project_id=FOREIGN, expert_user_id=SUBJECT)
+            assert row["id"] == second["id"] and row["state"] == "active"
+            assert row["conflict_review"]["state"] == "flagged"
+            assert await _opens(env, FOREIGN_LETTER, OTHER_ORG, FOREIGN) == 200
+            (review,) = await reviewer.open_reviews()
             assert (await reviewer.decide(review["id"], decision="reject",
                                           reason="Opposing parties in a live dispute")).status_code == 200
             assert await _opens(env, FOREIGN_LETTER, OTHER_ORG, FOREIGN) != 200
-            assert await _opens(env, LETTER, ORG, PILOT) == 200
 
     _run(scenario)
 

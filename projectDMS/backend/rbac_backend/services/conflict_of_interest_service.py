@@ -55,10 +55,12 @@ REVIEWER_ROLE_KEYS = frozenset({"superadmin"})
 
 #: An allocation that is not yet live is always held when a conflict is found.
 #: This says what happens to one that is *already* live when a conflict appears
-#: later (a link is made, a represented party is set or changed, a project is
-#: added under an organisation-wide allocation): ``False`` leaves its access in
-#: place and flags it for review; ``True`` holds it at once.
-HOLD_ALLOCATIONS_ALREADY_LIVE = False
+#: later (a link is made, a represented party is set or changed, a reviewer asks
+#: for a reassessment): ``True`` holds it at once, so its access stops until the
+#: review; ``False`` leaves its access in place and only flags it for review.
+#: Of two conflicting allocations the newer is the one held. Decided by the
+#: owner on 26 Dec 2026: block.
+HOLD_ALLOCATIONS_ALREADY_LIVE = True
 
 #: A code shorter than this (after normalisation) is not compared: "P1" is not an identity.
 MIN_IDENTIFIER_LENGTH = 4

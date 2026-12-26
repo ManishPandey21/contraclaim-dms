@@ -407,9 +407,11 @@ Suspending and resuming it does not lift the hold.
   organisation, at the time of the check.
 * *Already live.* A conflict that appears later (a link is made, a party is set
   or changed, `POST /conflict-of-interest/reassess`) on an allocation already
-  at work is recorded as `flagged`: a review is opened and access is left as it
-  is (`HOLD_ALLOCATIONS_ALREADY_LIVE = False`). The newer of the two allocations
-  carries the review.
+  at work holds it as well: the newer of the two allocations loses its access
+  until the review, and the older keeps working
+  (`HOLD_ALLOCATIONS_ALREADY_LIVE = True`; `False` would only flag it). Nothing
+  runs at deployment: existing allocations are looked at only on one of those
+  three events.
 
 The review belongs to a Super Admin (`REVIEWER_ROLE_KEYS`), never the person
 concerned. Both decisions need a written reason; approval also needs the
