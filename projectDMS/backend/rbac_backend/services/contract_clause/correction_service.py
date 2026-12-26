@@ -520,6 +520,13 @@ class ClauseCorrectionService:
                 }},
             )
         from ..audit_event_service import AuditEventService
+        from .authority_graph import reconcile_after_change
+
+        # The graph of authorised provisions follows the records: whatever was
+        # corrected, withdrawn or authorised just now is what it shows next.
+        outcome["authority_graph"] = await reconcile_after_change(
+            self.db, list(dict.fromkeys(str(row.get("document_id")) for row in rows if row.get("document_id")))
+        )
 
         first = rows[0]
         await AuditEventService(self.db).emit(

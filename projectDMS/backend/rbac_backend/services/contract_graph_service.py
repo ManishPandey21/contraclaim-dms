@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 
 from .contract_graph_containment import stable_clause_node_id
 from .falkor_graph_service import FalkorGraphService, FalkorGraphError
-from .graph_layers import GraphLayer
+from .graph_layers import EXTRACTED_NOT_AUTHORISED, GraphLayer
 
 logger = logging.getLogger(__name__)
 
@@ -197,6 +197,9 @@ class ContractGraphService:
                     "project_id": document.project_id,
                     "section_id": section_id,
                     "graph_layer": GraphLayer.CONTRACT_AUTHORITY.value,
+                    # Written at ingest for search expansion, before review:
+                    # topology, never a statement of what the contract says.
+                    "authority_state": EXTRACTED_NOT_AUTHORISED,
                 }
                 self.falkor._execute(
                     """
@@ -208,7 +211,8 @@ class ContractGraphService:
                         c.text_content = $text_content,
                         c.page_number = $page_number,
                         c.is_active = $is_active,
-                        c.graph_layer = $graph_layer
+                        c.graph_layer = $graph_layer,
+                        c.authority_state = $authority_state
                     ON MATCH SET
                         c.clause_id = COALESCE($clause_id, c.clause_id),
                         c.clause_number = COALESCE($clause_number, c.clause_number),
@@ -216,7 +220,8 @@ class ContractGraphService:
                         c.text_content = COALESCE($text_content, c.text_content),
                         c.page_number = COALESCE($page_number, c.page_number),
                         c.is_active = COALESCE($is_active, c.is_active),
-                        c.graph_layer = $graph_layer
+                        c.graph_layer = $graph_layer,
+                        c.authority_state = $authority_state
                     """,
                     clause_params,
                     layer=GraphLayer.CONTRACT_AUTHORITY,

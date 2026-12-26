@@ -32,6 +32,7 @@ from enum import Enum
 from typing import Dict, FrozenSet, Set
 
 __all__ = [
+    "EXTRACTED_NOT_AUTHORISED",
     "GraphLayer",
     "GraphLayerViolation",
     "LAYER_NODE_LABELS",
@@ -52,7 +53,18 @@ class GraphLayer(str, Enum):
 #: Node labels each layer owns. A label belongs to exactly one layer.
 LAYER_NODE_LABELS: Dict[GraphLayer, FrozenSet[str]] = {
     GraphLayer.CONTRACT_AUTHORITY: frozenset(
-        {"Contract", "ContractDocument", "Document", "Section", "Clause"}
+        {
+            "Contract",
+            "ContractDocument",
+            "Document",
+            "Section",
+            "Clause",
+            # The authority graph (services/contract_clause/authority_graph.py):
+            # the second label of everything published from authorised records.
+            "Authorised",
+            "SpecialConditionItem",
+            "PrecedenceEntry",
+        }
     ),
     GraphLayer.CORRESPONDENCE: frozenset({"Letter"}),
 }
@@ -65,6 +77,8 @@ LAYER_RELATIONSHIPS: Dict[GraphLayer, FrozenSet[str]] = {
             "HAS_SECTION",
             "HAS_CLAUSE",
             "HAS_SUBCLAUSE",
+            "HAS_ITEM",
+            "PREVAILS_OVER",
             "MODIFIED_BY",
             "SUPERSEDED_BY",
         }
@@ -77,6 +91,12 @@ LAYER_RELATIONSHIPS: Dict[GraphLayer, FrozenSet[str]] = {
 #: joined graph can tell what the contract provides from what a party said
 #: without relying on the label alone. The value is the layer's name.
 LAYER_PROPERTY = "graph_layer"
+
+
+#: ``authority_state`` on contract nodes written at extraction, before any
+#: person has reviewed them. Such a node is a reading of the file, not a
+#: provision; only nodes labelled ``Authorised`` state what the contract says.
+EXTRACTED_NOT_AUTHORISED = "extracted_not_authorised"
 
 
 class GraphLayerViolation(RuntimeError):

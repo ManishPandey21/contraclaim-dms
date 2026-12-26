@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ...models.contract_clause import ContractClause
-from ..graph_layers import LAYER_PROPERTY, GraphLayer, assert_layer_write
+from ..graph_layers import EXTRACTED_NOT_AUTHORISED, LAYER_PROPERTY, GraphLayer, assert_layer_write
 
 logger = logging.getLogger(__name__)
 
@@ -165,7 +165,13 @@ class ClauseGraphService:
                 f"MERGE (n:{node.label} {{key: $key}}) SET n += $props",
                 {
                     "key": node.key,
-                    "props": {**node.props_dict(), LAYER_PROPERTY: GraphLayer.CONTRACT_AUTHORITY.value},
+                    "props": {
+                        **node.props_dict(),
+                        LAYER_PROPERTY: GraphLayer.CONTRACT_AUTHORITY.value,
+                        # Written at extraction, before review: a reading of
+                        # the file. The authorised graph is authority_graph.py.
+                        "authority_state": EXTRACTED_NOT_AUTHORISED,
+                    },
                 },
             ))
         for edge in model.edges:
