@@ -161,6 +161,15 @@ class EventLink(EventLinkBase):
     model_config = ConfigDict(populate_by_name=True)
 
 
+class EventLinkView(EventLink):
+    """A link as read, with its standing worked out from its history.
+
+    `standing` is never stored: see services/evidence_standing.py.
+    """
+
+    standing: Optional[Dict[str, Any]] = None
+
+
 class AIExtractionBase(BaseModel):
     organization_id: Optional[str] = None
     project_id: Optional[str] = None

@@ -376,6 +376,61 @@ class EvidenceGraphService:
             return links
         return self._latest_by_group(links)
 
+    async def attach_standing(self, links: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Add each link's standing, worked out from its whole revision history.
+
+        Read-only: nothing is written to `event_links`. A link made or approved
+        by a person is that person's assessment; see services/evidence_standing.
+        """
+        from .evidence_standing import classify_link
+
+        group_ids = sorted({str(link.get("link_group_id")) for link in links if link.get("link_group_id")})
+        histories: Dict[str, List[Dict[str, Any]]] = {}
+        if group_ids:
+            db = await self._get_db()
+            cursor = db.event_links.find({"link_group_id": {"$in": group_ids}})
+            for row in await _collect_cursor(cursor):
+                histories.setdefault(str(row.get("link_group_id")), []).append(row)
+        for link in links:
+            link["standing"] = classify_link(link, histories.get(str(link.get("link_group_id"))) or [link])
+        return links
+
+    async def standing_report(self, scope_filter: Dict[str, Any]) -> Dict[str, Any]:
+        """Read-only count of every relationship in scope by computed standing.
+
+        The first step of the migration strategy: it shows how existing
+        relationships would be classified before anything is written. It reads
+        `event_links` and writes nothing.
+        """
+        links = await self.attach_standing(
+            await self.list_links(scope_filter, latest_only=True, limit=100000)
+        )
+        by_standing: Dict[str, int] = {}
+        by_origin: Dict[str, int] = {}
+        by_relation: Dict[str, Dict[str, int]] = {}
+        stored_as_decided_without_review = 0
+        for link in links:
+            standing = link["standing"]
+            kind = standing["standing"]
+            by_standing[kind] = by_standing.get(kind, 0) + 1
+            by_origin[standing["origin"]] = by_origin.get(standing["origin"], 0) + 1
+            relation = _enum_value(link.get("relation_type"))
+            by_relation.setdefault(relation, {})[kind] = by_relation.setdefault(relation, {}).get(kind, 0) + 1
+            decided = _enum_value(link.get("status")) in {
+                EventLinkStatus.USER_VERIFIED.value,
+                EventLinkStatus.APPROVED.value,
+            }
+            if decided and not standing["reviewed"] and kind != "original_documentary_evidence":
+                stored_as_decided_without_review += 1
+        return {
+            "total": len(links),
+            "by_standing": by_standing,
+            "by_origin": by_origin,
+            "by_relation": by_relation,
+            "stored_as_verified_or_approved_without_independent_review": stored_as_decided_without_review,
+            "records_changed": 0,
+        }
+
     def _latest_by_group(self, links: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
         latest: Dict[str, Dict[str, Any]] = {}
         for link in links:
@@ -415,7 +470,7 @@ class EvidenceGraphService:
         if include_ai_suggested:
             allowed.add(EventLinkStatus.AI_SUGGESTED.value)
         filtered = [link for link in links if _enum_value(link.get("status")) in allowed]
-        return filtered[skip: skip + limit]
+        return await self.attach_standing(filtered[skip: skip + limit])
 
     async def timeline(
         self,
