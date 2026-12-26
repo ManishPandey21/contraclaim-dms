@@ -17,6 +17,11 @@ overridden. What it pins:
   a permission the role does not hold, or a client account holding the same
   allocation are all refused;
 * a project allocation never reaches a letter or document that has no project;
+* the represented party of a project: stated by an Organisation Admin of that
+  organisation or a Super Admin, never assumed, and no grant of access;
+* the conflict-of-interest hold: an allocation that would put one person with
+  opposing parties on the same real project gives no access until a Super Admin
+  has reviewed it, and nothing about it names one client to another;
 * the allocation management routes (the Staff and Expert Allocation screen):
   one staff account on several projects of several organisations, each
   allocation with its own permissions; dates that are stored as dates and so
@@ -191,10 +196,19 @@ def _token(persona: str) -> str:
 
 
 def _app() -> FastAPI:
-    from rbac_backend.routers import letter_bench, letter_drafting, letters, notifications, rbac_monetization, search
+    from rbac_backend.routers import (
+        engagements,
+        letter_bench,
+        letter_drafting,
+        letters,
+        notifications,
+        rbac_monetization,
+        search,
+    )
 
     app = FastAPI()
     app.include_router(rbac_monetization.router, prefix="/api")
+    app.include_router(engagements.router, prefix="/api")
     app.include_router(letter_bench.router, prefix="/api")
     app.include_router(letter_drafting.router, prefix="/api")
     app.include_router(letters.router, prefix="/api")
@@ -1052,5 +1066,500 @@ def test_one_person_holding_two_signing_permissions_is_reported_and_still_signs_
             # The allocation is not what separates duties: the approval chain is, per letter
             # (test_letter_bench_approval_sod_mongo.py). The role still has to hold the permission.
             assert (await env.approve("unallocated", "reviewer")).status_code == 403
+
+    _run(scenario)
+
+
+# --------------------------------------------------------------------------- #
+# The represented party of a project
+# --------------------------------------------------------------------------- #
+PARTY = "/api/engagements/represented-party"
+CONTEXT = "/api/engagements/context"
+CLIENTS = {
+    "orgadmin": {"roles": ["orgadmin"], "organization_id": ORG, "organizations": [ORG]},
+    "orguser": {"roles": ["orguser"], "organization_id": ORG, "organizations": [ORG]},
+    "other_orgadmin": {"roles": ["orgadmin"], "organization_id": OTHER_ORG, "organizations": [OTHER_ORG]},
+}
+CONTRACTOR = {"represented_party": "contractor", "represented_party_name": "ABC Infra JV",
+              "acting_as": "the_party", "capacity": "Contractor under the Contract Agreement"}
+EMPLOYER = {"represented_party": "employer", "represented_party_name": "State Rail Corporation",
+            "acting_as": "adviser_to_the_party", "capacity": "Employer; advised by its claims consultant"}
+
+
+@asynccontextmanager
+async def _engaged(monkeypatch) -> AsyncIterator[Env]:
+    async with _managed(monkeypatch) as env:
+        for name, spec in CLIENTS.items():
+            await env.db.users.insert_one({
+                "_id": f"user-{name}", "email": f"{name}@example.com", "username": name, "disabled": False,
+                "account_type": "client_user", "projects": [], **spec,
+            })
+        yield env
+
+
+async def _as(env: Env, persona: str, method: str, path: str, **kwargs: Any) -> httpx.Response:
+    headers = {"Authorization": f"Bearer {_token(persona)}", **kwargs.pop("headers", {})}
+    return await env._client.request(method, path, headers=headers, **kwargs)
+
+
+async def _set_party(env: Env, persona: str, org: str, project: str, **fields: Any) -> httpx.Response:
+    return await _as(env, persona, "PUT", PARTY, json={"organization_id": org, "project_id": project, **fields})
+
+
+async def _party(env: Env, persona: str, org: str, project: str, path: str = PARTY) -> httpx.Response:
+    return await _as(env, persona, "GET", path, params={"organization_id": org, "project_id": project})
+
+
+def test_the_represented_party_is_not_set_until_someone_states_it(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _engaged(monkeypatch) as env:
+            # An organisation called "Contractor Ltd" and an account titled "Contractor's
+            # Representative" say nothing about whom the project is worked for.
+            await env.db.organizations.update_one({"_id": ORG}, {"$set": {"name": "Contractor Ltd"}})
+            await env.db.users.update_one({"_id": "user-orgadmin"}, {"$set": {"job_title": "Contractor's Representative"}})
+            response = await _party(env, "orgadmin", ORG, PILOT)
+            assert response.status_code == 200, response.text
+            body = response.json()
+            assert body["state"] == "not_set" and body["represented_party"] is None
+            assert body["represented_party_name"] is None and body["grants_access"] is False
+            context = (await _party(env, "orgadmin", ORG, PILOT, CONTEXT)).json()
+            assert context["represented_party"]["state"] == "not_set"
+            assert context["user"]["access_basis"] == "client_membership"
+
+    _run(scenario)
+
+
+def test_an_organisation_admin_sets_and_changes_it_for_a_project_of_their_organisation(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _engaged(monkeypatch) as env:
+            response = await _set_party(env, "orgadmin", ORG, PILOT, **CONTRACTOR,
+                                        correspondence_author="Project Director",
+                                        correspondence_recipient_party="engineer",
+                                        correspondence_recipient="The Engineer's Representative")
+            assert response.status_code == 200, response.text
+            body = response.json()
+            assert (body["state"], body["represented_party"], body["revision"]) == ("set", "contractor", 1)
+            assert body["set_by"] == "user-orgadmin" and body["correspondence_recipient_party"] == "engineer"
+            # Each project has its own record: the sibling project is still unstated.
+            assert (await _party(env, "orgadmin", ORG, SIBLING)).json()["state"] == "not_set"
+
+            # A change needs a reason and the revision that was read.
+            assert (await _set_party(env, "orgadmin", ORG, PILOT, **EMPLOYER)).status_code == 400
+            assert (await _set_party(env, "orgadmin", ORG, PILOT, **EMPLOYER, expected_revision=7,
+                                     reason="Recorded against the wrong party")).status_code == 409
+            changed = await _set_party(env, "orgadmin", ORG, PILOT, **EMPLOYER, expected_revision=1,
+                                       reason="Recorded against the wrong party")
+            assert changed.status_code == 200, changed.text
+            assert (changed.json()["represented_party"], changed.json()["revision"]) == ("employer", 2)
+
+            history = (await _party(env, "orgadmin", ORG, PILOT, f"{PARTY}/history")).json()
+            assert [entry["action"] for entry in history] == ["represented_party_set", "represented_party_changed"]
+            assert history[1]["reason"] == "Recorded against the wrong party"
+            assert {"field": "represented_party", "before": "contractor", "after": "employer"} in history[1]["changes"]
+            assert await env.db.audit_events.count_documents({"action": {"$regex": r"^engagement\."}}) == 2
+
+    _run(scenario)
+
+
+def test_a_super_admin_sets_it_for_a_project_staff_are_allocated_to(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _engaged(monkeypatch) as env:
+            assert (await _set_party(env, "superadmin", ORG, PILOT, **CONTRACTOR)).status_code == 200
+            assert (await _set_party(env, "superadmin", OTHER_ORG, FOREIGN, **EMPLOYER)).status_code == 200
+            # The same person works for the Contractor on one project and the Employer on another.
+            admin = Manage(env)
+            await admin.created(project_id=PILOT)
+            await admin.created(organization_id=OTHER_ORG, project_id=FOREIGN)
+            mine = (await _party(env, "unallocated", ORG, PILOT, CONTEXT)).json()
+            theirs = (await _party(env, "unallocated", OTHER_ORG, FOREIGN, CONTEXT)).json()
+            assert mine["represented_party"]["represented_party"] == "contractor"
+            assert theirs["represented_party"]["represented_party"] == "employer"
+            assert mine["user"]["access_basis"] == "expert_allocation" and len(mine["user"]["allocations"]) == 1
+            # A project of another organisation, or one that does not exist, is not found.
+            assert (await _set_party(env, "superadmin", OTHER_ORG, PILOT, **CONTRACTOR)).status_code == 404
+            assert (await _set_party(env, "superadmin", ORG, "no-such-project", **CONTRACTOR)).status_code == 404
+
+    _run(scenario)
+
+
+@pytest.mark.parametrize("persona", ["orguser", "other_orgadmin", "drafter", "manager"])
+def test_nobody_else_sets_the_represented_party(monkeypatch, persona) -> None:
+    async def scenario() -> None:
+        async with _engaged(monkeypatch) as env:
+            response = await _set_party(env, persona, ORG, PILOT, **CONTRACTOR)
+            assert response.status_code == 403, response.text
+            assert await env.db.project_engagements.count_documents({}) == 0
+
+    _run(scenario)
+
+
+def test_the_represented_party_gives_no_access(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _engaged(monkeypatch) as env:
+            before = await env.db.expert_allocations.count_documents({})
+            assert await _opens(env, LETTER, ORG, PILOT) != 200
+            assert (await _set_party(env, "superadmin", ORG, PILOT, **CONTRACTOR)).status_code == 200
+            # Nothing opens for an account because a party was stated ...
+            assert await _opens(env, LETTER, ORG, PILOT) != 200
+            assert await env.listed("unallocated") == []
+            assert await env.db.expert_allocations.count_documents({}) == before
+            # ... and the record is read only by those who already reach the project.
+            for persona in ("unallocated", "other_orgadmin", "foreign_only", "sibling_only"):
+                for path in (PARTY, CONTEXT, f"{PARTY}/history"):
+                    assert (await _party(env, persona, ORG, PILOT, path)).status_code == 403, (persona, path)
+            assert (await _party(env, "drafter", ORG, PILOT)).json()["represented_party"] == "contractor"
+            assert (await _party(env, "drafter", ORG, SIBLING)).status_code == 403
+
+    _run(scenario)
+
+
+# --------------------------------------------------------------------------- #
+# Conflict of interest: one person, opposing parties, the same real project
+# --------------------------------------------------------------------------- #
+COI = "/api/conflict-of-interest"
+REVIEW_ACTION = "conflict_of_interest.review"
+APPROVAL = {"decision": "approve", "reason": "Different disputes; the two teams do not overlap",
+            "safeguards": "Separate teams and folders; no shared drafting",
+            "client_consent": "Both clients consented in writing on 20 Dec 2026"}
+
+
+class Review:
+    """The conflict-of-interest routes as one account calls them."""
+
+    def __init__(self, env: Env, persona: str = "superadmin") -> None:
+        self.env, self.persona = env, persona
+
+    async def call(self, method: str, path: str, *, step_up: bool = True, **kwargs: Any) -> httpx.Response:
+        headers = _step_up(self.persona, REVIEW_ACTION) if step_up else {}
+        return await _as(self.env, self.persona, method, f"{COI}{path}", headers=headers, **kwargs)
+
+    async def link(self, first: tuple, second: tuple, relation: str = "same_real_project") -> httpx.Response:
+        projects = [{"organization_id": org, "project_id": project} for org, project in (first, second)]
+        return await self.call("POST", "/project-links", json={
+            "projects": projects, "relation": relation, "reason": "Both records are Package KNPCC-05"})
+
+    async def open_reviews(self) -> List[Dict[str, Any]]:
+        response = await self.call("GET", "/reviews", step_up=False, params={"state": "open"})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    async def decide(self, review_id: str, *, step_up: bool = True, **body: Any) -> httpx.Response:
+        return await self.call("POST", f"/reviews/{review_id}/decision", step_up=step_up, json=body)
+
+
+async def _opposed(env: Env, *, pilot: Optional[Dict[str, Any]] = CONTRACTOR,
+                   foreign: Optional[Dict[str, Any]] = EMPLOYER, link: bool = True) -> None:
+    """PILOT (organisation A) and FOREIGN (organisation B) as two clients' records of one project."""
+    if pilot:
+        assert (await _set_party(env, "superadmin", ORG, PILOT, **pilot)).status_code == 200
+    if foreign:
+        assert (await _set_party(env, "superadmin", OTHER_ORG, FOREIGN, **foreign)).status_code == 200
+    if link:
+        response = await Review(env).link((ORG, PILOT), (OTHER_ORG, FOREIGN))
+        assert response.status_code == 200, response.text
+
+
+def test_an_allocation_to_the_opposing_party_on_the_same_real_project_is_held(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _engaged(monkeypatch) as env:
+            await _opposed(env)
+            admin = Manage(env, "manager")
+            first = await admin.created(project_id=PILOT)
+            assert first["state"] == "active" and first["conflict_review"] is None
+            second = await admin.created(organization_id=OTHER_ORG, project_id=FOREIGN)
+            # The second allocation exists and gives nothing; the first is untouched.
+            assert second["state"] == "held" and second["status"] == "active"
+            assert await _opens(env, LETTER, ORG, PILOT) == 200
+            assert await _opens(env, FOREIGN_LETTER, OTHER_ORG, FOREIGN) != 200
+            assert await env.listed("unallocated") == [LETTER]
+            scope = (await _as(env, "unallocated", "GET", f"{ALLOCATIONS}/my-navigation-scope")).json()
+            assert [row["_id"] for row in scope["organizations"]] == [ORG]
+            assert (await _party(env, "unallocated", OTHER_ORG, FOREIGN, CONTEXT)).status_code == 403
+            # A suspend-and-resume by the allocation manager does not lift it.
+            assert (await admin.update(second["id"], status="inactive", change_reason="Trying again")).status_code == 200
+            resumed = await admin.update(second["id"], status="active", change_reason="Trying again")
+            assert resumed.json()["state"] == "held"
+            assert await _opens(env, FOREIGN_LETTER, OTHER_ORG, FOREIGN) != 200
+
+    _run(scenario)
+
+
+def test_what_a_hold_says_names_no_other_client_except_to_the_reviewer(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _engaged(monkeypatch) as env:
+            await _opposed(env)
+            admin = Manage(env, "manager")
+            await admin.created(project_id=PILOT)
+            created = await admin.create(organization_id=OTHER_ORG, project_id=FOREIGN)
+            held = created.json()
+            # The manager is told there is a review, and no more.
+            assert set(held["conflict_review"]) == {"state", "raised_at", "decided_at"}
+            assert ORG not in created.text and PILOT not in created.text
+            history = await admin.get(f"/{held['id']}/history")
+            assert history.status_code == 200 and ORG not in history.text and PILOT not in history.text
+            # The review routes are closed to the manager, to both clients and to the person concerned.
+            for persona in ("manager", "orgadmin", "other_orgadmin", "unallocated"):
+                outsider = Review(env, persona)
+                assert (await outsider.call("GET", "/reviews", step_up=False)).status_code == 403
+                assert (await outsider.call("GET", "/project-links", step_up=False)).status_code == 403
+                assert (await outsider.link((ORG, SIBLING), (OTHER_ORG, FOREIGN))).status_code == 403
+            # No event filed under one client carries the other's organisation or project.
+            for mine, theirs in ((ORG, (OTHER_ORG, FOREIGN)), (OTHER_ORG, (ORG, PILOT))):
+                async for event in env.db.audit_events.find({"organization_id": mine}):
+                    assert not any(value in str(event) for value in theirs), event["action"]
+            # The reviewer sees both sides.
+            (review,) = await Review(env).open_reviews()
+            assert review["allocation_id"] == held["id"] and review["effect"] == "held"
+            (entry,) = review["basis"]
+            assert entry["match"] == "linked"
+            assert sorted((ref["project_id"], ref["represented_party"]) for ref in entry["projects"]) == [
+                (FOREIGN, "employer"), (PILOT, "contractor")]
+
+    _run(scenario)
+
+
+def test_a_super_admin_approves_with_a_reason_safeguards_and_consent(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _engaged(monkeypatch) as env:
+            await _opposed(env)
+            admin, reviewer = Manage(env), Review(env)
+            await admin.created(project_id=PILOT)
+            held = await admin.created(organization_id=OTHER_ORG, project_id=FOREIGN)
+            (review,) = await reviewer.open_reviews()
+
+            assert (await reviewer.decide(review["id"], step_up=False, **APPROVAL)).status_code == 403
+            for missing in ("reason", "safeguards", "client_consent"):
+                body = {key: value for key, value in APPROVAL.items() if key != missing}
+                assert (await reviewer.decide(review["id"], **body)).status_code in {400, 422}, missing
+            assert (await reviewer.decide(review["id"], **{**APPROVAL, "reason": "ok"})).status_code == 422
+            assert await _opens(env, FOREIGN_LETTER, OTHER_ORG, FOREIGN) != 200
+
+            decided = await reviewer.decide(review["id"], **APPROVAL)
+            assert decided.status_code == 200, decided.text
+            body = decided.json()
+            assert body["state"] == "approved" and body["decided_by"] == "user-superadmin"
+            assert body["safeguards"] == APPROVAL["safeguards"] and body["client_consent"] == APPROVAL["client_consent"]
+            assert "does not override" in body["notice"]
+            assert await _opens(env, FOREIGN_LETTER, OTHER_ORG, FOREIGN) == 200
+            (row,) = await admin.listed(project_id=FOREIGN, expert_user_id=SUBJECT)
+            assert row["id"] == held["id"] and row["state"] == "active" and row["conflict_review"]["state"] == "approved"
+            # Decided once; and the approval is on the record with who, when and why.
+            assert (await reviewer.decide(review["id"], **APPROVAL)).status_code == 409
+            event = await env.db.audit_events.find_one({"action": "conflict_of_interest.approved"})
+            assert event["actor_id"] == "user-superadmin" and event["reason"] == APPROVAL["reason"]
+            assert event["organization_id"] is None
+            # Approval opens the second engagement only: each allocation still reaches its own project alone.
+            assert await env.listed("unallocated") == sorted([LETTER, FOREIGN_LETTER])
+            assert await _opens(env, SIBLING_LETTER, ORG, SIBLING) != 200
+
+    _run(scenario)
+
+
+def test_a_rejection_needs_a_reason_and_revokes_the_allocation(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _engaged(monkeypatch) as env:
+            await _opposed(env)
+            admin, reviewer = Manage(env), Review(env)
+            await admin.created(project_id=PILOT)
+            held = await admin.created(organization_id=OTHER_ORG, project_id=FOREIGN)
+            (review,) = await reviewer.open_reviews()
+            assert (await reviewer.decide(review["id"], decision="reject")).status_code == 422
+            decided = await reviewer.decide(review["id"], decision="reject",
+                                            reason="The same dispute: both clients are in arbitration")
+            assert decided.status_code == 200, decided.text
+            assert decided.json()["state"] == "rejected"
+            (row,) = await admin.listed(project_id=FOREIGN, expert_user_id=SUBJECT)
+            assert row["id"] == held["id"] and row["state"] == "revoked"
+            assert await _opens(env, FOREIGN_LETTER, OTHER_ORG, FOREIGN) != 200
+            assert await _opens(env, LETTER, ORG, PILOT) == 200
+            history = (await admin.get(f"/{held['id']}/history")).json()
+            assert history[-1]["action"] == "revoked" and "Conflict-of-interest" in history[-1]["reason"]
+            # Asking again is a new allocation and a new review.
+            again = await admin.created(organization_id=OTHER_ORG, project_id=FOREIGN)
+            assert again["state"] == "held" and len(await reviewer.open_reviews()) == 1
+
+    _run(scenario)
+
+
+@pytest.mark.parametrize("pilot, foreign, link, held", [
+    (CONTRACTOR, EMPLOYER, True, True),
+    (CONTRACTOR, None, True, True),       # the other side has not said whom it acts for
+    (None, None, True, True),
+    (CONTRACTOR, {**CONTRACTOR, "represented_party_name": "ABC Infra JV (second member)"}, True, False),
+    (CONTRACTOR, EMPLOYER, False, False),  # opposing parties, different projects
+])
+def test_a_hold_needs_the_same_real_project_and_parties_that_may_oppose(monkeypatch, pilot, foreign, link, held) -> None:
+    async def scenario() -> None:
+        async with _engaged(monkeypatch) as env:
+            await _opposed(env, pilot=pilot, foreign=foreign, link=link)
+            admin = Manage(env)
+            await admin.created(project_id=PILOT)
+            row = await admin.created(organization_id=OTHER_ORG, project_id=FOREIGN)
+            assert row["state"] == ("held" if held else "active")
+            assert (await _opens(env, FOREIGN_LETTER, OTHER_ORG, FOREIGN) == 200) is (not held)
+
+    _run(scenario)
+
+
+def test_project_id_alone_would_miss_it_and_a_matching_contract_code_does_not(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _engaged(monkeypatch) as env:
+            await _opposed(env, link=False)
+            # Two clients, two project records, two ids; each typed the contract's code its own way.
+            await env.db.contract_master.insert_many([
+                {"_id": "cm-a", "organization_id": ORG, "project_id": PILOT, "contract_code": "KNPCC-05"},
+                {"_id": "cm-b", "organization_id": OTHER_ORG, "project_id": FOREIGN, "contract_code": "knpcc 05"},
+            ])
+            admin, reviewer = Manage(env), Review(env)
+            await admin.created(project_id=PILOT)
+            row = await admin.created(organization_id=OTHER_ORG, project_id=FOREIGN)
+            assert row["state"] == "held"
+            (review,) = await reviewer.open_reviews()
+            assert review["basis"][0]["match"] == "matching_code"
+            # The reviewer finds they are different contracts and says so: the code no longer matches them.
+            distinct = await reviewer.link((ORG, PILOT), (OTHER_ORG, FOREIGN), relation="not_the_same_project")
+            assert distinct.status_code == 200, distinct.text
+            assert (await reviewer.decide(review["id"], **APPROVAL)).status_code == 200
+            await env.db.users.insert_one({
+                "_id": "user-second", "email": "second@example.com", "username": "second", "disabled": False,
+                "account_type": STAFF, "roles": [str(ROLE_IDS["drafter"])], "organization_id": None,
+                "organizations": [], "projects": [],
+            })
+            await admin.created(expert_user_id="user-second", project_id=PILOT)
+            other = await admin.created(expert_user_id="user-second", organization_id=OTHER_ORG, project_id=FOREIGN)
+            assert other["state"] == "active"
+            # A short code is not an identity.
+            await env.db.real_project_links.delete_many({})
+            await env.db.contract_master.update_many({}, {"$set": {"contract_code": "P-1"}})
+            await env.db.expert_allocations.delete_many({"expert_user_id": "user-second"})
+            await admin.created(expert_user_id="user-second", project_id=PILOT)
+            short = await admin.created(expert_user_id="user-second", organization_id=OTHER_ORG, project_id=FOREIGN)
+            assert short["state"] == "active"
+
+    _run(scenario)
+
+
+def test_an_organisation_wide_allocation_is_checked_for_every_project_it_reaches(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _engaged(monkeypatch) as env:
+            await _opposed(env)
+            admin = Manage(env)
+            # Whole of organisation B first, then a project of A that B's FOREIGN record mirrors.
+            assert (await admin.created(organization_id=OTHER_ORG, project_id=None))["state"] == "active"
+            assert (await admin.created(project_id=PILOT))["state"] == "held"
+            # A project of A that mirrors nothing is not held.
+            assert (await admin.created(project_id=SIBLING))["state"] == "active"
+            # The other way round: the organisation-wide allocation is the later one.
+            await env.db.expert_allocations.delete_many({"expert_user_id": SUBJECT})
+            await env.db.conflict_reviews.delete_many({})
+            assert (await admin.created(project_id=PILOT))["state"] == "active"
+            assert (await admin.created(organization_id=OTHER_ORG, project_id=None))["state"] == "held"
+            assert await _opens(env, FOREIGN_LETTER, OTHER_ORG, FOREIGN) != 200
+
+    _run(scenario)
+
+
+def test_a_conflict_found_on_allocations_already_at_work_holds_the_newer_one(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _engaged(monkeypatch) as env:
+            admin, reviewer = Manage(env), Review(env)
+            first = await admin.created(project_id=PILOT)
+            second = await admin.created(organization_id=OTHER_ORG, project_id=FOREIGN)
+            assert (first["state"], second["state"]) == ("active", "active")
+            assert await _opens(env, FOREIGN_LETTER, OTHER_ORG, FOREIGN) == 200
+            # The link is made afterwards. Neither party is stated, so they may oppose.
+            linked = await reviewer.link((ORG, PILOT), (OTHER_ORG, FOREIGN))
+            assert linked.json()["allocations_raised_for_review"] == [second["id"]]
+            rows = {row["id"]: row for row in await admin.listed(expert_user_id=SUBJECT)}
+            assert rows[second["id"]]["state"] == "held" and rows[first["id"]]["state"] == "active"
+            assert rows[first["id"]]["conflict_review"] is None
+            # The later engagement stops until the review; the earlier one goes on.
+            assert await _opens(env, LETTER, ORG, PILOT) == 200
+            assert await _opens(env, FOREIGN_LETTER, OTHER_ORG, FOREIGN) != 200
+            (review,) = await reviewer.open_reviews()
+            assert review["effect"] == "held" and review["trigger"] == "project_records_linked"
+            # Stating the parties changes the facts under review; it is not raised twice while it waits.
+            await _opposed(env, link=False)
+            assert len(await reviewer.open_reviews()) == 1
+            # An approval covers the parties it was given for. They were stated while this one
+            # waited, so the hold stays and the reviewer is asked again on the facts as they now are.
+            assert (await reviewer.decide(review["id"], **APPROVAL)).status_code == 200
+            assert await _opens(env, FOREIGN_LETTER, OTHER_ORG, FOREIGN) != 200
+            (again,) = await reviewer.open_reviews()
+            assert again["trigger"] == "facts_changed_during_review"
+            assert sorted(ref["represented_party"] for ref in again["basis"][0]["projects"]) == ["contractor", "employer"]
+            assert (await reviewer.decide(again["id"], **APPROVAL)).status_code == 200
+            assert await reviewer.open_reviews() == []
+            assert await _opens(env, FOREIGN_LETTER, OTHER_ORG, FOREIGN) == 200
+
+    _run(scenario)
+
+
+def test_setting_a_represented_party_holds_a_working_allocation_and_tells_the_setter_nothing(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _engaged(monkeypatch) as env:
+            admin, reviewer = Manage(env), Review(env)
+            # Both sides the Contractor (two members of a joint venture): no conflict.
+            await _opposed(env, foreign={**CONTRACTOR, "represented_party_name": "ABC Infra JV (second member)"})
+            await admin.created(project_id=PILOT)
+            second = await admin.created(organization_id=OTHER_ORG, project_id=FOREIGN)
+            assert second["state"] == "active"
+            # Organisation B's own admin corrects its record: it acts for the Employer.
+            changed = await _set_party(env, "other_orgadmin", OTHER_ORG, FOREIGN, **EMPLOYER,
+                                       reason="We act for the Employer on this package")
+            assert changed.status_code == 200, changed.text
+            assert "conflict" not in changed.text and ORG not in changed.text and PILOT not in changed.text
+            assert await _opens(env, FOREIGN_LETTER, OTHER_ORG, FOREIGN) != 200
+            assert await _opens(env, LETTER, ORG, PILOT) == 200
+            (review,) = await reviewer.open_reviews()
+            assert review["allocation_id"] == second["id"] and review["trigger"] == "represented_party_set"
+
+    _run(scenario)
+
+
+def test_with_the_switch_off_a_later_conflict_is_only_flagged(monkeypatch) -> None:
+    async def scenario() -> None:
+        from rbac_backend.services import conflict_of_interest_service
+
+        monkeypatch.setattr(conflict_of_interest_service, "HOLD_ALLOCATIONS_ALREADY_LIVE", False)
+        async with _engaged(monkeypatch) as env:
+            admin, reviewer = Manage(env), Review(env)
+            await admin.created(project_id=PILOT)
+            second = await admin.created(organization_id=OTHER_ORG, project_id=FOREIGN)
+            await reviewer.link((ORG, PILOT), (OTHER_ORG, FOREIGN))
+            (row,) = await admin.listed(project_id=FOREIGN, expert_user_id=SUBJECT)
+            assert row["id"] == second["id"] and row["state"] == "active"
+            assert row["conflict_review"]["state"] == "flagged"
+            assert await _opens(env, FOREIGN_LETTER, OTHER_ORG, FOREIGN) == 200
+            (review,) = await reviewer.open_reviews()
+            assert (await reviewer.decide(review["id"], decision="reject",
+                                          reason="Opposing parties in a live dispute")).status_code == 200
+            assert await _opens(env, FOREIGN_LETTER, OTHER_ORG, FOREIGN) != 200
+
+    _run(scenario)
+
+
+def test_revoking_a_held_allocation_closes_its_review_and_nobody_reviews_their_own(monkeypatch) -> None:
+    async def scenario() -> None:
+        from fastapi import HTTPException
+
+        from rbac_backend.models.engagement import ConflictDecisionRequest
+        from rbac_backend.services.conflict_of_interest_service import ConflictOfInterestService
+
+        async with _engaged(monkeypatch) as env:
+            await _opposed(env)
+            admin, reviewer = Manage(env), Review(env)
+            await admin.created(project_id=PILOT)
+            held = await admin.created(organization_id=OTHER_ORG, project_id=FOREIGN)
+            (review,) = await reviewer.open_reviews()
+            subject = type("U", (), {"id": SUBJECT, "roles": ["superadmin"]})()
+            with pytest.raises(HTTPException) as refused:
+                await ConflictOfInterestService(env.db).decide(review["id"], ConflictDecisionRequest(**APPROVAL), subject)
+            assert refused.value.status_code == 403
+            assert (await admin.update(held["id"], status="revoked", change_reason="Not needed after all")).status_code == 200
+            assert await reviewer.open_reviews() == []
+            closed = (await reviewer.call("GET", f"/reviews/{review['id']}", step_up=False)).json()
+            assert closed["state"] == "withdrawn"
+            assert (await reviewer.decide(review["id"], **APPROVAL)).status_code == 409
 
     _run(scenario)

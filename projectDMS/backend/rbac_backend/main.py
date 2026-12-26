@@ -48,6 +48,7 @@ from .routers import (
     email,
     email_share,
     email_groups,
+    engagements,
     folder_structure,
     input_requests,
     legal_words,
@@ -302,6 +303,7 @@ app.include_router(deep_planning.router, prefix="/api", tags=["deep-planning"])
 app.include_router(search.router, prefix="/api", tags=["search"])
 app.include_router(security_terms.router, prefix="/api", tags=["security-terms"])
 app.include_router(email_groups.router, prefix="/api", tags=["email-groups"])
+app.include_router(engagements.router, prefix="/api", tags=["engagements"])
 app.include_router(email.router, prefix="/api/email/legacy", tags=["email-legacy"])
 app.include_router(email_share.router, prefix="/api/email", tags=["email"])
 app.include_router(parties.router, prefix="/api", tags=["parties"])
