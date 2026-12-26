@@ -157,8 +157,8 @@ class _PersistentFalkor:
             label = cypher.split("MERGE (n:", 1)[1].split(" ", 1)[0]
             self.nodes[(label, str(params["key"]))] = deepcopy(params["props"])
             return
-        if "MERGE (a)-[:" in cypher:
-            relationship = cypher.split("MERGE (a)-[:", 1)[1].split("]", 1)[0]
+        if "MERGE (a)-[r:" in cypher:
+            relationship = cypher.split("MERGE (a)-[r:", 1)[1].split("]", 1)[0]
             self.edges.add((str(params["from"]), relationship, str(params["to"])))
 
     def marker_present(self, marker: str) -> bool:

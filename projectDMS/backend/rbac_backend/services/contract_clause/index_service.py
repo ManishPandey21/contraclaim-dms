@@ -275,6 +275,9 @@ class ClauseIndexService:
             ),
             "structure_confirmed": bool(structure),
         }
+        from .authority_graph import reconcile_after_change
+
+        summary["authority_graph"] = await reconcile_after_change(self.db, [document_id])
         await AuditEventService(self.db).emit(
             action="contract_clause.document_authorised_for_ai",
             actor_id=actor_id,

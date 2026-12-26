@@ -392,13 +392,13 @@ async def _fetch_falkor_stats(db=None) -> Dict[str, Any]:
         def _run_counts() -> None:
             nonlocal overall_nodes, overall_edges
             try:
-                resp_nodes = svc._execute("MATCH (n) RETURN count(n) as nodes")
+                resp_nodes = svc._execute("MATCH (n) RETURN count(n) as nodes", read_only=True)
                 rows_nodes = svc._parse_rows(resp_nodes)
                 overall_nodes = int(rows_nodes[0].get("nodes", 0)) if rows_nodes else 0
             except Exception:
                 overall_nodes = 0
             try:
-                resp_edges = svc._execute("MATCH ()-[r]->() RETURN count(r) as edges")
+                resp_edges = svc._execute("MATCH ()-[r]->() RETURN count(r) as edges", read_only=True)
                 rows_edges = svc._parse_rows(resp_edges)
                 overall_edges = int(rows_edges[0].get("edges", 0)) if rows_edges else 0
             except Exception:

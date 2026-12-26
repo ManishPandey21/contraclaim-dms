@@ -273,7 +273,7 @@ class RecordingFalkor:
     def _parse_rows(self, rows):
         return list(rows or [])
 
-    def _execute(self, cypher, params=None, read_only=False):
+    def _execute(self, cypher, params=None, read_only=False, layer=None):
         self.calls.append({"cypher": cypher, "params": dict(params or {})})
         return []
 
