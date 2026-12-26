@@ -1,0 +1,420 @@
+"""Decision documents on a real database, through the real routes and policy chain.
+
+Real HTTP, real JWT, real Mongo; no dependency is overridden. What it pins:
+
+* an award, judgment, order or settlement is classified only by a Super Admin
+  or an Organisation Admin of the organisation; an Engineer's determination
+  also by a Project Admin; a staff allocation and an ordinary member classify
+  nothing, and an administrator of another organisation does not reach the
+  project at all;
+* classifying changes nothing in the document record, makes nothing reliable,
+  and writes one history row and one audit event;
+* the source is verified by a different person, never by the classifier, and
+  not when the stored file has changed since; only then may findings read from
+  the document be relied on;
+* the same document, the same file content, or the same authority, reference
+  and date are refused a second time; a document of another project is
+  answered as not held;
+* a later order is recorded only once its own source is verified; a stay takes
+  the decision out of reliance and lifting the stay brings it back, with both
+  steps kept in the history;
+* a withdrawn classification is kept with its history and leaves the list,
+  and the document can then be classified again;
+* nothing of another project is listed or opened.
+
+Opt-in: set ``LETTER_BENCH_PILOT_MONGODB_URI`` to a disposable replica set.
+Every test creates and drops its own database.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import time
+import uuid
+from contextlib import asynccontextmanager
+from datetime import datetime
+from typing import Any, AsyncIterator, Dict, Optional
+
+import httpx
+import jwt
+import pytest
+from bson import ObjectId
+from fastapi import FastAPI
+from motor.motor_asyncio import AsyncIOMotorClient
+
+MONGODB_URI_ENV = "LETTER_BENCH_PILOT_MONGODB_URI"
+pytestmark = pytest.mark.integration
+
+ORG, OTHER_ORG = "org-decision-a", "org-decision-b"
+PROJECT, OTHER_PROJECT = "proj-decision-a1", "proj-decision-b1"
+AWARD_DOC, ORDER_DOC, DETERMINATION_DOC, COPY_DOC, ELSEWHERE_DOC = (str(ObjectId()) for _ in range(5))
+MEMBER_ROLE, STAFF_ROLE = ObjectId(), ObjectId()
+STAFF_PERMISSIONS = ["dms.document.view", "dms.document.update"]
+REASON = "Signed award received from the tribunal secretary"
+CHECKED = "Compared page by page with the certified copy"
+BASE = "/decision-documents"
+
+AWARD = {
+    "document_id": AWARD_DOC,
+    "kind": "arbitral_award",
+    "issuing_authority": "Arbitral Tribunal (Justice A, Mr B, Mr C)",
+    "case_reference": "ARB/2025/114",
+    "parties": ["Contractor JV", "Metro Rail Corporation"],
+    "decision_date": "2026-03-14",
+    "reason": REASON,
+}
+ORDER = {
+    "document_id": ORDER_DOC,
+    "kind": "court_order",
+    "issuing_authority": "High Court, Commercial Division",
+    "case_reference": "O.M.P. (COMM) 77/2026",
+    "parties": ["Metro Rail Corporation", "Contractor JV"],
+    "decision_date": "2026-06-02",
+    "reason": "Certified copy of the order on the stay application",
+}
+DETERMINATION = {
+    "document_id": DETERMINATION_DOC,
+    "kind": "engineers_determination",
+    "issuing_authority": "The Engineer",
+    "case_reference": "ENG/DET/031",
+    "parties": ["Contractor JV", "Metro Rail Corporation"],
+    "decision_date": "2025-11-20",
+    "reason": "Issued under the determinations clause, signed by the Engineer",
+}
+
+
+def _uri() -> str:
+    uri = os.getenv(MONGODB_URI_ENV)
+    if not uri:
+        pytest.skip(f"set {MONGODB_URI_ENV} to a disposable MongoDB replica set")
+    return uri
+
+
+def _document(document_id: str, sha256: str, **extra: Any) -> Dict[str, Any]:
+    return {"_id": ObjectId(document_id), "organization_id": ORG, "project_id": PROJECT, "uploadType": "received",
+            "subject": f"Document {sha256}", "processing_status": "metadata_extracted", "sha256": sha256, **extra}
+
+
+async def _seed(db: Any) -> None:
+    from rbac_backend.services.data_initialization import initialize_permissions, initialize_roles
+
+    await initialize_permissions(db)
+    await initialize_roles(db)
+    now = datetime.utcnow()
+    await db.roles.insert_many([
+        {"_id": MEMBER_ROLE, "name": "Document Reader", "scope": "organization", "is_active": True,
+         "is_system": False, "created_at": now, "updated_at": now, "permissions": ["dms.document.view"]},
+        {"_id": STAFF_ROLE, "name": "Contract Expert", "scope": "system", "is_active": True, "is_system": False,
+         "created_at": now, "updated_at": now, "permissions": STAFF_PERMISSIONS},
+    ])
+    await db.organizations.insert_many([{"_id": ORG, "name": "A"}, {"_id": OTHER_ORG, "name": "B"}])
+    await db.projects.insert_many([
+        {"_id": PROJECT, "name": "A1", "organization_id": ORG},
+        {"_id": OTHER_PROJECT, "name": "B1", "organization_id": OTHER_ORG},
+    ])
+    await db.subscriptions.insert_many([
+        {"_id": f"sub-{org}", "organization_id": org, "project_id": None, "package_id": None, "status": "active",
+         "billing_status": "active", "plan_code": "claims_commercial_desk", "updated_at": now}
+        for org in (ORG, OTHER_ORG)
+    ])
+    await db.users.insert_many([
+        {"_id": "user-superadmin", "email": "superadmin@example.com", "username": "superadmin", "disabled": False,
+         "account_type": "client_user", "roles": ["superadmin"], "organization_id": None, "organizations": [],
+         "projects": []},
+        *[{"_id": f"user-{name}", "email": f"{name}@example.com", "username": name, "disabled": False,
+           "account_type": "client_user", "roles": [role], "organization_id": org, "organizations": [org],
+           "projects": [project]}
+          for name, role, org, project in (
+              ("orgadmin", "orgadmin", ORG, PROJECT), ("orgadmin2", "orgadmin", ORG, PROJECT),
+              ("projectadmin", "projectadmin", ORG, PROJECT), ("projectadmin2", "projectadmin", ORG, PROJECT),
+              ("member", str(MEMBER_ROLE), ORG, PROJECT),
+              ("otherorgadmin", "orgadmin", OTHER_ORG, OTHER_PROJECT))],
+        {"_id": "user-staff", "email": "staff@example.com", "username": "staff", "disabled": False,
+         "account_type": "contraclaim_staff", "roles": [str(STAFF_ROLE)], "organization_id": None,
+         "organizations": [], "projects": []},
+    ])
+    await db.expert_allocations.insert_one(
+        {"_id": "alloc-staff", "expert_user_id": "user-staff", "status": "active", "organization_id": ORG,
+         "project_id": PROJECT, "assignment_role": "reviewer", "permissions_granted": STAFF_PERMISSIONS})
+    await db.documents.insert_many([
+        _document(AWARD_DOC, "sha-award"),
+        _document(ORDER_DOC, "sha-order"),
+        _document(DETERMINATION_DOC, "sha-determination"),
+        _document(COPY_DOC, "sha-award"),  # the same file, uploaded a second time
+        _document(ELSEWHERE_DOC, "sha-elsewhere", organization_id=OTHER_ORG, project_id=OTHER_PROJECT),
+    ])
+
+
+def _token(name: str) -> str:
+    from rbac_backend.core.config import settings
+
+    now = int(time.time())
+    return jwt.encode({"sub": f"{name}@example.com", "type": "access", "iat": now, "exp": now + 3600},
+                      settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+
+
+class Env:
+    def __init__(self, db: Any, client: httpx.AsyncClient) -> None:
+        self.db, self._client = db, client
+
+    async def call(self, method: str, path: str, name: Optional[str] = "orgadmin", *, json: Any = None,
+                   org: str = ORG, project: str = PROJECT, params: Any = None) -> httpx.Response:
+        headers = {"X-Org-Id": org, "X-Proj-Id": project}
+        if name:
+            headers["Authorization"] = f"Bearer {_token(name)}"
+        return await self._client.request(method, f"/api{path}", headers=headers, json=json, params=params)
+
+    async def classified(self, body: Dict[str, Any], name: str = "orgadmin") -> Dict[str, Any]:
+        made = await self.call("POST", BASE, name, json=body)
+        assert made.status_code == 201, made.text
+        return made.json()
+
+    async def verified(self, body: Dict[str, Any], by: str = "orgadmin2") -> Dict[str, Any]:
+        made = await self.classified(body)
+        done = await self.call("POST", f"{BASE}/{made['decision_id']}/verify-source", by,
+                               json={"method": "certified_copy", "note": CHECKED})
+        assert done.status_code == 200, done.text
+        return done.json()
+
+    async def actions(self, decision_id: str) -> list:
+        rows = self.db.decision_document_history.find({"decision_id": decision_id}).sort("at", 1)
+        return [row["action"] async for row in rows]
+
+
+@asynccontextmanager
+async def _env(monkeypatch) -> AsyncIterator[Env]:
+    from rbac_backend import dependencies as dependencies_module
+    from rbac_backend.core import database as database_module
+    from rbac_backend.routers import decision_documents
+
+    mongo = AsyncIOMotorClient(_uri(), serverSelectionTimeoutMS=5_000)
+    name = f"decision_documents_{uuid.uuid4().hex[:12]}"
+    db = mongo[name]
+    saved = (database_module.client, database_module.database)
+    database_module.client, database_module.database = mongo, db
+    monkeypatch.setattr(dependencies_module, "_notification_service", None, raising=False)
+    monkeypatch.setattr(dependencies_module, "_email_service", None, raising=False)
+    app = FastAPI()
+    app.include_router(decision_documents.router, prefix="/api")
+    assert not app.dependency_overrides
+    try:
+        await _seed(db)
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            yield Env(db, client)
+    finally:
+        database_module.client, database_module.database = saved
+        await mongo.drop_database(name)
+        mongo.close()
+
+
+def _run(scenario) -> Any:
+    return asyncio.run(scenario())
+
+
+def test_who_may_classify_depends_on_the_kind_of_decision(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            # An award: not a Project Admin, not a staff allocation, not an ordinary member.
+            for name in ("projectadmin", "staff", "member"):
+                refused = await env.call("POST", BASE, name, json=AWARD)
+                assert refused.status_code == 403, (name, refused.text)
+            # An administrator of another organisation does not reach the project,
+            # under this selection or their own.
+            outside = await env.call("POST", BASE, "otherorgadmin", json=AWARD)
+            assert outside.status_code in (403, 404), outside.text
+            own = await env.call("POST", BASE, "otherorgadmin", json=AWARD, org=OTHER_ORG, project=OTHER_PROJECT)
+            assert own.status_code == 404, own.text
+            assert await env.db.decision_documents.count_documents({}) == 0
+            assert (await env.call("POST", BASE, None, json=AWARD)).status_code == 401
+
+            award = await env.classified(AWARD, "orgadmin")
+            assert award["classified_by"] == "user-orgadmin" and award["classified_by_role"] == "organisation_admin"
+            order = await env.classified(ORDER, "superadmin")
+            assert order["classified_by_role"] == "super_admin"
+
+            # An Engineer's determination: a Project Admin may, a staff allocation and a member still may not.
+            for name in ("staff", "member"):
+                assert (await env.call("POST", BASE, name, json=DETERMINATION)).status_code == 403
+            determination = await env.classified(DETERMINATION, "projectadmin")
+            assert determination["classified_by_role"] == "project_admin"
+            assert determination["kind_label"]
+
+    _run(scenario)
+
+
+def test_classifying_establishes_nothing_and_is_recorded(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            before = await env.db.documents.find_one({"_id": ObjectId(AWARD_DOC)})
+            award = await env.classified(AWARD)
+            assert award["status"] == "classified_unverified" and award["legal_status"] == "in_force"
+            assert award["reliance_eligible"] is False and award["source_verification"] is None
+            assert award["document_sha256"] == "sha-award"
+
+            # The document record is untouched: classification is its own record.
+            assert await env.db.documents.find_one({"_id": ObjectId(AWARD_DOC)}) == before
+            stored = await env.db.decision_documents.find_one({"decision_id": award["decision_id"]})
+            assert stored["organization_id"] == ORG and stored["project_id"] == PROJECT
+            assert await env.actions(award["decision_id"]) == ["classified"]
+            audit = await env.db.audit_events.find_one({"action": "decision_document.classified"})
+            assert audit and str(audit.get("resource_id")) == award["decision_id"]
+            assert str(audit.get("actor_id")) == "user-orgadmin"
+
+            # A body that names no authority, one party, or a date to come is refused.
+            for change in ({"issuing_authority": ""}, {"parties": ["Contractor JV"]}, {"decision_date": "2999-01-01"},
+                           {"kind": "established_fact"}, {"reason": "short"}):
+                bad = await env.call("POST", BASE, json={**ORDER, **change})
+                assert bad.status_code == 422, (change, bad.text)
+            assert await env.db.decision_documents.count_documents({}) == 1
+
+    _run(scenario)
+
+
+def test_the_source_is_verified_by_a_different_person_and_only_then_relied_on(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            award = await env.classified(AWARD)
+            url = f"{BASE}/{award['decision_id']}/verify-source"
+            body = {"method": "certified_copy", "note": CHECKED}
+
+            own = await env.call("POST", url, "orgadmin", json=body)
+            assert own.status_code == 403 and "different person" in own.json()["detail"], own.text
+            for name in ("projectadmin", "staff", "member"):
+                assert (await env.call("POST", url, name, json=body)).status_code == 403, name
+            assert (await env.call("POST", url, "orgadmin2", json={**body, "method": "trust_me"})).status_code == 422
+            assert (await env.call("GET", f"{BASE}/{award['decision_id']}")).json()["reliance_eligible"] is False
+
+            # The stored file changed after classification: not the file that was classified.
+            await env.db.documents.update_one({"_id": ObjectId(AWARD_DOC)}, {"$set": {"sha256": "sha-replaced"}})
+            changed = await env.call("POST", url, "orgadmin2", json=body)
+            assert changed.status_code == 409 and "changed" in changed.json()["detail"], changed.text
+            await env.db.documents.update_one({"_id": ObjectId(AWARD_DOC)}, {"$set": {"sha256": "sha-award"}})
+
+            done = await env.call("POST", url, "orgadmin2", json=body)
+            assert done.status_code == 200, done.text
+            view = done.json()
+            assert view["status"] == "source_verified" and view["reliance_eligible"] is True
+            assert view["source_verification"]["verified_by"] == "user-orgadmin2"
+            assert view["source_verification"]["method"] == "certified_copy"
+            assert (await env.call("POST", url, "superadmin", json=body)).status_code == 409
+            assert await env.actions(award["decision_id"]) == ["classified", "source_verified"]
+
+            # A determination classified by one Project Admin is verified by another.
+            determination = await env.classified(DETERMINATION, "projectadmin")
+            url = f"{BASE}/{determination['decision_id']}/verify-source"
+            assert (await env.call("POST", url, "projectadmin", json=body)).status_code == 403
+            second = await env.call("POST", url, "projectadmin2", json=body)
+            assert second.status_code == 200 and second.json()["reliance_eligible"] is True, second.text
+
+    _run(scenario)
+
+
+def test_a_decision_is_not_recorded_twice_and_never_from_another_project(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await env.classified(AWARD)
+            again = await env.call("POST", BASE, "superadmin", json={**AWARD, "kind": "court_judgment"})
+            assert again.status_code == 409 and "already classified" in again.json()["detail"], again.text
+            copy = await env.call("POST", BASE, json={**ORDER, "document_id": COPY_DOC})
+            assert copy.status_code == 409 and "same content" in copy.json()["detail"], copy.text
+            same = await env.call("POST", BASE, json={
+                **AWARD, "document_id": ORDER_DOC, "case_reference": "  arb/2025/114 ",
+                "issuing_authority": "ARBITRAL TRIBUNAL (Justice A, Mr B, Mr C)"})
+            assert same.status_code == 409 and "already recorded" in same.json()["detail"], same.text
+
+            for document_id in (ELSEWHERE_DOC, str(ObjectId())):
+                absent = await env.call("POST", BASE, json={**ORDER, "document_id": document_id})
+                assert absent.status_code == 404, absent.text
+            assert await env.db.decision_documents.count_documents({}) == 1
+
+    _run(scenario)
+
+
+def test_a_later_order_stays_a_decision_and_lifting_it_restores_reliance(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            award = await env.verified(AWARD)
+            order = await env.classified(ORDER)
+            url = f"{BASE}/{award['decision_id']}/subsequent"
+            stay = {"by_decision_id": order["decision_id"], "effect": "stayed",
+                    "note": "Operation of the award stayed, paragraph 12 of the order"}
+
+            unverified = await env.call("POST", url, json=stay)
+            assert unverified.status_code == 409 and "verified" in unverified.json()["detail"], unverified.text
+            done = await env.call("POST", f"{BASE}/{order['decision_id']}/verify-source", "orgadmin2",
+                                  json={"method": "court_or_tribunal_registry", "note": CHECKED})
+            assert done.status_code == 200, done.text
+
+            assert (await env.call("POST", url, "projectadmin", json=stay)).status_code == 403
+            itself = await env.call("POST", url, json={**stay, "by_decision_id": award["decision_id"]})
+            assert itself.status_code == 422, itself.text
+            # The order is the later one: it cannot be affected by the earlier award.
+            backwards = await env.call("POST", f"{BASE}/{order['decision_id']}/subsequent",
+                                       json={**stay, "by_decision_id": award["decision_id"]})
+            assert backwards.status_code == 422, backwards.text
+
+            stayed = await env.call("POST", url, json=stay)
+            assert stayed.status_code == 200, stayed.text
+            assert stayed.json()["legal_status"] == "stayed" and stayed.json()["reliance_eligible"] is False
+            assert stayed.json()["status"] == "source_verified"
+
+            lifted = await env.call("POST", url, "superadmin", json={**stay, "effect": "stay_lifted"})
+            assert lifted.status_code == 200, lifted.text
+            assert lifted.json()["legal_status"] == "in_force" and lifted.json()["reliance_eligible"] is True
+            assert [row["effect"] for row in lifted.json()["subsequent"]] == ["stayed", "stay_lifted"]
+
+            view = (await env.call("GET", f"{BASE}/{award['decision_id']}", "member")).json()
+            assert [row["action"] for row in view["history"]] == [
+                "classified", "source_verified", "subsequent_stayed", "subsequent_stay_lifted"]
+
+    _run(scenario)
+
+
+def test_a_withdrawn_classification_is_kept_and_the_document_can_be_classified_again(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            award = await env.verified(AWARD)
+            url = f"{BASE}/{award['decision_id']}/withdraw"
+            body = {"reason": "This is the draft award, not the signed one"}
+            for name in ("projectadmin", "staff", "member"):
+                assert (await env.call("POST", url, name, json=body)).status_code == 403, name
+
+            gone = await env.call("POST", url, "superadmin", json=body)
+            assert gone.status_code == 200, gone.text
+            assert gone.json()["status"] == "withdrawn" and gone.json()["reliance_eligible"] is False
+            assert (await env.call("POST", url, "superadmin", json=body)).status_code == 409
+
+            assert (await env.call("GET", BASE)).json() == []
+            kept = (await env.call("GET", BASE, params={"include_withdrawn": "true"})).json()
+            assert [row["decision_id"] for row in kept] == [award["decision_id"]]
+            assert await env.actions(award["decision_id"]) == ["classified", "source_verified", "withdrawn"]
+
+            again = await env.classified(AWARD, "superadmin")
+            assert again["decision_id"] != award["decision_id"] and again["status"] == "classified_unverified"
+            assert await env.db.decision_documents.count_documents({}) == 2
+
+    _run(scenario)
+
+
+def test_nothing_of_another_project_is_listed_or_opened(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            award = await env.verified(AWARD)
+            listed = await env.call("GET", BASE, "member")
+            assert listed.status_code == 200 and [row["decision_id"] for row in listed.json()] == [award["decision_id"]]
+            assert (await env.call("GET", BASE, "staff")).status_code == 200
+
+            there = {"org": OTHER_ORG, "project": OTHER_PROJECT}
+            assert (await env.call("GET", BASE, "otherorgadmin", **there)).json() == []
+            assert (await env.call("GET", f"{BASE}/{award['decision_id']}", "otherorgadmin", **there)).status_code == 404
+            assert (await env.call("GET", f"{BASE}/{award['decision_id']}", "superadmin", **there)).status_code == 404
+            for path in (BASE, f"{BASE}/{award['decision_id']}"):
+                crossed = await env.call("GET", path, "otherorgadmin")
+                assert crossed.status_code in (403, 404), crossed.text
+            # A project must be named: a decision belongs to one project.
+            unnamed = await env.call("GET", BASE, "superadmin", project="")
+            assert unnamed.status_code in (400, 409, 422), unnamed.text
+
+    _run(scenario)
