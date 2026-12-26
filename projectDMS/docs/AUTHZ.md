@@ -576,6 +576,31 @@ source. The upload type stays `incoming` or `outgoing`; the document carries
 `not_classified` with the reason if the file itself was refused. Particulars
 without a kind are refused, not dropped. No screen offers these fields yet.
 
+#### Passages and findings of a decision document
+
+`routers/decision_findings.py`, `services/decision_findings.py`. A finding
+exists only as a verified passage of a source-verified decision; nobody marks a
+party's assertion as established. Each passage is one of `party_submission`,
+`observation`, `reasoning`, `finding`, `operative_decision`; only the last two
+are findings, and a recited submission stays the party's position. Standing
+and `ai_reliance` are computed when a passage is read, never stored and never
+set: reliance needs the decision's source verified, the decision not stayed,
+set aside or superseded, and the passage itself verified.
+
+Every route needs the navbar's organisation and a named project and
+`dms.document.view`. Reading needs nothing more. Every write needs the role
+that may classify that kind of decision (the table above).
+
+| Route | Beyond the role | Effect |
+|---|---|---|
+| `GET /decision-documents/{id}/findings`, `GET /decision-findings`, `GET /decision-findings/{id}` | none | Passages with their standing; `target_type` + `target_id` lists those linked to one record. |
+| `POST /decision-documents/{id}/findings` | the decision's source is verified; kind, wording, page | `recorded_unverified`. 409 for the same wording twice. Audit `decision_finding.recorded`. |
+| `POST /decision-findings/{id}/verify` | a different person from the one who recorded or last corrected it; note | `verified`. Audit `decision_finding.verified`. |
+| `POST /decision-findings/{id}/correct` | reason | A new revision, `recorded_unverified` again; before and after kept. Audit `decision_finding.corrected`. |
+| `POST /decision-findings/{id}/reject`, `/withdraw` | reason | Kept with its history, never relied on. |
+| `POST /decision-findings/{id}/links` | target in the same project; a clause must be current and authorised; note | A reference to a contract clause, document, claim, chronology event, project event or Key Reply Point. Changes nothing in the record linked to. 404 for a target not held for the project. Audit `decision_finding.link_added`. |
+| `POST /decision-findings/{id}/links/{link_id}/remove` | reason | The history keeps the link. Audit `decision_finding.link_removed`. |
+
 #### Governing the order of priority once it is recorded
 
 Service `services/contract_clause/precedence_governance.py`, routes
