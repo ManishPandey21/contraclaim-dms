@@ -472,6 +472,19 @@ A ContraClaim Staff allocation is not one of these roles.
 | `POST /decision-documents/{id}/withdraw` | reason | `withdrawn`; the record and history are kept. Audit `decision_document.withdrawn`. |
 | `POST /decision-documents/{id}/subsequent` | a later, source-verified decision of the same project; effect and note | Records a stay, modification, challenge, setting aside, upholding or lifting of a stay and sets the legal status. A stayed or set-aside decision is not eligible for reliance. Audit `decision_document.subsequent_<effect>`. |
 
+**Declared at upload.** `POST /documents` (the ordinary upload, `dms.document.upload`)
+takes optional `decisionKind`, `decisionAuthority`, `decisionReference`,
+`decisionParties` (repeated, or one field with a party per line or separated by
+semicolons), `decisionDate` and `decisionReason`. With a kind, the same role
+table applies to the uploader and the particulars and the duplicate of kind,
+authority, reference and date are checked before the file is stored: 403, 422
+or 409 and nothing is kept. An accepted declaration is recorded as
+`classified_unverified` by the uploader, who therefore cannot verify its
+source. The upload type stays `incoming` or `outgoing`; the document carries
+`decision_declaration` (kind, status, decision id, reason), which says
+`not_classified` with the reason if the file itself was refused. Particulars
+without a kind are refused, not dropped. No screen offers these fields yet.
+
 #### Governing the order of priority once it is recorded
 
 Service `services/contract_clause/precedence_governance.py`, routes

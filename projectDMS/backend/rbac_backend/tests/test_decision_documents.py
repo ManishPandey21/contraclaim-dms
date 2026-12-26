@@ -21,6 +21,8 @@ from rbac_backend.services.decision_documents import (
     DecisionError,
     DecisionForbidden,
     DecisionNotFound,
+    declaration_from_upload,
+    declare_uploaded_document,
     reliance_eligible,
 )
 
@@ -353,3 +355,77 @@ def test_each_refusal_keeps_its_own_status():
     assert _http_error(DecisionForbidden("x")).status_code == 403
     assert _http_error(DecisionConflict("x")).status_code == 409
     assert _http_error(DecisionError("x")).status_code == 422
+
+
+# --------------------------------------------------------------------------- #
+# Declared at upload
+# --------------------------------------------------------------------------- #
+
+
+def _declared(**overrides: Any) -> Dict[str, Any]:
+    fields = dict(kind="arbitral_award", authority="Arbitral Tribunal (Sole Arbitrator)", reference="ARB/12/2025",
+                  parties=["Contractor; Employer"], decision_date="2026-11-30",
+                  reason="Signed award received from counsel")
+    fields.update(overrides)
+    return fields
+
+
+def test_an_upload_that_declares_nothing_has_no_declaration():
+    assert declaration_from_upload(kind=None, authority=None, reference=None, parties=None,
+                                   decision_date=None, reason=None) is None
+    assert declaration_from_upload(**_declared(kind="  ", authority="", reference="", parties=[],
+                                               decision_date="", reason="")) is None
+
+
+def test_particulars_without_a_kind_are_refused_rather_than_dropped():
+    with pytest.raises(DecisionError):
+        declaration_from_upload(**_declared(kind=""))
+
+
+def test_parties_are_read_from_repeated_fields_lines_or_semicolons():
+    for given in (["Contractor", "Employer"], ["Contractor; Employer"], "Contractor\nEmployer", [" Contractor ;", "Employer"]):
+        assert declaration_from_upload(**_declared(parties=given))["parties"] == ["Contractor", "Employer"]
+
+
+async def test_a_declaration_is_checked_without_the_document_and_stores_nothing():
+    db = _db()
+    svc = DecisionDocumentService(db)
+    declaration = declaration_from_upload(**_declared())
+    await svc.check_declaration(ADMIN_1, org_id="org-A", project_id="proj-A", **declaration)
+    assert db["decision_documents"].rows == [] and db["decision_document_history"].rows == []
+    for user in (PROJECT_ADMIN, MEMBER, STAFF):
+        with pytest.raises(DecisionForbidden):
+            await svc.check_declaration(user, org_id="org-A", project_id="proj-A", **declaration)
+    with pytest.raises(DecisionError):
+        await svc.check_declaration(ADMIN_1, org_id="org-A", project_id="proj-A",
+                                    **declaration_from_upload(**_declared(parties=["Contractor"])))
+    await svc.classify(ADMIN_1, **_award())
+    with pytest.raises(DecisionConflict):
+        await svc.check_declaration(ADMIN_2, org_id="org-A", project_id="proj-A", **declaration)
+
+
+async def test_a_declared_upload_is_classified_unverified_and_the_document_says_so():
+    db = _db()
+    svc = DecisionDocumentService(db)
+    note = await declare_uploaded_document(svc, ADMIN_1, org_id="org-A", project_id="proj-A",
+                                           document_id="doc-award", declaration=declaration_from_upload(**_declared()))
+    assert note["status"] == "classified_unverified" and note["decision_id"] and note["declared_by"] == "admin-1"
+    row = await db["documents"].find_one({"_id": "doc-award"})
+    assert row["decision_declaration"]["decision_id"] == note["decision_id"]
+    record = db["decision_documents"].rows[0]
+    assert record["status"] == "classified_unverified" and reliance_eligible(record) is False
+
+
+async def test_a_declaration_the_file_refuses_keeps_the_upload_and_says_why():
+    db = _db()
+    svc = DecisionDocumentService(db)
+    await svc.classify(ADMIN_1, **_award())
+    # Other particulars, the same file content: only the file shows it is the same decision.
+    note = await declare_uploaded_document(
+        svc, ADMIN_2, org_id="org-A", project_id="proj-A", document_id="doc-copy",
+        declaration=declaration_from_upload(**_declared(reference="ARB/13/2025")))
+    assert note["status"] == "not_classified" and note["decision_id"] is None
+    assert "same content" in note["reason"]
+    row = await db["documents"].find_one({"_id": "doc-copy"})
+    assert row["decision_declaration"]["status"] == "not_classified"
+    assert len(db["decision_documents"].rows) == 1

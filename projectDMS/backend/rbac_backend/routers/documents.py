@@ -53,6 +53,13 @@ from ..services.storage_settings_service import StorageSettingsService
 from ..services.s3_service import S3Service
 from ..services.storage_key_builder import StorageKeyBuilder
 from ..services.file_object_service import FileObjectService
+from ..services.decision_documents import (
+    DecisionDocumentService,
+    declaration_from_upload,
+    declare_uploaded_document,
+)
+from .decision_documents import _ERRORS as DECISION_ERRORS
+from .decision_documents import _http_error as decision_http_error
 from ..services.contract_source import (
     GeneralWorkflowContractTypeRefused,
     is_contract_upload_type,
@@ -2916,13 +2923,27 @@ async def create_document(
     doc_status: Optional[str] = Form("draft"),
     ocrEnabled: str = Form("1"),
     compressionEnabled: str = Form("0"),
+    # Declared only when the file is an award, judgment, order, binding
+    # settlement or Engineer's determination. See services/decision_documents.
+    decisionKind: Optional[str] = Form(None),
+    decisionAuthority: Optional[str] = Form(None),
+    decisionReference: Optional[str] = Form(None),
+    decisionParties: Optional[List[str]] = Form(None),
+    decisionDate: Optional[str] = Form(None),
+    decisionReason: Optional[str] = Form(None),
 
     controller: DocumentController = Depends(get_document_controller),
     current_user: CurrentUser = Depends(get_current_user),
     policy: PolicyService = Depends(get_policy_service),
     selection: ActiveScope = Depends(active_scope),
 ):
-    """Create a new document."""
+    """Create a new document.
+
+    A file declared as a decision document is refused before it is stored when
+    the uploader's role may not classify that kind or its particulars are
+    incomplete. Declaring establishes nothing: the classification is recorded
+    unverified and waits for a different person to verify the source.
+    """
     # The form's project must BE the selection: refused, never rewritten.
     await selection.require_project(project_id, organization_id)
     await policy.authorize(
@@ -2933,7 +2954,23 @@ async def create_document(
         organization_id=organization_id,
         project_id=project_id,
     )
-    return await controller.create_document(
+    decisions = DecisionDocumentService(db=await get_database(), policy_service=policy)
+    try:
+        declaration = declaration_from_upload(
+            kind=decisionKind,
+            authority=decisionAuthority,
+            reference=decisionReference,
+            parties=decisionParties,
+            decision_date=decisionDate,
+            reason=decisionReason,
+        )
+        if declaration is not None:
+            await decisions.check_declaration(
+                current_user, org_id=organization_id, project_id=project_id, **declaration
+            )
+    except DECISION_ERRORS as exc:
+        raise decision_http_error(exc) from exc
+    document = await controller.create_document(
         background_tasks=background_tasks,
         file=file,
         organization_id=organization_id,
@@ -2953,6 +2990,16 @@ async def create_document(
         ocr_enabled=ocrEnabled.lower() in ("true", "1", "t", "y", "yes"),
         compression_enabled=compressionEnabled.lower() in ("true", "1", "t", "y", "yes"),
     )
+    if declaration is not None:
+        document.decision_declaration = await declare_uploaded_document(
+            decisions,
+            current_user,
+            org_id=organization_id,
+            project_id=project_id,
+            document_id=str(document.id),
+            declaration=declaration,
+        )
+    return document
 
 
 @router.get("/documents/{id}", response_model=Document)

@@ -20,7 +20,12 @@ Real HTTP, real JWT, real Mongo; no dependency is overridden. What it pins:
   steps kept in the history;
 * a withdrawn classification is kept with its history and leaves the list,
   and the document can then be classified again;
-* nothing of another project is listed or opened.
+* nothing of another project is listed or opened;
+* a file declared as a decision document at the ordinary upload is refused
+  before it is stored when the uploader's role may not classify that kind or
+  the particulars are incomplete or already recorded; an accepted declaration
+  is recorded unverified, by the uploader, and establishes nothing; the same
+  file is not taken twice; an upload that declares nothing is unchanged.
 
 Opt-in: set ``LETTER_BENCH_PILOT_MONGODB_URI`` to a disposable replica set.
 Every test creates and drops its own database.
@@ -34,6 +39,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
+from pathlib import Path
 from typing import Any, AsyncIterator, Dict, Optional
 
 import httpx
@@ -155,8 +161,8 @@ def _token(name: str) -> str:
 
 
 class Env:
-    def __init__(self, db: Any, client: httpx.AsyncClient) -> None:
-        self.db, self._client = db, client
+    def __init__(self, db: Any, client: httpx.AsyncClient, tmp: Optional[Path] = None) -> None:
+        self.db, self._client, self.tmp = db, client, tmp
 
     async def call(self, method: str, path: str, name: Optional[str] = "orgadmin", *, json: Any = None,
                    org: str = ORG, project: str = PROJECT, params: Any = None) -> httpx.Response:
@@ -164,6 +170,17 @@ class Env:
         if name:
             headers["Authorization"] = f"Bearer {_token(name)}"
         return await self._client.request(method, f"/api{path}", headers=headers, json=json, params=params)
+
+    async def upload(self, name: str, text: str, letter_no: str, **declared: Any) -> httpx.Response:
+        from rbac_backend.tests.fixtures.pdf_builders import build_text_pdf
+
+        path = build_text_pdf(self.tmp / f"{uuid.uuid4().hex[:8]}.pdf", pages=1, text=text)
+        form: Dict[str, Any] = {"organization_id": ORG, "project_id": PROJECT, "uploadType": "incoming",
+                                "letterNo": letter_no, "date": "2026-03-20", "subject": text[:40],
+                                "ocrEnabled": "0", **declared}
+        return await self._client.post(
+            "/api/documents", files={"file": (f"{letter_no}.pdf", path.read_bytes(), "application/pdf")}, data=form,
+            headers={"X-Org-Id": ORG, "X-Proj-Id": PROJECT, "Authorization": f"Bearer {_token(name)}"})
 
     async def classified(self, body: Dict[str, Any], name: str = "orgadmin") -> Dict[str, Any]:
         made = await self.call("POST", BASE, name, json=body)
@@ -183,10 +200,11 @@ class Env:
 
 
 @asynccontextmanager
-async def _env(monkeypatch) -> AsyncIterator[Env]:
+async def _env(monkeypatch, tmp_path: Optional[Path] = None) -> AsyncIterator[Env]:
     from rbac_backend import dependencies as dependencies_module
     from rbac_backend.core import database as database_module
-    from rbac_backend.routers import decision_documents
+    from rbac_backend.core.config import settings
+    from rbac_backend.routers import decision_documents, documents
 
     mongo = AsyncIOMotorClient(_uri(), serverSelectionTimeoutMS=5_000)
     name = f"decision_documents_{uuid.uuid4().hex[:12]}"
@@ -197,12 +215,19 @@ async def _env(monkeypatch) -> AsyncIterator[Env]:
     monkeypatch.setattr(dependencies_module, "_email_service", None, raising=False)
     app = FastAPI()
     app.include_router(decision_documents.router, prefix="/api")
+    if tmp_path is not None:
+        # The ordinary upload, writing to a folder of this test and scanning nothing.
+        uploads = tmp_path / "uploads"
+        uploads.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setattr(settings, "SECURE_UPLOADS_DIR", str(uploads))
+        monkeypatch.setattr(settings, "ANTIVIRUS_ENABLED", False)
+        app.include_router(documents.router, prefix="/api")
     assert not app.dependency_overrides
     try:
         await _seed(db)
         transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            yield Env(db, client)
+            yield Env(db, client, tmp_path)
     finally:
         database_module.client, database_module.database = saved
         await mongo.drop_database(name)
@@ -416,5 +441,103 @@ def test_nothing_of_another_project_is_listed_or_opened(monkeypatch) -> None:
             # A project must be named: a decision belongs to one project.
             unnamed = await env.call("GET", BASE, "superadmin", project="")
             assert unnamed.status_code in (400, 409, 422), unnamed.text
+
+    _run(scenario)
+
+
+DECLARED = {
+    "decisionKind": "arbitral_award",
+    "decisionAuthority": "Arbitral Tribunal (Justice D, sole arbitrator)",
+    "decisionReference": "ARB/2026/009",
+    "decisionParties": "Contractor JV; Metro Rail Corporation",
+    "decisionDate": "2026-03-18",
+    "decisionReason": "Signed award received from the tribunal secretary",
+}
+
+
+def test_a_declaration_at_upload_is_checked_before_the_file_is_stored(monkeypatch, tmp_path) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch, tmp_path) as env:
+            held = await env.db.documents.count_documents({})
+
+            # Not this role, for an award; nothing is stored.
+            refused = await env.upload("projectadmin", "Final award on claim 4", "AWD-1", **DECLARED)
+            assert refused.status_code == 403 and "Organisation Admin" in refused.json()["detail"], refused.text
+            # Particulars missing, a kind that does not exist, particulars without a kind.
+            for change in ({"decisionAuthority": ""}, {"decisionParties": "Contractor JV"},
+                           {"decisionDate": "18 March"}, {"decisionKind": "established_fact"},
+                           {"decisionKind": ""}):
+                bad = await env.upload("orgadmin", "Final award on claim 4", "AWD-1", **{**DECLARED, **change})
+                assert bad.status_code == 422, (change, bad.text)
+            assert await env.db.documents.count_documents({}) == held
+            assert await env.db.decision_documents.count_documents({}) == 0
+            assert not list((tmp_path / "uploads").rglob("*.pdf"))
+
+            # Accepted: an ordinary incoming document, with an unverified classification by the uploader.
+            made = await env.upload("orgadmin", "Final award on claim 4", "AWD-1", **DECLARED)
+            assert made.status_code == 200, made.text
+            document = made.json()
+            note = document["decision_declaration"]
+            assert document["uploadType"] == "incoming"
+            assert note["kind"] == "arbitral_award" and note["status"] == "classified_unverified"
+            record = (await env.call("GET", f"{BASE}/{note['decision_id']}")).json()
+            assert record["document_id"] == document["_id"] and record["classified_by"] == "user-orgadmin"
+            assert record["parties"] == ["Contractor JV", "Metro Rail Corporation"]
+            assert record["reliance_eligible"] is False and record["document_sha256"]
+            stored = await env.db.documents.find_one({"_id": ObjectId(document["_id"])})
+            assert stored["decision_declaration"]["decision_id"] == note["decision_id"]
+            # The uploader cannot verify their own declaration; a second administrator does.
+            url = f"{BASE}/{note['decision_id']}/verify-source"
+            body = {"method": "signed_original", "note": CHECKED}
+            assert (await env.call("POST", url, "orgadmin", json=body)).status_code == 403
+            assert (await env.call("POST", url, "orgadmin2", json=body)).json()["reliance_eligible"] is True
+
+            # The same authority, reference and date again: refused before storing.
+            held = await env.db.documents.count_documents({})
+            again = await env.upload("orgadmin2", "Another copy of the award", "AWD-2", **DECLARED)
+            assert again.status_code == 409, again.text
+            assert await env.db.documents.count_documents({}) == held
+
+            # A Project Admin declares an Engineer's determination.
+            determination = await env.upload(
+                "projectadmin", "Engineer's determination of claim 7", "DET-1",
+                **{**DECLARED, "decisionKind": "engineers_determination", "decisionAuthority": "The Engineer",
+                   "decisionReference": "ENG/DET/044"})
+            assert determination.status_code == 200, determination.text
+            assert determination.json()["decision_declaration"]["status"] == "classified_unverified"
+
+    _run(scenario)
+
+
+def test_an_upload_that_declares_nothing_is_an_ordinary_document(monkeypatch, tmp_path) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch, tmp_path) as env:
+            plain = await env.upload("member", "Letter on access to site", "LTR-1")
+            # A member without the upload permission is refused as before; an administrator uploads.
+            assert plain.status_code == 403, plain.text
+            plain = await env.upload("projectadmin", "Letter on access to site", "LTR-1")
+            assert plain.status_code == 200, plain.text
+            assert plain.json().get("decision_declaration") is None
+            stored = await env.db.documents.find_one({"_id": ObjectId(plain.json()["_id"])})
+            assert "decision_declaration" not in stored
+            assert await env.db.decision_documents.count_documents({}) == 0
+
+    _run(scenario)
+
+
+def test_the_same_file_is_not_uploaded_twice_as_a_decision(monkeypatch, tmp_path) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch, tmp_path) as env:
+            first = await env.upload("orgadmin", "Final award on claim 4", "AWD-1", **DECLARED)
+            assert first.status_code == 200, first.text
+            held = await env.db.documents.count_documents({})
+            # The same file under another letter number and other particulars is
+            # refused by the upload's own duplicate check; nothing is classified.
+            second = await env.upload(
+                "orgadmin2", "Final award on claim 4", "AWD-2",
+                **{**DECLARED, "decisionReference": "ARB/2026/010", "decisionDate": "2026-03-19"})
+            assert second.status_code == 409, second.text
+            assert await env.db.documents.count_documents({}) == held
+            assert await env.db.decision_documents.count_documents({}) == 1
 
     _run(scenario)

@@ -298,6 +298,58 @@ class DecisionDocumentService:
         return out
 
     # ------------------------------------------------------------------ #
+    async def _checked(
+        self,
+        current_user: Any,
+        *,
+        org_id: str,
+        project_id: str,
+        kind: str,
+        issuing_authority: str,
+        case_reference: str,
+        parties: Sequence[str],
+        decision_date: Any,
+        reason: str,
+    ) -> Dict[str, Any]:
+        """Everything about a classification that can be checked without the document."""
+        key = self._key(org_id, project_id)
+        if kind not in KINDS:
+            raise DecisionError("Choose the kind of decision document: " + ", ".join(sorted(KIND_LABELS.values())))
+        await self._authorize(current_user, key)
+        role = await self._require_role(current_user, key, kind, "classify a document as")
+        authority = _text(issuing_authority, "Name the issuing tribunal, court or authority")
+        reference = _text(case_reference, "Give the case or determination reference")
+        party_list = [str(item).strip() for item in (parties or []) if str(item).strip()]
+        if len(party_list) < 2:
+            raise DecisionError("Name the parties to the decision (at least two)")
+        decided_on = _date(decision_date)
+        why = _text(reason, "Say why this document is being classified (at least 10 characters)", 10)
+        active = await self._active(key)
+        for other in active:
+            if (
+                other.get("kind") == kind
+                and _norm(other.get("issuing_authority")) == _norm(authority)
+                and _norm(other.get("case_reference")) == _norm(reference)
+                and other.get("decision_date") == decided_on
+            ):
+                raise DecisionConflict(
+                    "A decision of this kind, authority, reference and date is already recorded in this project"
+                )
+        return {
+            "key": key, "role": role, "authority": authority, "reference": reference,
+            "parties": party_list, "decided_on": decided_on, "why": why, "active": active,
+        }
+
+    async def check_declaration(self, current_user: Any, **declaration: Any) -> None:
+        """Refuse, before a file is stored, a declaration that could not be recorded.
+
+        Used by the upload: the person's role for this kind, the particulars and
+        the duplicate of authority, reference and date are checked first, so a
+        refused declaration leaves no file behind. The file itself is checked
+        when the classification is recorded.
+        """
+        await self._checked(current_user, **declaration)
+
     async def classify(
         self,
         current_user: Any,
@@ -313,22 +365,16 @@ class DecisionDocumentService:
         reason: str,
     ) -> Dict[str, Any]:
         """Record that a held document is a decision of this kind. Establishes nothing else."""
-        key = self._key(org_id, project_id)
-        if kind not in KINDS:
-            raise DecisionError("Choose the kind of decision document: " + ", ".join(sorted(KIND_LABELS.values())))
-        await self._authorize(current_user, key)
-        role = await self._require_role(current_user, key, kind, "classify a document as")
-        authority = _text(issuing_authority, "Name the issuing tribunal, court or authority")
-        reference = _text(case_reference, "Give the case or determination reference")
-        party_list = [str(item).strip() for item in (parties or []) if str(item).strip()]
-        if len(party_list) < 2:
-            raise DecisionError("Name the parties to the decision (at least two)")
-        decided_on = _date(decision_date)
-        why = _text(reason, "Say why this document is being classified (at least 10 characters)", 10)
+        checked = await self._checked(
+            current_user, org_id=org_id, project_id=project_id, kind=kind, issuing_authority=issuing_authority,
+            case_reference=case_reference, parties=parties, decision_date=decision_date, reason=reason,
+        )
+        key, role, authority, reference = checked["key"], checked["role"], checked["authority"], checked["reference"]
+        party_list, decided_on, why = checked["parties"], checked["decided_on"], checked["why"]
         document = await self._document(key, document_id)
         fingerprint = str(document.get("sha256") or "")
 
-        for other in await self._active(key):
+        for other in checked["active"]:
             if str(other.get("document_id")) == str(document.get("_id")):
                 raise DecisionConflict(
                     f"This document is already classified as {KIND_LABELS.get(other.get('kind'), other.get('kind'))}"
@@ -336,15 +382,6 @@ class DecisionDocumentService:
             if fingerprint and other.get("document_sha256") == fingerprint:
                 raise DecisionConflict(
                     "A document with the same content is already classified as a decision in this project"
-                )
-            if (
-                other.get("kind") == kind
-                and _norm(other.get("issuing_authority")) == _norm(authority)
-                and _norm(other.get("case_reference")) == _norm(reference)
-                and other.get("decision_date") == decided_on
-            ):
-                raise DecisionConflict(
-                    "A decision of this kind, authority, reference and date is already recorded in this project"
                 )
 
         now = _now()
@@ -507,3 +544,76 @@ class DecisionDocumentService:
             if include_withdrawn or row.get("status") != WITHDRAWN:
                 rows.append(self._view(row))
         return sorted(rows, key=lambda item: str(item.get("decision_date")), reverse=True)
+
+
+DECLARATION_FIELD = "decision_declaration"
+
+
+def declaration_from_upload(
+    *, kind: Any, authority: Any, reference: Any, parties: Any, decision_date: Any, reason: Any
+) -> Optional[Dict[str, Any]]:
+    """The upload form's declaration, or None when the uploader declared nothing.
+
+    Parties may arrive as repeated form fields or as one field with a party per
+    line or separated by semicolons.
+    """
+    chosen = str(kind or "").strip().lower()
+    if not chosen:
+        if any(str(item or "").strip() for item in (authority, reference, decision_date, reason)):
+            raise DecisionError("Choose the kind of decision document, or leave its particulars empty")
+        return None
+    names: List[str] = []
+    for item in parties if isinstance(parties, (list, tuple)) else [parties]:
+        names.extend(part.strip() for part in str(item or "").replace("\n", ";").split(";") if part.strip())
+    return {
+        "kind": chosen,
+        "issuing_authority": str(authority or ""),
+        "case_reference": str(reference or ""),
+        "parties": names,
+        "decision_date": str(decision_date or "").strip(),
+        "reason": str(reason or ""),
+    }
+
+
+async def declare_uploaded_document(
+    service: "DecisionDocumentService",
+    current_user: Any,
+    *,
+    org_id: str,
+    project_id: str,
+    document_id: str,
+    declaration: Mapping[str, Any],
+) -> Dict[str, Any]:
+    """Record the classification declared at upload, and say on the document what happened.
+
+    The declaration was checked before the file was stored. What can still
+    refuse it is the file itself (the same content already classified) or a
+    change made meanwhile; the upload is then kept as an ordinary document and
+    the document says plainly that it was not classified, and why.
+    """
+    from bson import ObjectId
+
+    try:
+        record = await service.classify(
+            current_user, org_id=org_id, project_id=project_id, document_id=document_id, **dict(declaration)
+        )
+        note: Dict[str, Any] = {
+            "kind": record["kind"],
+            "status": record["status"],
+            "decision_id": record["decision_id"],
+            "reason": None,
+        }
+    except (DecisionError, DecisionForbidden, DecisionNotFound) as exc:
+        note = {"kind": declaration.get("kind"), "status": "not_classified", "decision_id": None, "reason": str(exc)}
+    note["declared_by"] = str(getattr(current_user, "id", "") or "")
+    note["declared_at"] = _now()
+    candidates: List[Any] = [document_id]
+    try:
+        candidates.insert(0, ObjectId(str(document_id)))
+    except Exception:
+        pass
+    for candidate in candidates:
+        result = await service.db.documents.update_one({"_id": candidate}, {"$set": {DECLARATION_FIELD: note}})
+        if getattr(result, "matched_count", 0):
+            break
+    return _plain(note)
