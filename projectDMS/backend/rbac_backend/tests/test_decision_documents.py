@@ -21,6 +21,8 @@ from rbac_backend.services.decision_documents import (
     DecisionError,
     DecisionForbidden,
     DecisionNotFound,
+    declaration_from_upload,
+    declare_uploaded_document,
     reliance_eligible,
 )
 
@@ -321,3 +323,170 @@ async def test_no_step_marks_any_assertion_or_writes_outside_its_own_collections
     svc = DecisionDocumentService(_db())
     await _verified(svc)
     assert set(svc.db.keys()) <= {"documents", module.DECISIONS, module.HISTORY, "organization_memberships"}
+
+
+def test_the_routes_are_mounted_and_the_real_factory_builds_the_service():
+    import asyncio
+
+    from rbac_backend.routers import decision_documents as router_module
+    from rbac_backend.tests.test_route_inventory import _api_routes
+
+    paths = {(tuple(sorted(route.methods)), route.path) for route in _api_routes()}
+    for method, path in [
+        ("GET", "/api/decision-documents"),
+        ("POST", "/api/decision-documents"),
+        ("GET", "/api/decision-documents/{decision_id}"),
+        ("POST", "/api/decision-documents/{decision_id}/verify-source"),
+        ("POST", "/api/decision-documents/{decision_id}/withdraw"),
+        ("POST", "/api/decision-documents/{decision_id}/subsequent"),
+    ]:
+        assert ((method,), path) in paths, (method, path)
+    # The factory itself, not an override: a broken import here would pass
+    # every test that replaces it.
+    service = asyncio.run(router_module.get_decision_document_service(db=_db()))
+    assert isinstance(service, DecisionDocumentService)
+    assert service.policy_service is not None
+
+
+def test_each_refusal_keeps_its_own_status():
+    from rbac_backend.routers.decision_documents import _http_error
+
+    assert _http_error(DecisionNotFound("x")).status_code == 404
+    assert _http_error(DecisionForbidden("x")).status_code == 403
+    assert _http_error(DecisionConflict("x")).status_code == 409
+    assert _http_error(DecisionError("x")).status_code == 422
+
+
+# --------------------------------------------------------------------------- #
+# Declared at upload
+# --------------------------------------------------------------------------- #
+
+
+def _declared(**overrides: Any) -> Dict[str, Any]:
+    fields = dict(kind="arbitral_award", authority="Arbitral Tribunal (Sole Arbitrator)", reference="ARB/12/2025",
+                  parties=["Contractor; Employer"], decision_date="2026-11-30",
+                  reason="Signed award received from counsel")
+    fields.update(overrides)
+    return fields
+
+
+def test_an_upload_that_declares_nothing_has_no_declaration():
+    assert declaration_from_upload(kind=None, authority=None, reference=None, parties=None,
+                                   decision_date=None, reason=None) is None
+    assert declaration_from_upload(**_declared(kind="  ", authority="", reference="", parties=[],
+                                               decision_date="", reason="")) is None
+
+
+def test_particulars_without_a_kind_are_refused_rather_than_dropped():
+    with pytest.raises(DecisionError):
+        declaration_from_upload(**_declared(kind=""))
+
+
+def test_parties_are_read_from_repeated_fields_lines_or_semicolons():
+    for given in (["Contractor", "Employer"], ["Contractor; Employer"], "Contractor\nEmployer", [" Contractor ;", "Employer"]):
+        assert declaration_from_upload(**_declared(parties=given))["parties"] == ["Contractor", "Employer"]
+
+
+async def test_a_declaration_is_checked_without_the_document_and_stores_nothing():
+    db = _db()
+    svc = DecisionDocumentService(db)
+    declaration = declaration_from_upload(**_declared())
+    await svc.check_declaration(ADMIN_1, org_id="org-A", project_id="proj-A", **declaration)
+    assert db["decision_documents"].rows == [] and db["decision_document_history"].rows == []
+    for user in (PROJECT_ADMIN, MEMBER, STAFF):
+        with pytest.raises(DecisionForbidden):
+            await svc.check_declaration(user, org_id="org-A", project_id="proj-A", **declaration)
+    with pytest.raises(DecisionError):
+        await svc.check_declaration(ADMIN_1, org_id="org-A", project_id="proj-A",
+                                    **declaration_from_upload(**_declared(parties=["Contractor"])))
+    await svc.classify(ADMIN_1, **_award())
+    with pytest.raises(DecisionConflict):
+        await svc.check_declaration(ADMIN_2, org_id="org-A", project_id="proj-A", **declaration)
+
+
+async def test_a_declared_upload_is_classified_unverified_and_the_document_says_so():
+    db = _db()
+    svc = DecisionDocumentService(db)
+    note = await declare_uploaded_document(svc, ADMIN_1, org_id="org-A", project_id="proj-A",
+                                           document_id="doc-award", declaration=declaration_from_upload(**_declared()))
+    assert note["status"] == "classified_unverified" and note["decision_id"] and note["declared_by"] == "admin-1"
+    row = await db["documents"].find_one({"_id": "doc-award"})
+    assert row["decision_declaration"]["decision_id"] == note["decision_id"]
+    record = db["decision_documents"].rows[0]
+    assert record["status"] == "classified_unverified" and reliance_eligible(record) is False
+
+
+async def test_a_declaration_the_file_refuses_keeps_the_upload_and_says_why():
+    db = _db()
+    svc = DecisionDocumentService(db)
+    await svc.classify(ADMIN_1, **_award())
+    # Other particulars, the same file content: only the file shows it is the same decision.
+    note = await declare_uploaded_document(
+        svc, ADMIN_2, org_id="org-A", project_id="proj-A", document_id="doc-copy",
+        declaration=declaration_from_upload(**_declared(reference="ARB/13/2025")))
+    assert note["status"] == "not_classified" and note["decision_id"] is None
+    assert "same content" in note["reason"]
+    row = await db["documents"].find_one({"_id": "doc-copy"})
+    assert row["decision_declaration"]["status"] == "not_classified"
+    assert len(db["decision_documents"].rows) == 1
+
+
+# --------------------------------------------------------------------------- #
+# Interim or final, binding, and superseded
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_decision_records_whether_it_is_interim_or_final_and_binding():
+    svc = DecisionDocumentService(_db())
+    plain = await svc.classify(ADMIN_1, **_award())
+    assert plain["finality"] == "not_stated" and plain["binding"] == "not_stated"
+    stated = await svc.classify(ADMIN_1, **_award(document_id="doc-order", case_reference="ARB/14/2025",
+                                                 finality="Interim", binding="binding"))
+    assert stated["finality"] == "interim" and stated["binding"] == "binding"
+    for bad in ({"finality": "provisional"}, {"binding": "yes"}):
+        with pytest.raises(DecisionError):
+            await svc.classify(ADMIN_1, **_award(document_id="doc-letter", case_reference="ARB/15/2025", **bad))
+
+
+async def test_the_character_is_recorded_later_with_a_reason_and_kept_in_the_history():
+    db = _db()
+    svc = DecisionDocumentService(db)
+    record = await svc.classify(ADMIN_1, **_award())
+    scope = dict(org_id="org-A", project_id="proj-A", decision_id=record["decision_id"])
+    for user in (PROJECT_ADMIN, MEMBER, STAFF):
+        with pytest.raises(DecisionForbidden):
+            await svc.record_character(user, **scope, finality="final", binding="binding",
+                                       reason="Paragraph 214: this award is final and binding")
+    with pytest.raises(DecisionError):
+        await svc.record_character(ADMIN_1, **scope, finality="final", binding="binding", reason="short")
+    done = await svc.record_character(ADMIN_2, **scope, finality="final", binding="binding",
+                                      reason="Paragraph 214: this award is final and binding")
+    assert done["finality"] == "final" and done["binding"] == "binding"
+    # The character says nothing about reliance: the source is still unverified.
+    assert done["status"] == "classified_unverified" and done["reliance_eligible"] is False
+    with pytest.raises(DecisionConflict):
+        await svc.record_character(ADMIN_2, **scope, finality="final", binding="binding",
+                                   reason="Paragraph 214: this award is final and binding")
+    entry = [row for row in db["decision_document_history"].rows if row["action"] == "character_recorded"][0]
+    assert entry["actor_id"] == "admin-2"
+    assert entry["detail"] == {"before": {"finality": "not_stated", "binding": "not_stated"},
+                               "after": {"finality": "final", "binding": "binding"}}
+    await svc.withdraw(ADMIN_1, org_id="org-A", project_id="proj-A", decision_id=record["decision_id"],
+                       reason="Wrong document was classified")
+    with pytest.raises(DecisionConflict):
+        await svc.record_character(ADMIN_2, **scope, finality="interim", binding="binding",
+                                   reason="Paragraph 3: interim measures only")
+
+
+async def test_a_superseded_decision_is_not_relied_on():
+    svc = DecisionDocumentService(_db())
+    interim = await _verified(svc, finality="interim")
+    final = await _verified(svc, document_id="doc-order", case_reference="ARB/12/2025-F", decision_date="2026-12-10",
+                            finality="final", binding="binding")
+    assert interim["reliance_eligible"] is True and interim["finality"] == "interim"
+    after = await svc.record_subsequent(
+        ADMIN_1, org_id="org-A", project_id="proj-A", decision_id=interim["decision_id"],
+        by_decision_id=final["decision_id"], effect="superseded",
+        note="Final award paragraph 9 replaces the interim award")
+    assert after["legal_status"] == "superseded" and after["reliance_eligible"] is False
+    assert after["finality"] == "interim" and after["status"] == "source_verified"

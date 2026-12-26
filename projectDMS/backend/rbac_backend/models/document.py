@@ -136,6 +136,11 @@ class Document(BaseModel):
     contract_categories: List[str] = Field(default_factory=list)
     contract_error: Optional[str] = Field(default=None)
     sha256: Optional[str] = Field(default=None)
+    #: What the uploader declared this document to be (an award, judgment,
+    #: order, settlement or Engineer's determination) and whether that was
+    #: recorded. The record of authority is ``decision_documents``; this only
+    #: tells the reader of the document what happened to the declaration.
+    decision_declaration: Optional[Dict[str, Any]] = Field(default=None)
     page_count: Optional[int] = Field(default=None)
     duplicate_status: Optional[str] = Field(default=None)
     # `lifecycle_state` is an AUTHORITY field: publication_policy treats

@@ -89,11 +89,28 @@ LEGAL_EFFECTS = {
     "modified": "modified",
     "challenged": "under_challenge",
     "set_aside": "set_aside",
+    "superseded": "superseded",
     "upheld": IN_FORCE,
     "stay_lifted": IN_FORCE,
 }
 #: A decision in one of these states is not relied on, whatever was verified.
-_NOT_RELIABLE = frozenset({"stayed", "set_aside"})
+_NOT_RELIABLE = frozenset({"stayed", "set_aside", "superseded"})
+
+#: The decision's own character, as the document states it. Recorded apart
+#: from the legal status, which is what later decisions have done to it.
+NOT_STATED = "not_stated"
+FINALITY = frozenset({"interim", "final", NOT_STATED})
+BINDING = frozenset({"binding", "non_binding", NOT_STATED})
+
+
+def _character(finality: Any, binding: Any) -> Dict[str, str]:
+    chosen_finality = str(finality or NOT_STATED).strip().lower()
+    chosen_binding = str(binding or NOT_STATED).strip().lower()
+    if chosen_finality not in FINALITY:
+        raise DecisionError("Say whether the decision is interim or final: " + ", ".join(sorted(FINALITY)))
+    if chosen_binding not in BINDING:
+        raise DecisionError("Say whether the decision is binding: " + ", ".join(sorted(BINDING)))
+    return {"finality": chosen_finality, "binding": chosen_binding}
 
 _VERIFICATION_METHODS = frozenset(
     {"certified_copy", "signed_original", "court_or_tribunal_registry", "counterparty_confirmation", "other"}
@@ -294,10 +311,68 @@ class DecisionDocumentService:
     def _view(record: Mapping[str, Any]) -> Dict[str, Any]:
         out = _plain(dict(record))
         out["kind_label"] = KIND_LABELS.get(str(record.get("kind")), str(record.get("kind")))
+        out.setdefault("finality", NOT_STATED)
+        out.setdefault("binding", NOT_STATED)
         out["reliance_eligible"] = reliance_eligible(record)
         return out
 
     # ------------------------------------------------------------------ #
+    async def _checked(
+        self,
+        current_user: Any,
+        *,
+        org_id: str,
+        project_id: str,
+        kind: str,
+        issuing_authority: str,
+        case_reference: str,
+        parties: Sequence[str],
+        decision_date: Any,
+        reason: str,
+        finality: Any = NOT_STATED,
+        binding: Any = NOT_STATED,
+    ) -> Dict[str, Any]:
+        """Everything about a classification that can be checked without the document."""
+        key = self._key(org_id, project_id)
+        if kind not in KINDS:
+            raise DecisionError("Choose the kind of decision document: " + ", ".join(sorted(KIND_LABELS.values())))
+        await self._authorize(current_user, key)
+        role = await self._require_role(current_user, key, kind, "classify a document as")
+        authority = _text(issuing_authority, "Name the issuing tribunal, court or authority")
+        reference = _text(case_reference, "Give the case or determination reference")
+        party_list = [str(item).strip() for item in (parties or []) if str(item).strip()]
+        if len(party_list) < 2:
+            raise DecisionError("Name the parties to the decision (at least two)")
+        decided_on = _date(decision_date)
+        why = _text(reason, "Say why this document is being classified (at least 10 characters)", 10)
+        character = _character(finality, binding)
+        active = await self._active(key)
+        for other in active:
+            if (
+                other.get("kind") == kind
+                and _norm(other.get("issuing_authority")) == _norm(authority)
+                and _norm(other.get("case_reference")) == _norm(reference)
+                and other.get("decision_date") == decided_on
+            ):
+                raise DecisionConflict(
+                    "A decision of this kind, authority, reference and date is already recorded in this project"
+                )
+        return {
+            "key": key, "role": role, "authority": authority, "reference": reference,
+            "parties": party_list, "decided_on": decided_on, "why": why, "active": active,
+            "character": character,
+        }
+
+    async def check_declaration(self, current_user: Any, **declaration: Any) -> None:
+        """Refuse, before a file is stored, a declaration that could not be recorded.
+
+        Used by the upload: the person's role for this kind, the particulars and
+        the duplicate of authority, reference and date are checked first, so a
+        refused declaration leaves no file behind. The file itself is checked
+        when the classification is recorded.
+        """
+        await self._checked(current_user, **declaration)
+
     async def classify(
         self,
         current_user: Any,
@@ -311,24 +386,21 @@ class DecisionDocumentService:
         parties: Sequence[str],
         decision_date: Any,
         reason: str,
+        finality: Any = NOT_STATED,
+        binding: Any = NOT_STATED,
     ) -> Dict[str, Any]:
         """Record that a held document is a decision of this kind. Establishes nothing else."""
-        key = self._key(org_id, project_id)
-        if kind not in KINDS:
-            raise DecisionError("Choose the kind of decision document: " + ", ".join(sorted(KIND_LABELS.values())))
-        await self._authorize(current_user, key)
-        role = await self._require_role(current_user, key, kind, "classify a document as")
-        authority = _text(issuing_authority, "Name the issuing tribunal, court or authority")
-        reference = _text(case_reference, "Give the case or determination reference")
-        party_list = [str(item).strip() for item in (parties or []) if str(item).strip()]
-        if len(party_list) < 2:
-            raise DecisionError("Name the parties to the decision (at least two)")
-        decided_on = _date(decision_date)
-        why = _text(reason, "Say why this document is being classified (at least 10 characters)", 10)
+        checked = await self._checked(
+            current_user, org_id=org_id, project_id=project_id, kind=kind, issuing_authority=issuing_authority,
+            case_reference=case_reference, parties=parties, decision_date=decision_date, reason=reason,
+            finality=finality, binding=binding,
+        )
+        key, role, authority, reference = checked["key"], checked["role"], checked["authority"], checked["reference"]
+        party_list, decided_on, why = checked["parties"], checked["decided_on"], checked["why"]
         document = await self._document(key, document_id)
         fingerprint = str(document.get("sha256") or "")
 
-        for other in await self._active(key):
+        for other in checked["active"]:
             if str(other.get("document_id")) == str(document.get("_id")):
                 raise DecisionConflict(
                     f"This document is already classified as {KIND_LABELS.get(other.get('kind'), other.get('kind'))}"
@@ -336,15 +408,6 @@ class DecisionDocumentService:
             if fingerprint and other.get("document_sha256") == fingerprint:
                 raise DecisionConflict(
                     "A document with the same content is already classified as a decision in this project"
-                )
-            if (
-                other.get("kind") == kind
-                and _norm(other.get("issuing_authority")) == _norm(authority)
-                and _norm(other.get("case_reference")) == _norm(reference)
-                and other.get("decision_date") == decided_on
-            ):
-                raise DecisionConflict(
-                    "A decision of this kind, authority, reference and date is already recorded in this project"
                 )
 
         now = _now()
@@ -361,6 +424,7 @@ class DecisionDocumentService:
             "decision_date": decided_on,
             "status": CLASSIFIED,
             "legal_status": IN_FORCE,
+            **checked["character"],
             "classified_by": str(getattr(current_user, "id", "") or ""),
             "classified_by_role": role,
             "classified_at": now,
@@ -443,6 +507,40 @@ class DecisionDocumentService:
         await self._history(record, "withdrawn", current_user, why)
         return self._view(record)
 
+    async def record_character(
+        self,
+        current_user: Any,
+        *,
+        org_id: str,
+        project_id: str,
+        decision_id: str,
+        finality: Any,
+        binding: Any,
+        reason: str,
+    ) -> Dict[str, Any]:
+        """Record whether the decision is interim or final, and whether it is binding.
+
+        This is what the document itself states. What a later decision did to
+        it (stay, challenge, setting aside, supersession) is recorded with
+        ``record_subsequent`` and never here.
+        """
+        key = self._key(org_id, project_id)
+        await self._authorize(current_user, key)
+        record = await self._find(key, decision_id)
+        await self._require_role(current_user, key, str(record["kind"]), "record the character of")
+        if record.get("status") == WITHDRAWN:
+            raise DecisionConflict("This classification was withdrawn")
+        character = _character(finality, binding)
+        before = {"finality": record.get("finality", NOT_STATED), "binding": record.get("binding", NOT_STATED)}
+        if character == before:
+            raise DecisionConflict("The decision is already recorded with this character")
+        why = _text(reason, "Give the paragraph or wording that shows this (at least 10 characters)", 10)
+        update = {**character, "updated_at": _now()}
+        await self.db[DECISIONS].update_one({"_id": record["_id"]}, {"$set": update})
+        record.update(update)
+        await self._history(record, "character_recorded", current_user, why, {"before": before, "after": character})
+        return self._view(record)
+
     async def record_subsequent(
         self,
         current_user: Any,
@@ -507,3 +605,79 @@ class DecisionDocumentService:
             if include_withdrawn or row.get("status") != WITHDRAWN:
                 rows.append(self._view(row))
         return sorted(rows, key=lambda item: str(item.get("decision_date")), reverse=True)
+
+
+DECLARATION_FIELD = "decision_declaration"
+
+
+def declaration_from_upload(
+    *, kind: Any, authority: Any, reference: Any, parties: Any, decision_date: Any, reason: Any,
+    finality: Any = None, binding: Any = None,
+) -> Optional[Dict[str, Any]]:
+    """The upload form's declaration, or None when the uploader declared nothing.
+
+    Parties may arrive as repeated form fields or as one field with a party per
+    line or separated by semicolons.
+    """
+    chosen = str(kind or "").strip().lower()
+    if not chosen:
+        if any(str(item or "").strip() for item in (authority, reference, decision_date, reason, finality, binding)):
+            raise DecisionError("Choose the kind of decision document, or leave its particulars empty")
+        return None
+    names: List[str] = []
+    for item in parties if isinstance(parties, (list, tuple)) else [parties]:
+        names.extend(part.strip() for part in str(item or "").replace("\n", ";").split(";") if part.strip())
+    return {
+        "kind": chosen,
+        "issuing_authority": str(authority or ""),
+        "case_reference": str(reference or ""),
+        "parties": names,
+        "decision_date": str(decision_date or "").strip(),
+        "reason": str(reason or ""),
+        "finality": str(finality or NOT_STATED),
+        "binding": str(binding or NOT_STATED),
+    }
+
+
+async def declare_uploaded_document(
+    service: "DecisionDocumentService",
+    current_user: Any,
+    *,
+    org_id: str,
+    project_id: str,
+    document_id: str,
+    declaration: Mapping[str, Any],
+) -> Dict[str, Any]:
+    """Record the classification declared at upload, and say on the document what happened.
+
+    The declaration was checked before the file was stored. What can still
+    refuse it is the file itself (the same content already classified) or a
+    change made meanwhile; the upload is then kept as an ordinary document and
+    the document says plainly that it was not classified, and why.
+    """
+    from bson import ObjectId
+
+    try:
+        record = await service.classify(
+            current_user, org_id=org_id, project_id=project_id, document_id=document_id, **dict(declaration)
+        )
+        note: Dict[str, Any] = {
+            "kind": record["kind"],
+            "status": record["status"],
+            "decision_id": record["decision_id"],
+            "reason": None,
+        }
+    except (DecisionError, DecisionForbidden, DecisionNotFound) as exc:
+        note = {"kind": declaration.get("kind"), "status": "not_classified", "decision_id": None, "reason": str(exc)}
+    note["declared_by"] = str(getattr(current_user, "id", "") or "")
+    note["declared_at"] = _now()
+    candidates: List[Any] = [document_id]
+    try:
+        candidates.insert(0, ObjectId(str(document_id)))
+    except Exception:
+        pass
+    for candidate in candidates:
+        result = await service.db.documents.update_one({"_id": candidate}, {"$set": {DECLARATION_FIELD: note}})
+        if getattr(result, "matched_count", 0):
+            break
+    return _plain(note)

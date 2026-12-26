@@ -355,3 +355,59 @@ real-Mongo suites against a MongoDB 8.0.5 replica set.
 **The correct statement of the scan result is "pip-audit and the backend image
 scan passed with a time-bound owner-approved exception (R4)", never
 "0 vulnerabilities".**
+
+---
+
+## R5 — Pillow CVE-2026-137940: merges past a failing scan; nothing is ignored
+
+| | |
+|---|---|
+| **Advisory** | `CVE-2026-137940` (`GHSA-rr9w-vmjp-9cg9`), published 2026-12-22, moderate, availability only |
+| **Package** | `pillow` |
+| **Version in the audited set** | `13.0.0` (`backend/rbac_backend/requirements.txt`) |
+| **Fix available** | **No released fix on 2026-12-26.** Every release up to and including 13.0.0 is affected, so a downgrade does not clear the scan. The fix is in Pillow's main branch and is expected in 13.1.0. |
+| **Decided** | By the owner: 2026-12-23 (standing instruction not to hold development, tests, commits or authorised draft pull requests for this advisory), and 2026-12-26 for the merge of pull request 234 |
+| **Scope** | This one CVE only. **Merging to `main` only. It is not an approval to deploy an affected release.** |
+
+### What this record is, and is not
+
+This is **not** an exception in the scanner. The `dependency-scan` job is
+unchanged: no `--ignore-vuln` entry was added for this advisory, pip-audit
+still fails on it, and the job stays red on every pull request until a fixed
+Pillow is pinned. `test_ci_static_gates.py` continues to pin the ignored list
+to `PYSEC-2026-3740` alone.
+
+What the owner allowed is that a pull request may be **merged** while this
+advisory is the **only** finding of the scan. Each time, the job log is read
+and the single finding confirmed before the merge; any other finding stops the
+merge and goes to the owner. The owner's conditions of 2026-12-26: the
+exception is limited to this specific existing CVE, it is recorded here, and
+the dependency security gate is not disabled.
+
+### Reachability
+
+The advisory is a crash (SIGFPE) in `ImageMath` integer division or modulo of
+`INT32_MIN` by `-1`. Checked on 2026-12-23 against the installed backend and
+Docling environments: no first-party code and no installed package references
+`ImageMath`, and Pillow does not load it internally; the application uses
+`Image.open` only (rasterizer, image extractor, OCR runner). A crafted TIFF
+carrying the two values, also disguised as PNG, was passed through the
+rasterizer, the image extractor and a scanned PDF without a crash and without
+`PIL.ImageMath` being loaded. Limit of that check: the tesseract and
+ghostscript binaries were not present, so the OCR subprocess was covered by
+the reference search only.
+
+### Merges made under this record
+
+| Date | Pull request | Scan finding confirmed from the job log |
+|---|---|---|
+| 2026-12-26 | 226, 232 | `pillow 13.0.0 CVE-2026-137940`, one finding |
+| 2026-12-26 | 234 | `pillow 13.0.0 CVE-2026-137940`, one finding |
+
+### Ends when
+
+A fixed Pillow is released. Then, in one dedicated pull request: move the pin
+in `backend/rbac_backend/requirements.txt`, `backend/requirements.txt` and
+`requirements.txt`, rerun CI on the open branches, and close this record. A
+release to production of a build that still carries Pillow 13.0.0 needs the
+owner's own approval, separately from this record.

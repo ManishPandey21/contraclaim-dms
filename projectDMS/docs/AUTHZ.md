@@ -520,6 +520,62 @@ navbar selection.
 | `GET /contract-structure/precedence-profile` | `dms.contract.clause.read` | The selected project's order of priority and discipline rules. |
 | `PUT /contract-structure/precedence-profile` | `dms.contract.master.manage` **and** a Super Admin, reason | Records the order of priority as the project's contract states it (the contract's own markers, gaps kept) and which part of the Special Conditions each discipline reads. Refused with 409 once the order is confirmed: an order in force is changed only through a proposal (below). Audit `contract_structure.precedence_profile_saved`. |
 
+
+#### Decision documents (awards, judgments, orders, settlements, determinations)
+
+`routers/decision_documents.py`, `services/decision_documents.py`. No screen yet.
+Owner's decisions of 26 December 2026. Recording that a held document is a
+decision establishes nothing: its source is verified by a different person
+before anything read from it may be relied on, and nobody, the Super Admin
+included, can turn a party's assertion into a finding.
+
+Every route needs the navbar's organisation and a named project, and
+`dms.document.view` for that project. On top of that the role decides:
+
+| Kind | May classify, verify the source, withdraw, record a later order |
+|---|---|
+| Arbitral Award, Court Judgment, Court Order, Binding Settlement | Super Admin; Organisation Admin of that organisation |
+| Engineer's Determination | Super Admin; Organisation Admin of that organisation; Project Admin |
+
+A ContraClaim Staff allocation is not one of these roles.
+
+| Route | Beyond the role | Effect |
+|---|---|---|
+| `GET /decision-documents` | none | The project's decision documents. |
+| `GET /decision-documents/{id}` | none | One record with its history. |
+| `POST /decision-documents` | issuing authority, case reference, two or more parties, decision date, reason | Records the classification as `classified_unverified`. 404 for a document not held for the project. 409 for the same document, the same file content, or the same kind, authority, reference and date. Audit `decision_document.classified`. |
+| `POST /decision-documents/{id}/verify-source` | a different person from the classifier; method and note | `source_verified`. 409 when the stored file changed since classification. Audit `decision_document.source_verified`. |
+| `POST /decision-documents/{id}/withdraw` | reason | `withdrawn`; the record and history are kept. Audit `decision_document.withdrawn`. |
+| `POST /decision-documents/{id}/character` | `finality` (interim, final, not_stated), `binding` (binding, non_binding, not_stated), reason | Records what the document itself states. Both may also be given at classification, at upload (`decisionFinality`, `decisionBinding`) and when a proposal is confirmed. 409 when nothing changes or the record is withdrawn. Audit `decision_document.character_recorded`. |
+| `POST /decision-documents/{id}/subsequent` | a later, source-verified decision of the same project; effect and note | Records a stay, modification, challenge, setting aside, supersession, upholding or lifting of a stay and sets the legal status (`in_force`, `stayed`, `modified`, `under_challenge`, `set_aside`, `superseded`). A stayed, set-aside or superseded decision is not eligible for reliance. Audit `decision_document.subsequent_<effect>`. |
+
+**Proposed by the system.** While a document is processed, a letter whose
+wording issues a determination is recorded as a proposal
+(`services/decision_proposals.py`, collection `decision_document_proposals`,
+audit `decision_document.proposed` with no actor). A proposal has no standing:
+it classifies nothing and nothing reads it as evidence or for AI reliance. One
+per document; a dismissed one is not raised again. Nothing is proposed for a
+contract upload or for a document already classified.
+
+| Route | Who | Effect |
+|---|---|---|
+| `GET /decision-documents/proposals` | `dms.document.view` for the project | Open proposals with the wording that raised each; `include_decided` adds the rest. |
+| `POST /decision-documents/proposals/{id}/confirm` | a role that may classify an Engineer's Determination; the same particulars as a classification | Classifies the document as `classified_unverified` by the confirmer; the proposal becomes `confirmed`. 409 once decided. Audit `decision_document.proposal_confirmed`. |
+| `POST /decision-documents/proposals/{id}/dismiss` | the same roles; reason | `dismissed`, kept with the reason. Audit `decision_document.proposal_dismissed`. |
+
+**Declared at upload.** `POST /documents` (the ordinary upload, `dms.document.upload`)
+takes optional `decisionKind`, `decisionAuthority`, `decisionReference`,
+`decisionParties` (repeated, or one field with a party per line or separated by
+semicolons), `decisionDate` and `decisionReason`. With a kind, the same role
+table applies to the uploader and the particulars and the duplicate of kind,
+authority, reference and date are checked before the file is stored: 403, 422
+or 409 and nothing is kept. An accepted declaration is recorded as
+`classified_unverified` by the uploader, who therefore cannot verify its
+source. The upload type stays `incoming` or `outgoing`; the document carries
+`decision_declaration` (kind, status, decision id, reason), which says
+`not_classified` with the reason if the file itself was refused. Particulars
+without a kind are refused, not dropped. No screen offers these fields yet.
+
 #### Governing the order of priority once it is recorded
 
 Service `services/contract_clause/precedence_governance.py`, routes

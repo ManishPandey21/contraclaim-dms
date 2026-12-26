@@ -305,6 +305,26 @@ class DocumentService:
             logger.debug(
                 "Evidence graph extraction failed for %s", document_id, exc_info=True
             )
+
+        # A letter that reads like an Engineer's determination is put to an
+        # administrator as a proposal. It classifies nothing by itself.
+        proposal_payload = await self._current_publication_payload(
+            document_id, extracted_payload
+        )
+        try:
+            if proposal_payload is not None:
+                from .decision_proposals import propose_from_processing
+
+                await propose_from_processing(
+                    await self._get_db(),
+                    document_id=document_id,
+                    document_data=proposal_payload,
+                    metadata=metadata,
+                )
+        except Exception:
+            logger.warning(
+                "[document_pipeline] Determination proposal skipped for %s", document_id, exc_info=True
+            )
         return True
 
     async def _sync_current_document_to_falkor(
