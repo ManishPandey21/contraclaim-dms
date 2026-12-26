@@ -13,6 +13,7 @@ const OrganizationsPage = lazyWithRetry(() => import("./pages/OrganizationsPage"
 const ProjectsPage = lazyWithRetry(() => import("./pages/ProjectsPage"));
 const DocumentsPage = lazyWithRetry(() => import("./pages/DocumentsPage"));
 const ExtractionReviewQueuePage = lazyWithRetry(() => import("./pages/ExtractionReviewQueuePage"));
+const DecisionDocumentsPage = lazyWithRetry(() => import("./pages/DecisionDocumentsPage"));
 const EnhancedDocumentsPage = lazyWithRetry(
   () => import("./pages/EnhancedDocumentsPage"),
 );
@@ -144,6 +145,7 @@ const AppRoutes = () => (
         <Route path="documents" element={<DocumentsPage />} />
         <Route path="documentsearch" element={<EnhancedDocumentsPage />} />
         <Route path="extraction-reviews" element={<ExtractionReviewQueuePage />} />
+        <Route path="decision-documents" element={<DecisionDocumentsPage />} />
         <Route path="tags" element={<TagsPage />} />
         <Route path="profile" element={<ProfilePage />} />
         <Route path="users" element={<UsersPage />} />

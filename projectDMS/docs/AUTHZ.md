@@ -576,6 +576,56 @@ source. The upload type stays `incoming` or `outgoing`; the document carries
 `not_classified` with the reason if the file itself was refused. Particulars
 without a kind are refused, not dropped. No screen offers these fields yet.
 
+#### Passages and findings of a decision document
+
+`routers/decision_findings.py`, `services/decision_findings.py`. A finding
+exists only as a verified passage of a source-verified decision; nobody marks a
+party's assertion as established. Each passage is one of `party_submission`,
+`observation`, `reasoning`, `finding`, `operative_decision`; only the last two
+are findings, and a recited submission stays the party's position. Standing
+and `ai_reliance` are computed when a passage is read, never stored and never
+set: reliance needs the decision's source verified, the decision not stayed,
+set aside or superseded, and the passage itself verified.
+
+Every route needs the navbar's organisation and a named project and
+`dms.document.view`. Reading needs nothing more. Every write needs the role
+that may classify that kind of decision (the table above).
+
+| Route | Beyond the role | Effect |
+|---|---|---|
+| `GET /decision-documents/{id}/findings`, `GET /decision-findings`, `GET /decision-findings/{id}` | none | Passages with their standing; `target_type` + `target_id` lists those linked to one record. |
+| `GET /decision-documents/{id}/finding-candidates` | the role, the decision's source verified, and the caller's own access to the document | Passages picked out of the document's page text by written rules (`services/decision_passage_proposals.py`, `decision_passages.v1`). Nothing is stored and a candidate has no standing; a paragraph reciting a party is offered only as that party's submission. A passage recorded from one carries `origin: system_proposal` and is verified by a different person like any other. |
+| `POST /decision-documents/{id}/findings` | the decision's source is verified; kind, wording, page | `recorded_unverified`. 409 for the same wording twice. Audit `decision_finding.recorded`. |
+| `POST /decision-findings/{id}/verify` | a different person from the one who recorded or last corrected it; note | `verified`. Audit `decision_finding.verified`. |
+| `POST /decision-findings/{id}/correct` | reason | A new revision, `recorded_unverified` again; before and after kept. Audit `decision_finding.corrected`. |
+| `POST /decision-findings/{id}/reject`, `/withdraw` | reason | Kept with its history, never relied on. |
+| `GET /decision-findings/{id}/link-targets` | the role that may link this passage, and the view permission of the kind asked for (`dms.contract.clause.read`, `dms.claim.view`, `dms.chronology.view`, `dms.evidence_graph.view`; documents and Key Reply Points need `dms.document.view`) | Up to 50 records of the same project to choose from, matched on the words typed (as written, not as a pattern). Clauses only while current and authorised. Used by the screen so nobody types an identifier. |
+| `POST /decision-findings/{id}/links` | target in the same project; a clause must be current and authorised; note | A reference to a contract clause, document, claim, chronology event, project event or Key Reply Point. Changes nothing in the record linked to. 404 for a target not held for the project. Audit `decision_finding.link_added`. |
+| `POST /decision-findings/{id}/links/{link_id}/remove` | reason | The history keeps the link. Audit `decision_finding.link_removed`. |
+
+Screen: "Decision Documents" (`client/src/pages/DecisionDocumentsPage.tsx`,
+`/decision-documents`, offered with `dms.document.view`). It offers every step
+and shows the server's answer; it has no control that sets a standing, and it
+shows `standing` and `ai_reliance` exactly as the server computed them. The
+upload screen (`UploadPage.tsx`, `components/decisions/`) offers the decision
+declaration `POST /documents` accepts, one file per declaration.
+
+**The adjudication layer of the graph** (`services/adjudication_graph.py`,
+layer `adjudication` in `services/graph_layers.py`). No route writes it. After
+every change above, and after a decision's source is verified, its character
+or a later decision is recorded, or it is withdrawn, the decision's part of
+the graph is replaced from the records: a `Decision` node only while the
+source is verified and the classification stands, a `DecisionPassage` node
+only for a verified passage (with its kind, standing, `is_finding` and
+`ai_reliance` as computed then), `FOUND_IN`, `AFFECTED_BY` (stay, challenge,
+modification, superseding, upholding) and `APPLIES` to a clause the authority
+graph publishes. The layer fence refuses this writer any label or relationship
+of the contract or correspondence layers, and refuses theirs to it; `APPLIES`
+only attaches an edge to an existing clause node. Links to documents, claims,
+events and Key Reply Points are carried as properties. A graph that is off or
+failing never stops the record (the outcome is logged). Existing records are
+not published retrospectively: there is no backfill.
+
 #### Governing the order of priority once it is recorded
 
 Service `services/contract_clause/precedence_governance.py`, routes

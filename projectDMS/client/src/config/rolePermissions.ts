@@ -274,6 +274,9 @@ export const ROUTE_PERMISSIONS: Record<string, string[]> = {
   // Release 1.1.1: the queue is readable with view; deciding a page needs
   // dms.document.review_extraction, which the server enforces per request.
   "/extraction-reviews": ["dms.document.view"],
+  // Reading needs view; every step is decided by the server from the role
+  // that may classify that kind of decision.
+  "/decision-documents": ["dms.document.view"],
   "/reference": ["dms.document.view"],
   "/share": ["dms.document.share"],
   // C3: canonical backend permission is `drafting.request.view` (default_roles.py,

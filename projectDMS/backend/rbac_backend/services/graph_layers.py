@@ -48,6 +48,10 @@ __all__ = [
 class GraphLayer(str, Enum):
     CONTRACT_AUTHORITY = "contract_authority"
     CORRESPONDENCE = "correspondence"
+    # Decisions of an authority and the passages verified from them
+    # (services/adjudication_graph.py). Written only from source-verified
+    # decision documents; no person and no letter writes here.
+    ADJUDICATION = "adjudication"
 
 
 #: Node labels each layer owns. A label belongs to exactly one layer.
@@ -67,6 +71,7 @@ LAYER_NODE_LABELS: Dict[GraphLayer, FrozenSet[str]] = {
         }
     ),
     GraphLayer.CORRESPONDENCE: frozenset({"Letter"}),
+    GraphLayer.ADJUDICATION: frozenset({"Decision", "DecisionPassage"}),
 }
 
 #: Relationship types each layer owns. A type belongs to exactly one layer.
@@ -84,6 +89,7 @@ LAYER_RELATIONSHIPS: Dict[GraphLayer, FrozenSet[str]] = {
         }
     ),
     GraphLayer.CORRESPONDENCE: frozenset({"REPLIES_TO", "CITES"}),
+    GraphLayer.ADJUDICATION: frozenset({"FOUND_IN", "AFFECTED_BY", "APPLIES"}),
 }
 
 
