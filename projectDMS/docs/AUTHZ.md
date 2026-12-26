@@ -472,6 +472,20 @@ A ContraClaim Staff allocation is not one of these roles.
 | `POST /decision-documents/{id}/withdraw` | reason | `withdrawn`; the record and history are kept. Audit `decision_document.withdrawn`. |
 | `POST /decision-documents/{id}/subsequent` | a later, source-verified decision of the same project; effect and note | Records a stay, modification, challenge, setting aside, upholding or lifting of a stay and sets the legal status. A stayed or set-aside decision is not eligible for reliance. Audit `decision_document.subsequent_<effect>`. |
 
+**Proposed by the system.** While a document is processed, a letter whose
+wording issues a determination is recorded as a proposal
+(`services/decision_proposals.py`, collection `decision_document_proposals`,
+audit `decision_document.proposed` with no actor). A proposal has no standing:
+it classifies nothing and nothing reads it as evidence or for AI reliance. One
+per document; a dismissed one is not raised again. Nothing is proposed for a
+contract upload or for a document already classified.
+
+| Route | Who | Effect |
+|---|---|---|
+| `GET /decision-documents/proposals` | `dms.document.view` for the project | Open proposals with the wording that raised each; `include_decided` adds the rest. |
+| `POST /decision-documents/proposals/{id}/confirm` | a role that may classify an Engineer's Determination; the same particulars as a classification | Classifies the document as `classified_unverified` by the confirmer; the proposal becomes `confirmed`. 409 once decided. Audit `decision_document.proposal_confirmed`. |
+| `POST /decision-documents/proposals/{id}/dismiss` | the same roles; reason | `dismissed`, kept with the reason. Audit `decision_document.proposal_dismissed`. |
+
 **Declared at upload.** `POST /documents` (the ordinary upload, `dms.document.upload`)
 takes optional `decisionKind`, `decisionAuthority`, `decisionReference`,
 `decisionParties` (repeated, or one field with a party per line or separated by

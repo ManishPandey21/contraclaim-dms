@@ -25,7 +25,11 @@ Real HTTP, real JWT, real Mongo; no dependency is overridden. What it pins:
   before it is stored when the uploader's role may not classify that kind or
   the particulars are incomplete or already recorded; an accepted declaration
   is recorded unverified, by the uploader, and establishes nothing; the same
-  file is not taken twice; an upload that declares nothing is unchanged.
+  file is not taken twice; an upload that declares nothing is unchanged;
+* a letter the system noticed as a potential Engineer's determination is
+  listed as a proposal with the wording that raised it, classifies nothing,
+  is confirmed only by a role that may classify a determination and is then
+  an unverified classification, or is dismissed with a reason and kept.
 
 Opt-in: set ``LETTER_BENCH_PILOT_MONGODB_URI`` to a disposable replica set.
 Every test creates and drops its own database.
@@ -539,5 +543,92 @@ def test_the_same_file_is_not_uploaded_twice_as_a_decision(monkeypatch, tmp_path
             assert second.status_code == 409, second.text
             assert await env.db.documents.count_documents({}) == held
             assert await env.db.decision_documents.count_documents({}) == 1
+
+    _run(scenario)
+
+
+LETTER_DOC = str(ObjectId())
+DETERMINATION_TEXT = (
+    "Having consulted both Parties, the Engineer hereby determines that the Contractor is entitled to an "
+    "extension of 21 days. This determination is made under Sub-Clause 3.5 of the Conditions of Contract."
+)
+PARTICULARS = {"issuing_authority": "The Engineer", "case_reference": "ENG/DET/052",
+               "parties": ["Contractor JV", "Metro Rail Corporation"], "decision_date": "2026-02-11",
+               "reason": "Issued under Sub-Clause 3.5 and signed by the Engineer"}
+PROPOSALS = f"{BASE}/proposals"
+
+
+async def _noticed(env: Env, document_id: str = LETTER_DOC) -> Dict[str, Any]:
+    from rbac_backend.services.decision_proposals import propose_from_processing
+
+    row = _document(document_id, f"sha-{document_id[-6:]}", subject="Claim No. 7", ocrText=DETERMINATION_TEXT,
+                    processing_status="completed", lifecycle_state="active")
+    await env.db.documents.insert_one(row)
+    made = await propose_from_processing(env.db, document_id=document_id, document_data=row, metadata=None)
+    assert made is not None and made["status"] == "proposed"
+    return made
+
+
+def test_a_noticed_determination_is_confirmed_by_an_administrator_and_stays_unverified(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            made = await _noticed(env)
+            assert await env.db.decision_documents.count_documents({}) == 0
+            audit = await env.db.audit_events.find_one({"action": "decision_document.proposed"})
+            assert audit and audit.get("actor_id") is None
+
+            listed = await env.call("GET", PROPOSALS, "member")
+            assert listed.status_code == 200, listed.text
+            assert [row["proposal_id"] for row in listed.json()] == [made["proposal_id"]]
+            assert listed.json()[0]["signals"] and listed.json()[0]["clause_references"] == ["Sub-Clause 3.5"]
+            there = {"org": OTHER_ORG, "project": OTHER_PROJECT}
+            assert (await env.call("GET", PROPOSALS, "otherorgadmin", **there)).json() == []
+
+            url = f"{PROPOSALS}/{made['proposal_id']}/confirm"
+            for name in ("member", "staff"):
+                assert (await env.call("POST", url, name, json=PARTICULARS)).status_code == 403, name
+            assert (await env.call("POST", url, "otherorgadmin", json=PARTICULARS, **there)).status_code == 404
+            assert (await env.call("POST", url, "projectadmin", json={**PARTICULARS, "parties": ["One"]})).status_code == 422
+            assert await env.db.decision_documents.count_documents({}) == 0
+
+            done = await env.call("POST", url, "projectadmin", json=PARTICULARS)
+            assert done.status_code == 200, done.text
+            decision, proposal = done.json()["decision"], done.json()["proposal"]
+            assert proposal["status"] == "confirmed" and proposal["decided_by"] == "user-projectadmin"
+            assert decision["kind"] == "engineers_determination" and decision["document_id"] == LETTER_DOC
+            assert decision["status"] == "classified_unverified" and decision["reliance_eligible"] is False
+            assert (await env.call("POST", url, "orgadmin", json=PARTICULARS)).status_code == 409
+            assert (await env.call("GET", PROPOSALS)).json() == []
+
+            verify = f"{BASE}/{decision['decision_id']}/verify-source"
+            body = {"method": "signed_original", "note": CHECKED}
+            assert (await env.call("POST", verify, "projectadmin", json=body)).status_code == 403
+            assert (await env.call("POST", verify, "projectadmin2", json=body)).json()["reliance_eligible"] is True
+
+    _run(scenario)
+
+
+def test_a_dismissed_proposal_is_kept_and_not_raised_again(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            from rbac_backend.services.decision_proposals import propose_from_processing
+
+            made = await _noticed(env)
+            url = f"{PROPOSALS}/{made['proposal_id']}/dismiss"
+            body = {"reason": "This is the covering letter, not the determination"}
+            for name in ("member", "staff"):
+                assert (await env.call("POST", url, name, json=body)).status_code == 403, name
+            gone = await env.call("POST", url, "projectadmin", json=body)
+            assert gone.status_code == 200 and gone.json()["status"] == "dismissed", gone.text
+            assert (await env.call("POST", url, "orgadmin", json=body)).status_code == 409
+            assert (await env.call("GET", PROPOSALS)).json() == []
+            kept = (await env.call("GET", PROPOSALS, params={"include_decided": "true"})).json()
+            assert [row["reason"] for row in kept] == [body["reason"]]
+
+            row = await env.db.documents.find_one({"_id": ObjectId(LETTER_DOC)})
+            assert await propose_from_processing(env.db, document_id=LETTER_DOC, document_data=row, metadata=None) is None
+            assert await env.db.decision_document_proposals.count_documents({}) == 1
+            assert await env.db.decision_documents.count_documents({}) == 0
+            assert await env.db.audit_events.count_documents({"action": "decision_document.proposal_dismissed"}) == 1
 
     _run(scenario)

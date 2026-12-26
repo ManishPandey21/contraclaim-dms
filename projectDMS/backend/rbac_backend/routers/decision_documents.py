@@ -24,6 +24,7 @@ from ..services.decision_documents import (
     DecisionForbidden,
     DecisionNotFound,
 )
+from ..services.decision_proposals import DecisionProposalService
 from ..services.policy_service import PolicyService
 
 router = APIRouter(tags=["decision-documents"])
@@ -56,6 +57,12 @@ async def active_scope(
 
 async def get_decision_document_service(db=Depends(get_db)) -> DecisionDocumentService:
     return DecisionDocumentService(db=db, policy_service=PolicyService(db=db))
+
+
+async def get_decision_proposal_service(
+    decisions: DecisionDocumentService = Depends(get_decision_document_service),
+) -> DecisionProposalService:
+    return DecisionProposalService(decisions)
 
 
 def _scope(selection: ActiveScope) -> dict:
@@ -97,6 +104,67 @@ class SubsequentRequest(BaseModel):
     by_decision_id: str = _ID
     effect: str = Field(..., pattern="^(stayed|modified|challenged|set_aside|upheld|stay_lifted)$")
     note: str = _REASON
+
+
+class ConfirmProposalRequest(BaseModel):
+    issuing_authority: str = Field(..., min_length=2, max_length=300)
+    case_reference: str = Field(..., min_length=2, max_length=200)
+    parties: List[str] = Field(..., min_length=2, max_length=20)
+    decision_date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
+    reason: str = _REASON
+
+
+class DismissProposalRequest(BaseModel):
+    reason: str = _REASON
+
+
+# Declared before "/decision-documents/{decision_id}" so "proposals" is not read as an id.
+@router.get("/decision-documents/proposals")
+async def list_decision_proposals(
+    include_decided: bool = False,
+    service: DecisionProposalService = Depends(get_decision_proposal_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Letters the system noticed read like an Engineer's determination. A proposal has no standing."""
+    try:
+        return await service.list(current_user, **_scope(selection), include_decided=include_decided)
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/decision-documents/proposals/{proposal_id}/confirm")
+async def confirm_decision_proposal(
+    proposal_id: str,
+    payload: ConfirmProposalRequest,
+    service: DecisionProposalService = Depends(get_decision_proposal_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """An authorised administrator confirms; the document is classified, its source still unverified."""
+    try:
+        return await service.confirm(
+            current_user, **_scope(selection), proposal_id=proposal_id, **payload.model_dump()
+        )
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/decision-documents/proposals/{proposal_id}/dismiss")
+async def dismiss_decision_proposal(
+    proposal_id: str,
+    payload: DismissProposalRequest,
+    service: DecisionProposalService = Depends(get_decision_proposal_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Not a determination. The proposal is kept with the reason and is not raised again."""
+    try:
+        return await service.dismiss(
+            current_user, **_scope(selection), proposal_id=proposal_id, reason=payload.reason
+        )
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
 
 
 @router.get("/decision-documents")
