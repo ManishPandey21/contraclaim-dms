@@ -135,9 +135,14 @@ def project_event_type_for(event_type: str) -> ProjectEventType:
 
 
 def relation_for(event_type: str) -> EventRelationType:
-    """Only a delay event asserts that it causes delay."""
+    """Only a delay event points to a potential cause of delay.
+
+    The register records what a person entered; it does not establish
+    causation (owner's decision, 26 Dec 2026). Links written before that
+    decision keep `causes_delay`.
+    """
     if event_type == HindranceEventType.DELAY_EVENT.value:
-        return EventRelationType.CAUSES_DELAY
+        return EventRelationType.INDICATES_POTENTIAL_CAUSE_OF_DELAY
     return EventRelationType.AFFECTS
 
 

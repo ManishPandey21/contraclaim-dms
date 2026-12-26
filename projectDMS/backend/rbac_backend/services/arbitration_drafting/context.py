@@ -14,6 +14,7 @@ from ..contract_scope_resolver import (
 )
 from ..document_relationship_service import DocumentRelationshipService
 from ..evidence_graph_service import EvidenceGraphService
+from ..evidence_standing import ASSESSMENT_FLAG, classify_link, is_assessment
 from .matrix_evidence_authority import matrix_clause_fence
 from .matrix_registry import MATRIX_COLLECTIONS
 from .permission_receipts import VERIFIED, rejoinder_permission_states
@@ -2074,13 +2075,22 @@ class ArbitrationContextBuilder:
                 # No document behind it - manual evidence, no jurisdiction.
                 else link.get("evidence_text")
             )
+            # A relationship a person made or approved is that person's
+            # assessment, not an established fact (services/evidence_standing).
+            # It may assist the chronology; it is not a source for a fact, which
+            # must rest on the underlying document.
+            standing = link.get("standing") or classify_link(link)
+            assessment = is_assessment(standing)
             row = {
                 "source_key": f"S{idx}",
                 "source_id": str(link.get("link_group_id") or link.get("_id")),
                 "source_type": "event_link",
                 "allowed_use": "chronology",
-                "permitted_uses": ["chronology", "fact"],
-                "label": f"{link.get('source_type')} {link.get('relation_type')} {link.get('target_type')}",
+                "permitted_uses": ["chronology"] if assessment else ["chronology", "fact"],
+                "label": (
+                    f"{link.get('source_type')} {link.get('relation_type')} {link.get('target_type')}"
+                    + (f" [{standing.get('label')}]" if assessment else "")
+                ),
                 "citation": link.get("relation_type"),
                 "snippet": condense(evidence_text, 650),
                 "page_numbers": [],
@@ -2089,8 +2099,15 @@ class ArbitrationContextBuilder:
                 "verification_status": link.get("status") or "verified",
                 "is_user_supplied": False,
                 "source_origin": "evidence_graph",
-                "quality_flags": [],
-                "metadata": {"link_group_id": link.get("link_group_id"), "relation_type": link.get("relation_type")},
+                "quality_flags": [ASSESSMENT_FLAG] if assessment else [],
+                "standing": standing,
+                "metadata": {
+                    "link_group_id": link.get("link_group_id"),
+                    "relation_type": link.get("relation_type"),
+                    "standing": standing.get("standing"),
+                    "assessed_by": standing.get("assessed_by"),
+                    "reviewed_by": standing.get("reviewed_by"),
+                },
                 "source_hash": "",
             }
             row["source_hash"] = source_hash(row)
@@ -2266,5 +2283,10 @@ class ArbitrationContextBuilder:
             row["evidence_strength"] = "strong" if not flags else ("medium" if flags == ["missing_snippet"] else "needs_review")
         if any("user_supplied" in row.get("quality_flags", []) for row in rows):
             context_warnings.append("Manual fact sources are not independent evidence and require legal review.")
+        if any(ASSESSMENT_FLAG in row.get("quality_flags", []) for row in rows):
+            context_warnings.append(
+                "Source ledger includes evidence register relationships that are assessments by named people. "
+                "A reviewed assessment is not an established or adjudicated fact; examine the underlying documents."
+            )
         if any("unverified_ai_suggestion" in row.get("quality_flags", []) for row in rows):
             context_warnings.append("Source ledger includes unverified AI graph suggestions.")
