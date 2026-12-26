@@ -435,6 +435,17 @@ export interface DocumentUploadData {
   status?: string;
   ocrEnabled?: boolean;
   compressionEnabled?: boolean;
+  /** Declares the file as a decision document; checked by the server before the file is stored. */
+  decision?: {
+    kind: string;
+    authority: string;
+    reference: string;
+    parties: string[];
+    date: string;
+    reason: string;
+    finality: string;
+    binding: string;
+  };
 }
 
 export interface DocumentUpdateData {
@@ -1079,6 +1090,20 @@ class EnhancedApiService {
       "compressionEnabled",
       (documentData.compressionEnabled ?? false).toString(),
     );
+
+    // A declared decision document. The server checks the declaration before
+    // the file is stored and records the classification as unverified.
+    const decision = documentData.decision;
+    if (decision?.kind) {
+      formData.append("decisionKind", decision.kind);
+      formData.append("decisionAuthority", decision.authority);
+      formData.append("decisionReference", decision.reference);
+      decision.parties.forEach((party) => formData.append("decisionParties", party));
+      formData.append("decisionDate", decision.date);
+      formData.append("decisionReason", decision.reason);
+      formData.append("decisionFinality", decision.finality);
+      formData.append("decisionBinding", decision.binding);
+    }
 
     return this.request<Document>("/documents", {
       method: "POST",

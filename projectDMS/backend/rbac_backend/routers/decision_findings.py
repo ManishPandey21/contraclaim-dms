@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, Field
 
 from ..core.security import CurrentUser, get_current_user
@@ -161,6 +161,25 @@ async def get_passage(
     """One passage with its standing and full history."""
     try:
         return await service.get(current_user, **_scope(selection), finding_id=finding_id)
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/decision-findings/{finding_id}/link-targets")
+async def list_link_targets(
+    finding_id: str,
+    target_type: str = Query(..., pattern=_TARGET),
+    q: str = Query("", max_length=100),
+    limit: int = Query(20, ge=1, le=50),
+    service: DecisionFindingService = Depends(get_decision_finding_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Records of this project the passage could be linked to, of a kind the caller may view."""
+    try:
+        return await service.link_targets(
+            current_user, **_scope(selection), finding_id=finding_id, target_type=target_type, q=q, limit=limit
+        )
     except _ERRORS as exc:
         raise _http_error(exc) from exc
 

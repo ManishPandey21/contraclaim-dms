@@ -7,6 +7,7 @@ const decisionsApi = vi.hoisted(() => ({
   listDecisionProposals: vi.fn(),
   listDecisionPassages: vi.fn(),
   listPassageCandidates: vi.fn(),
+  listLinkTargets: vi.fn(),
   classifyDecisionDocument: vi.fn(),
   confirmDecisionProposal: vi.fn(),
   dismissDecisionProposal: vi.fn(),
@@ -78,7 +79,7 @@ describe("DecisionDocumentsPage", () => {
       passage({
         passage_kind: "party_submission", passage_kind_label: "Party submission",
         standing: standing({ kind: "party_position", label: "Party's position (recited)", is_finding: false,
-          attributed_to: "Contractor", ai_reliance: false, cautions: ["A submission recited by the tribunal is not its finding."] }),
+          attributed_to: "Contractor", ai_reliance: false, cautions: ["under_challenge"] }),
       }),
     ]);
     const region = await open();
@@ -86,7 +87,7 @@ describe("DecisionDocumentsPage", () => {
     expect(within(item).getByText("Party's position (recited)")).toBeInTheDocument();
     expect(within(item).getByText(/Attributed to Contractor\./)).toBeInTheDocument();
     expect(within(item).getByText(/Not relied on by the AI\./)).toBeInTheDocument();
-    expect(within(item).getByText("A submission recited by the tribunal is not its finding.")).toBeInTheDocument();
+    expect(within(item).getByText("The decision is under challenge.")).toBeInTheDocument();
   });
 
   it("offers no control that sets a standing or marks anything established", async () => {
@@ -203,6 +204,31 @@ describe("DecisionDocumentsPage", () => {
     decisionsApi.listDecisionDocuments.mockResolvedValue([]);
     show();
     expect(await screen.findByText("No decision document has been classified for this project.")).toBeInTheDocument();
+  });
+
+  it("links a passage to a record chosen from the project's own records, not a typed identifier", async () => {
+    decisionsApi.listLinkTargets.mockResolvedValue([
+      { target_id: "doc-7", index: 1, label: "Reserve cost", detail: "Key Reply Point 2 of KNP/ENG/114" },
+    ]);
+    decisionsApi.linkDecisionPassage.mockResolvedValue(passage());
+    const region = await open();
+    fireEvent.click(await within(region).findByRole("button", { name: "Link" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByLabelText(/Identifier/)).not.toBeInTheDocument();
+    expect(within(dialog).getByText("Choose what it is linked to first.")).toBeInTheDocument();
+    fireEvent.change(within(dialog).getByLabelText("Linked to"), { target: { value: "key_reply_point" } });
+    fireEvent.change(within(dialog).getByLabelText("The record"), { target: { value: "reserve" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Find" }));
+    await waitFor(() => expect(decisionsApi.listLinkTargets).toHaveBeenCalledWith("f1", "key_reply_point", "reserve"));
+    const add = within(dialog).getByRole("button", { name: "Add link" });
+    fireEvent.change(within(dialog).getByLabelText(/Where the decision refers to it/), { target: { value: "Paragraph 212 refers to it" } });
+    expect(add).toBeDisabled(); // nothing chosen yet
+    fireEvent.click(await within(dialog).findByRole("button", { name: /Reserve cost/ }));
+    expect(within(dialog).getByText("Reserve cost · Key Reply Point 2 of KNP/ENG/114")).toBeInTheDocument();
+    fireEvent.click(add);
+    await waitFor(() => expect(decisionsApi.linkDecisionPassage).toHaveBeenCalledWith("f1", {
+      target_type: "key_reply_point", target_id: "doc-7", index: 1, note: "Paragraph 212 refers to it",
+    }));
   });
 
   it("shows a stayed decision as kept but not relied on", async () => {

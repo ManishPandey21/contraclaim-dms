@@ -599,13 +599,16 @@ that may classify that kind of decision (the table above).
 | `POST /decision-findings/{id}/verify` | a different person from the one who recorded or last corrected it; note | `verified`. Audit `decision_finding.verified`. |
 | `POST /decision-findings/{id}/correct` | reason | A new revision, `recorded_unverified` again; before and after kept. Audit `decision_finding.corrected`. |
 | `POST /decision-findings/{id}/reject`, `/withdraw` | reason | Kept with its history, never relied on. |
+| `GET /decision-findings/{id}/link-targets` | the role that may link this passage, and the view permission of the kind asked for (`dms.contract.clause.read`, `dms.claim.view`, `dms.chronology.view`, `dms.evidence_graph.view`; documents and Key Reply Points need `dms.document.view`) | Up to 50 records of the same project to choose from, matched on the words typed (as written, not as a pattern). Clauses only while current and authorised. Used by the screen so nobody types an identifier. |
 | `POST /decision-findings/{id}/links` | target in the same project; a clause must be current and authorised; note | A reference to a contract clause, document, claim, chronology event, project event or Key Reply Point. Changes nothing in the record linked to. 404 for a target not held for the project. Audit `decision_finding.link_added`. |
 | `POST /decision-findings/{id}/links/{link_id}/remove` | reason | The history keeps the link. Audit `decision_finding.link_removed`. |
 
 Screen: "Decision Documents" (`client/src/pages/DecisionDocumentsPage.tsx`,
 `/decision-documents`, offered with `dms.document.view`). It offers every step
 and shows the server's answer; it has no control that sets a standing, and it
-shows `standing` and `ai_reliance` exactly as the server computed them.
+shows `standing` and `ai_reliance` exactly as the server computed them. The
+upload screen (`UploadPage.tsx`, `components/decisions/`) offers the decision
+declaration `POST /documents` accepts, one file per declaration.
 
 **The adjudication layer of the graph** (`services/adjudication_graph.py`,
 layer `adjudication` in `services/graph_layers.py`). No route writes it. After

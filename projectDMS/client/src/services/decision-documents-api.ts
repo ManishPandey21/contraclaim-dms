@@ -221,3 +221,16 @@ export const linkDecisionPassage = (
 
 export const unlinkDecisionPassage = (findingId: string, linkId: string, reason: string) =>
   one<DecisionPassage>(api.post(`/decision-findings/${findingId}/links/${linkId}/remove`, { reason }));
+
+/** A record of this project that a passage could be linked to. */
+export interface LinkTargetOption {
+  target_id: string;
+  index?: number | null;
+  label: string;
+  detail?: string | null;
+}
+
+export const listLinkTargets = (findingId: string, targetType: LinkTargetType, q: string) =>
+  one<LinkTargetOption[]>(
+    api.get(`/decision-findings/${findingId}/link-targets`, { params: { target_type: targetType, q } }),
+  );

@@ -27,6 +27,7 @@ import {
   listDecisionDocuments,
   listDecisionPassages,
   listDecisionProposals,
+  listLinkTargets,
   listPassageCandidates,
   recordDecisionCharacter,
   recordDecisionPassage,
@@ -40,6 +41,7 @@ import {
   type DecisionDocument,
   type DecisionPassage,
   type DecisionProposal,
+  type LinkTargetOption,
   type PassageCandidate,
 } from "@/services/decision-documents-api";
 
@@ -129,14 +131,26 @@ const LEGAL_LABEL: Record<string, string> = {
   superseded: "Superseded",
 };
 
+const CAUTION_LABEL: Record<string, string> = {
+  interim_decision: "The decision is interim, not final.",
+  non_binding_decision: "The decision is recorded as not binding.",
+  stayed: "The decision is stayed, so it is not relied on.",
+  modified: "The decision was modified by a later decision.",
+  under_challenge: "The decision is under challenge.",
+  set_aside: "The decision was set aside, so it is not relied on.",
+  superseded: "The decision was superseded, so it is not relied on.",
+};
+
 const label = (options: Option[], value?: string | null) =>
   options.find((option) => option.value === value)?.label ?? value ?? "-";
 
 type Field = {
   name: string;
   label: string;
-  kind?: "text" | "textarea" | "select" | "date" | "number";
+  kind?: "text" | "textarea" | "select" | "date" | "number" | "record";
   options?: Option[];
+  /** For "record": the records to choose from, given the other values and the words typed. */
+  search?: (values: Record<string, string>, words: string) => Promise<LinkTargetOption[]>;
   initial?: string;
   optional?: boolean;
   hint?: string;
@@ -166,6 +180,78 @@ const DECISION_FIELDS: Field[] = [
 const lines = (value: string) => value.split("\n").map((item) => item.trim()).filter(Boolean);
 const optional = (value: string) => (value.trim() ? value.trim() : null);
 
+/** Choosing a record by searching for it. The server offers only records the person may link. */
+const RecordPicker: React.FC<{
+  id: string;
+  field: Field;
+  values: Record<string, string>;
+  onChoose: (option: LinkTargetOption | null) => void;
+}> = ({ id, field, values, onChoose }) => {
+  const [words, setWords] = useState("");
+  const [options, setOptions] = useState<LinkTargetOption[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const kind = values.target_type ?? "";
+
+  useEffect(() => {
+    setOptions(null);
+    setProblem(null);
+    setWords("");
+  }, [kind]);
+
+  if (!kind) return <p className="text-xs text-muted-foreground">Choose what it is linked to first.</p>;
+  if (values[field.name]) {
+    return (
+      <div className="flex items-center justify-between gap-2 rounded border p-2 text-sm">
+        <span>{values[`${field.name}_label`]}</span>
+        <Button type="button" size="sm" variant="outline" onClick={() => onChoose(null)}>Change</Button>
+      </div>
+    );
+  }
+  const find = async () => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      setOptions(await field.search!(values, words.trim()));
+    } catch (err) {
+      setOptions(null);
+      setProblem(requestErrorText(err, "The records could not be listed.", "record"));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="space-y-2">
+      <div className="flex gap-2">
+        <Input
+          id={id}
+          placeholder="Number, reference or words (leave empty for the latest)"
+          value={words}
+          onChange={(event) => setWords(event.target.value)}
+          onKeyDown={(event) => event.key === "Enter" && void find()}
+        />
+        <Button type="button" variant="outline" onClick={() => void find()} disabled={busy}>
+          {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />} Find
+        </Button>
+      </div>
+      {problem && <p role="alert" className="text-sm text-red-700">{problem}</p>}
+      {options && options.length === 0 && <p className="text-sm text-muted-foreground">No record of this project matches.</p>}
+      {options && options.length > 0 && (
+        <ul className="max-h-48 divide-y overflow-y-auto rounded border text-sm">
+          {options.map((option) => (
+            <li key={`${option.target_id}-${option.index ?? ""}`}>
+              <button type="button" className="w-full p-2 text-left hover:bg-muted" onClick={() => onChoose(option)}>
+                <span className="font-medium">{option.label}</span>
+                {option.detail && <span className="text-muted-foreground"> · {option.detail}</span>}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+};
+
 /** One dialog for every step: the fields a step needs, then the server's answer. */
 const StepDialog: React.FC<{ step: Step | null; onClose: () => void; onDone: () => void }> = ({ step, onClose, onDone }) => {
   const [values, setValues] = useState<Record<string, string>>({});
@@ -179,7 +265,13 @@ const StepDialog: React.FC<{ step: Step | null; onClose: () => void; onDone: () 
 
   if (!step) return null;
   const missing = step.fields.some((field) => !field.optional && !(values[field.name] ?? "").trim());
-  const set = (name: string, value: string) => setValues((current) => ({ ...current, [name]: value }));
+  const set = (name: string, value: string) =>
+    setValues((current) => ({
+      ...current,
+      [name]: value,
+      // A record chosen for one kind of target is not a record of another kind.
+      ...(name === "target_type" ? { target_id: "", target_id_label: "", index: "" } : {}),
+    }));
 
   const submit = async () => {
     setBusy(true);
@@ -211,7 +303,19 @@ const StepDialog: React.FC<{ step: Step | null; onClose: () => void; onDone: () 
             return (
               <div key={field.name} className="space-y-1">
                 <Label htmlFor={id}>{field.label}</Label>
-                {field.kind === "textarea" ? (
+                {field.kind === "record" ? (
+                  <RecordPicker
+                    id={id}
+                    field={field}
+                    values={values}
+                    onChoose={(option) => setValues((current) => ({
+                      ...current,
+                      [field.name]: option?.target_id ?? "",
+                      [`${field.name}_label`]: option ? `${option.label}${option.detail ? ` · ${option.detail}` : ""}` : "",
+                      index: option?.index != null ? String(option.index) : "",
+                    }))}
+                  />
+                ) : field.kind === "textarea" ? (
                   <Textarea id={id} rows={3} value={value} onChange={(event) => set(field.name, event.target.value)} />
                 ) : field.kind === "select" ? (
                   <select
@@ -478,8 +582,9 @@ const DecisionDocumentsPage: React.FC = () => {
         confirm: "Add link", done: "Link added.",
         fields: [
           { name: "target_type", label: "Linked to", kind: "select", options: LINK_TARGETS },
-          { name: "target_id", label: "Identifier of the record", hint: "For a Key Reply Point, the identifier of its letter." },
-          { name: "index", label: "Number of the Key Reply Point in that letter (first is 0)", kind: "number", optional: true },
+          { name: "target_id", label: "The record", kind: "record",
+            search: (values, words) =>
+              listLinkTargets(passage.finding_id, values.target_type as DecisionPassage["links"][number]["target_type"], words) },
           { name: "note", label: "Where the decision refers to it (at least 10 characters)", kind: "textarea" },
         ],
         run: (values) => linkDecisionPassage(passage.finding_id, {
@@ -760,7 +865,7 @@ const DecisionDocumentsPage: React.FC = () => {
                     {passage.standing.ai_reliance ? "May be relied on by the AI." : "Not relied on by the AI."}
                   </p>
                   {passage.standing.cautions.map((caution) => (
-                    <p key={caution} className="text-xs text-amber-800">{caution}</p>
+                    <p key={caution} className="text-xs text-amber-800">{CAUTION_LABEL[caution] ?? caution}</p>
                   ))}
                   {passage.links.length > 0 && (
                     <ul className="mt-2 space-y-1 text-xs">

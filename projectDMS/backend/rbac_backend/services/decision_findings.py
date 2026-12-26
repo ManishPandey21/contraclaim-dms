@@ -40,9 +40,10 @@ from __future__ import annotations
 
 import hashlib
 from datetime import datetime, timezone
-from typing import Any, Dict, FrozenSet, List, Mapping, Optional
+from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence
 from uuid import uuid4
 
+from ..core.permissions import Permissions
 from .decision_documents import (
     BINDING_SETTLEMENT,
     DECISIONS,
@@ -539,6 +540,95 @@ class DecisionFindingService:
         if index is None or index < 0 or index >= len(points):
             raise DecisionError("Name the Key Reply Point by its position in the letter's list, from 0")
         return {"label": str(points[index])[:300], "index": int(index), "point_sha256": _digest(str(points[index]))}
+
+    _TARGET_PERMISSIONS = {
+        CLAUSE: (Permissions.CONTRACT_CLAUSE_READ, "contract_clause"),
+        CLAIM: (Permissions.CLAIM_VIEW, "claim"),
+        CHRONOLOGY_EVENT: (Permissions.CHRONOLOGY_VIEW, "matter_chronology"),
+        PROJECT_EVENT: (Permissions.EVIDENCE_GRAPH_VIEW, "project_events"),
+    }
+
+    async def link_targets(self, current_user: Any, *, org_id: str, project_id: str, finding_id: str,
+                           target_type: str, q: str = "", limit: int = 20) -> List[Dict[str, Any]]:
+        """Records of this project a passage could be linked to, for choosing one instead of typing its identifier.
+
+        Only for someone who may link this passage, only records of the same
+        project, and only a kind of record the person may themselves view: the
+        kind's own view permission is checked as well as the role. A clause is
+        offered only while current and authorised, which is what a link needs.
+        """
+        import re
+
+        key = self.decisions._key(org_id, project_id)
+        await self.decisions._authorize(current_user, key)
+        record = await self._find(key, finding_id)
+        decision = await self._decision(key, record["decision_id"])
+        await self.decisions._require_role(current_user, key, str(decision["kind"]), "link a passage of")
+        if target_type not in LINK_TARGETS:
+            raise DecisionError("A passage can be linked to: " + ", ".join(sorted(LINK_TARGETS.values())))
+        permission = self._TARGET_PERMISSIONS.get(target_type)
+        if permission and self.decisions.policy_service is not None:
+            await self.decisions.policy_service.authorize(
+                current_user, permission[0], resource_type=permission[1],
+                organization_id=key["organization_id"], project_id=key["project_id"],
+            )
+        size = max(1, min(int(limit or 20), 50))
+        words = str(q or "").strip()[:100]
+        like = {"$regex": re.escape(words), "$options": "i"} if words else None
+
+        def matching(scope: Dict[str, Any], fields: Sequence[str]) -> Dict[str, Any]:
+            return {**scope, "$or": [{field: like} for field in fields]} if like else scope
+
+        out: List[Dict[str, Any]] = []
+        if target_type == CLAUSE:
+            scope = {"org_id": key["organization_id"], "project_id": key["project_id"], "is_current": True,
+                     "is_authorised_for_ai": True, "excluded_from_ai": {"$ne": True}}
+            cursor = self.db.contract_clauses.find(matching(scope, ("clause_no", "clause_title"))).sort("clause_no", 1)
+            async for row in cursor.limit(size):
+                out.append({"target_id": str(row.get("clause_uid")), "label": f"Clause {row.get('clause_no')}",
+                            "detail": row.get("clause_title")})
+            return out
+        if target_type in (DOCUMENT, KEY_REPLY_POINT):
+            scope = {**key, "lifecycle_state": {"$ne": "deleted"}}
+            if target_type == DOCUMENT:
+                query = matching(scope, ("letterNo", "subject", "filename"))
+            else:
+                query = matching({**scope, "key_reply_points.0": {"$exists": True}},
+                                 ("letterNo", "subject", "key_reply_points"))
+            async for row in self.db.documents.find(query).sort("_id", -1).limit(size):
+                name = str(row.get("letterNo") or row.get("filename") or row.get("_id"))
+                if target_type == DOCUMENT:
+                    out.append({"target_id": str(row["_id"]), "label": name, "detail": row.get("subject")})
+                    continue
+                for position, point in enumerate(row.get("key_reply_points") or []):
+                    if like and not re.search(re.escape(words), f"{point} {name} {row.get('subject') or ''}", re.I):
+                        continue
+                    out.append({"target_id": str(row["_id"]), "index": position, "label": str(point)[:300],
+                                "detail": f"Key Reply Point {position + 1} of {name}"})
+            return out[:size]
+        if target_type == CLAIM:
+            async for row in self.db.claims.find(matching(dict(key), ("claim_ref", "title"))).sort("_id", -1).limit(size):
+                out.append({"target_id": str(row["_id"]), "label": str(row.get("claim_ref") or row.get("title") or row["_id"]),
+                            "detail": row.get("title") if row.get("claim_ref") else row.get("status")})
+            return out
+        if target_type == PROJECT_EVENT:
+            query = matching(dict(key), ("title", "description"))
+            async for row in self.db.project_events.find(query).sort("_id", -1).limit(size):
+                out.append({"target_id": str(row["_id"]),
+                            "label": str(row.get("title") or row.get("description") or row["_id"])[:200],
+                            "detail": _plain({"d": row.get("event_date")})["d"]})
+            return out
+        parents: List[Any] = []
+        async for parent in self.db.matter_chronologies.find(dict(key)):
+            parents.extend([parent["_id"], str(parent["_id"])])
+        conditions: List[Dict[str, Any]] = [{"$or": [dict(key), {"chronology_id": {"$in": parents}}]}]
+        if like:
+            conditions.append({"$or": [{"title": like}, {"description": like}]})
+        async for row in self.db.matter_chronology_events.find({"$and": conditions}).sort("_id", -1).limit(size):
+            out.append({"target_id": str(row["_id"]),
+                        "label": str(row.get("title") or row.get("description") or row["_id"])[:200],
+                        "detail": _plain({"d": row.get("event_date")})["d"]})
+        return out
 
     async def add_link(self, current_user: Any, *, org_id: str, project_id: str, finding_id: str,
                        target_type: str, target_id: str, note: str, index: Optional[int] = None) -> Dict[str, Any]:

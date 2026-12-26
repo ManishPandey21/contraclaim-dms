@@ -281,3 +281,43 @@ def test_system_proposals_are_read_only_by_the_classifying_role_and_store_nothin
             assert plain["origin"] == "person"
 
     _run(scenario)
+
+
+def test_link_targets_offer_only_this_projects_records_of_a_kind_the_person_may_link(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            award = await env.verified(AWARD)
+            made = await _recorded(env, award)
+            url = f"{FINDINGS}/{made['finding_id']}/link-targets"
+
+            async def offered(kind: str, q: str = "", name: str = "orgadmin") -> Any:
+                return await env.call("GET", url, name, params={"target_type": kind, "q": q})
+
+            for name in ("projectadmin", "staff", "member"):
+                assert (await offered("claim", name=name)).status_code == 403, name
+            elsewhere = await env.call("GET", url, "otherorgadmin", org=OTHER_ORG, project=OTHER_PROJECT,
+                                       params={"target_type": "claim"})
+            assert elsewhere.status_code == 404, elsewhere.text
+            assert (await offered("party_assertion")).status_code == 422
+
+            clauses = (await offered("contract_clause")).json()
+            assert [c["target_id"] for c in clauses] == ["c-2.1"]  # not the unauthorised one, not another project's
+            claims = (await offered("claim", "cl-0")).json()
+            assert [(c["target_id"], c["label"]) for c in claims] == [("claim-4", "CL-04")]
+            assert (await offered("claim", "CL-99")).json() == []
+            assert (await offered("claim", ".*")).json() == []  # the words are matched as written, not as a pattern
+
+            points = (await offered("key_reply_point", "reserve")).json()
+            assert [(p["target_id"], p["index"], p["label"]) for p in points] == [(ORDER_DOC, 1, "Reserve cost")]
+            documents = (await offered("document")).json()
+            assert ORDER_DOC in [d["target_id"] for d in documents]
+            held = {str(row["_id"]) async for row in env.db.documents.find({"organization_id": ORG, "project_id": PROJECT})}
+            assert {d["target_id"] for d in documents} <= held
+
+            # What is offered can be linked as offered.
+            linked = await env.call("POST", f"{FINDINGS}/{made['finding_id']}/links",
+                                    json={"target_type": "key_reply_point", "target_id": points[0]["target_id"],
+                                          "index": points[0]["index"], "note": REFERS})
+            assert linked.status_code == 201, linked.text
+
+    _run(scenario)
