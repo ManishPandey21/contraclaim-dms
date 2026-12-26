@@ -366,7 +366,7 @@ scan passed with a time-bound owner-approved exception (R4)", never
 | **Package** | `pillow` |
 | **Version in the audited set** | `13.0.0` (`backend/rbac_backend/requirements.txt`) |
 | **Fix available** | **No released fix on 2026-12-26.** Every release up to and including 13.0.0 is affected, so a downgrade does not clear the scan. The fix is in Pillow's main branch and is expected in 13.1.0. |
-| **Decided** | By the owner: 2026-12-23 (standing instruction not to hold development, tests, commits or authorised draft pull requests for this advisory), and 2026-12-26 for the merge of pull request 234 |
+| **Decided** | By the owner: 2026-12-23 (standing instruction not to hold development, tests, commits or authorised draft pull requests for this advisory), and 2026-12-26 for the merges of pull requests 234 and 235, each on its own approval |
 | **Scope** | This one CVE only. **Merging to `main` only. It is not an approval to deploy an affected release.** |
 
 ### What this record is, and is not
@@ -403,6 +403,7 @@ the reference search only.
 |---|---|---|
 | 2026-12-26 | 226, 232 | `pillow 13.0.0 CVE-2026-137940`, one finding |
 | 2026-12-26 | 234 | `pillow 13.0.0 CVE-2026-137940`, one finding |
+| 2026-12-26 | 235 | `pillow 13.0.0 CVE-2026-137940`, one finding |
 
 ### Ends when
 
