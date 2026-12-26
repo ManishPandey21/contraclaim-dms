@@ -18,6 +18,9 @@ Real HTTP, real JWT, real Mongo; no dependency is overridden. What it pins:
 * a later order is recorded only once its own source is verified; a stay takes
   the decision out of reliance and lifting the stay brings it back, with both
   steps kept in the history;
+* whether a decision is interim or final, and binding, is recorded as the
+  document states it, at classification or later with a reason, apart from
+  what later decisions did to it; a superseded decision is not relied on;
 * a withdrawn classification is kept with its history and leaves the list,
   and the document can then be classified again;
 * nothing of another project is listed or opened;
@@ -456,6 +459,8 @@ DECLARED = {
     "decisionParties": "Contractor JV; Metro Rail Corporation",
     "decisionDate": "2026-03-18",
     "decisionReason": "Signed award received from the tribunal secretary",
+    "decisionFinality": "final",
+    "decisionBinding": "binding",
 }
 
 
@@ -487,6 +492,7 @@ def test_a_declaration_at_upload_is_checked_before_the_file_is_stored(monkeypatc
             record = (await env.call("GET", f"{BASE}/{note['decision_id']}")).json()
             assert record["document_id"] == document["_id"] and record["classified_by"] == "user-orgadmin"
             assert record["parties"] == ["Contractor JV", "Metro Rail Corporation"]
+            assert record["finality"] == "final" and record["binding"] == "binding"
             assert record["reliance_eligible"] is False and record["document_sha256"]
             stored = await env.db.documents.find_one({"_id": ObjectId(document["_id"])})
             assert stored["decision_declaration"]["decision_id"] == note["decision_id"]
@@ -630,5 +636,38 @@ def test_a_dismissed_proposal_is_kept_and_not_raised_again(monkeypatch) -> None:
             assert await env.db.decision_document_proposals.count_documents({}) == 1
             assert await env.db.decision_documents.count_documents({}) == 0
             assert await env.db.audit_events.count_documents({"action": "decision_document.proposal_dismissed"}) == 1
+
+    _run(scenario)
+
+
+def test_interim_final_binding_and_superseded_are_recorded(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            interim = await env.verified({**AWARD, "finality": "interim"})
+            assert interim["finality"] == "interim" and interim["binding"] == "not_stated"
+            assert (await env.call("POST", BASE, json={**ORDER, "finality": "provisional"})).status_code == 422
+
+            url = f"{BASE}/{interim['decision_id']}/character"
+            body = {"finality": "interim", "binding": "binding", "reason": "Paragraph 41: binding until the final award"}
+            for name in ("projectadmin", "staff", "member"):
+                assert (await env.call("POST", url, name, json=body)).status_code == 403, name
+            done = await env.call("POST", url, "orgadmin2", json=body)
+            assert done.status_code == 200 and done.json()["binding"] == "binding", done.text
+            assert (await env.call("POST", url, "orgadmin2", json=body)).status_code == 409
+
+            final = await env.verified({**ORDER, "kind": "arbitral_award", "finality": "final", "binding": "binding"})
+            replaced = await env.call(
+                "POST", f"{BASE}/{interim['decision_id']}/subsequent",
+                json={"by_decision_id": final["decision_id"], "effect": "superseded",
+                      "note": "Final award paragraph 9 replaces the interim award"})
+            assert replaced.status_code == 200, replaced.text
+            view = replaced.json()
+            assert view["legal_status"] == "superseded" and view["reliance_eligible"] is False
+            assert view["finality"] == "interim" and view["binding"] == "binding"
+            assert await env.actions(interim["decision_id"]) == [
+                "classified", "source_verified", "character_recorded", "subsequent_superseded"]
+            listed = {row["decision_id"]: row for row in (await env.call("GET", BASE)).json()}
+            assert listed[final["decision_id"]]["finality"] == "final"
+            assert listed[final["decision_id"]]["reliance_eligible"] is True
 
     _run(scenario)

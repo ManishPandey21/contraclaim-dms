@@ -429,3 +429,64 @@ async def test_a_declaration_the_file_refuses_keeps_the_upload_and_says_why():
     row = await db["documents"].find_one({"_id": "doc-copy"})
     assert row["decision_declaration"]["status"] == "not_classified"
     assert len(db["decision_documents"].rows) == 1
+
+
+# --------------------------------------------------------------------------- #
+# Interim or final, binding, and superseded
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_decision_records_whether_it_is_interim_or_final_and_binding():
+    svc = DecisionDocumentService(_db())
+    plain = await svc.classify(ADMIN_1, **_award())
+    assert plain["finality"] == "not_stated" and plain["binding"] == "not_stated"
+    stated = await svc.classify(ADMIN_1, **_award(document_id="doc-order", case_reference="ARB/14/2025",
+                                                 finality="Interim", binding="binding"))
+    assert stated["finality"] == "interim" and stated["binding"] == "binding"
+    for bad in ({"finality": "provisional"}, {"binding": "yes"}):
+        with pytest.raises(DecisionError):
+            await svc.classify(ADMIN_1, **_award(document_id="doc-letter", case_reference="ARB/15/2025", **bad))
+
+
+async def test_the_character_is_recorded_later_with_a_reason_and_kept_in_the_history():
+    db = _db()
+    svc = DecisionDocumentService(db)
+    record = await svc.classify(ADMIN_1, **_award())
+    scope = dict(org_id="org-A", project_id="proj-A", decision_id=record["decision_id"])
+    for user in (PROJECT_ADMIN, MEMBER, STAFF):
+        with pytest.raises(DecisionForbidden):
+            await svc.record_character(user, **scope, finality="final", binding="binding",
+                                       reason="Paragraph 214: this award is final and binding")
+    with pytest.raises(DecisionError):
+        await svc.record_character(ADMIN_1, **scope, finality="final", binding="binding", reason="short")
+    done = await svc.record_character(ADMIN_2, **scope, finality="final", binding="binding",
+                                      reason="Paragraph 214: this award is final and binding")
+    assert done["finality"] == "final" and done["binding"] == "binding"
+    # The character says nothing about reliance: the source is still unverified.
+    assert done["status"] == "classified_unverified" and done["reliance_eligible"] is False
+    with pytest.raises(DecisionConflict):
+        await svc.record_character(ADMIN_2, **scope, finality="final", binding="binding",
+                                   reason="Paragraph 214: this award is final and binding")
+    entry = [row for row in db["decision_document_history"].rows if row["action"] == "character_recorded"][0]
+    assert entry["actor_id"] == "admin-2"
+    assert entry["detail"] == {"before": {"finality": "not_stated", "binding": "not_stated"},
+                               "after": {"finality": "final", "binding": "binding"}}
+    await svc.withdraw(ADMIN_1, org_id="org-A", project_id="proj-A", decision_id=record["decision_id"],
+                       reason="Wrong document was classified")
+    with pytest.raises(DecisionConflict):
+        await svc.record_character(ADMIN_2, **scope, finality="interim", binding="binding",
+                                   reason="Paragraph 3: interim measures only")
+
+
+async def test_a_superseded_decision_is_not_relied_on():
+    svc = DecisionDocumentService(_db())
+    interim = await _verified(svc, finality="interim")
+    final = await _verified(svc, document_id="doc-order", case_reference="ARB/12/2025-F", decision_date="2026-12-10",
+                            finality="final", binding="binding")
+    assert interim["reliance_eligible"] is True and interim["finality"] == "interim"
+    after = await svc.record_subsequent(
+        ADMIN_1, org_id="org-A", project_id="proj-A", decision_id=interim["decision_id"],
+        by_decision_id=final["decision_id"], effect="superseded",
+        note="Final award paragraph 9 replaces the interim award")
+    assert after["legal_status"] == "superseded" and after["reliance_eligible"] is False
+    assert after["finality"] == "interim" and after["status"] == "source_verified"

@@ -73,6 +73,8 @@ def _scope(selection: ActiveScope) -> dict:
 
 _REASON = Field(..., min_length=10, max_length=2000)
 _ID = Field(..., min_length=3, max_length=120)
+_FINALITY = Field("not_stated", pattern="^(interim|final|not_stated)$")
+_BINDING = Field("not_stated", pattern="^(binding|non_binding|not_stated)$")
 
 
 class ClassifyRequest(BaseModel):
@@ -86,6 +88,8 @@ class ClassifyRequest(BaseModel):
     parties: List[str] = Field(..., min_length=2, max_length=20)
     decision_date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
     reason: str = _REASON
+    finality: str = _FINALITY
+    binding: str = _BINDING
 
 
 class VerifySourceRequest(BaseModel):
@@ -100,9 +104,15 @@ class WithdrawRequest(BaseModel):
     reason: str = _REASON
 
 
+class CharacterRequest(BaseModel):
+    finality: str = _FINALITY
+    binding: str = _BINDING
+    reason: str = _REASON
+
+
 class SubsequentRequest(BaseModel):
     by_decision_id: str = _ID
-    effect: str = Field(..., pattern="^(stayed|modified|challenged|set_aside|upheld|stay_lifted)$")
+    effect: str = Field(..., pattern="^(stayed|modified|challenged|set_aside|superseded|upheld|stay_lifted)$")
     note: str = _REASON
 
 
@@ -112,6 +122,8 @@ class ConfirmProposalRequest(BaseModel):
     parties: List[str] = Field(..., min_length=2, max_length=20)
     decision_date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
     reason: str = _REASON
+    finality: str = _FINALITY
+    binding: str = _BINDING
 
 
 class DismissProposalRequest(BaseModel):
@@ -243,6 +255,28 @@ async def withdraw_decision_document(
         raise _http_error(exc) from exc
 
 
+@router.post("/decision-documents/{decision_id}/character")
+async def record_decision_character(
+    decision_id: str,
+    payload: CharacterRequest,
+    service: DecisionDocumentService = Depends(get_decision_document_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Record whether the decision is interim or final, and whether it is binding, as it states."""
+    try:
+        return await service.record_character(
+            current_user,
+            **_scope(selection),
+            decision_id=decision_id,
+            finality=payload.finality,
+            binding=payload.binding,
+            reason=payload.reason,
+        )
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
 @router.post("/decision-documents/{decision_id}/subsequent")
 async def record_subsequent_decision(
     decision_id: str,
@@ -251,7 +285,7 @@ async def record_subsequent_decision(
     current_user: CurrentUser = Depends(get_current_user),
     selection: ActiveScope = Depends(active_scope),
 ):
-    """Record a later, source-verified decision that stays, modifies, challenges or upholds this one."""
+    """Record a later, source-verified decision that stays, modifies, challenges, sets aside, supersedes or upholds this one."""
     try:
         return await service.record_subsequent(
             current_user,

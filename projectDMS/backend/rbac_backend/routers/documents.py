@@ -2931,6 +2931,8 @@ async def create_document(
     decisionParties: Optional[List[str]] = Form(None),
     decisionDate: Optional[str] = Form(None),
     decisionReason: Optional[str] = Form(None),
+    decisionFinality: Optional[str] = Form(None),
+    decisionBinding: Optional[str] = Form(None),
 
     controller: DocumentController = Depends(get_document_controller),
     current_user: CurrentUser = Depends(get_current_user),
@@ -2963,6 +2965,8 @@ async def create_document(
             parties=decisionParties,
             decision_date=decisionDate,
             reason=decisionReason,
+            finality=decisionFinality,
+            binding=decisionBinding,
         )
         if declaration is not None:
             await decisions.check_declaration(

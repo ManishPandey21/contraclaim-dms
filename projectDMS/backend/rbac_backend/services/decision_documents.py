@@ -89,11 +89,28 @@ LEGAL_EFFECTS = {
     "modified": "modified",
     "challenged": "under_challenge",
     "set_aside": "set_aside",
+    "superseded": "superseded",
     "upheld": IN_FORCE,
     "stay_lifted": IN_FORCE,
 }
 #: A decision in one of these states is not relied on, whatever was verified.
-_NOT_RELIABLE = frozenset({"stayed", "set_aside"})
+_NOT_RELIABLE = frozenset({"stayed", "set_aside", "superseded"})
+
+#: The decision's own character, as the document states it. Recorded apart
+#: from the legal status, which is what later decisions have done to it.
+NOT_STATED = "not_stated"
+FINALITY = frozenset({"interim", "final", NOT_STATED})
+BINDING = frozenset({"binding", "non_binding", NOT_STATED})
+
+
+def _character(finality: Any, binding: Any) -> Dict[str, str]:
+    chosen_finality = str(finality or NOT_STATED).strip().lower()
+    chosen_binding = str(binding or NOT_STATED).strip().lower()
+    if chosen_finality not in FINALITY:
+        raise DecisionError("Say whether the decision is interim or final: " + ", ".join(sorted(FINALITY)))
+    if chosen_binding not in BINDING:
+        raise DecisionError("Say whether the decision is binding: " + ", ".join(sorted(BINDING)))
+    return {"finality": chosen_finality, "binding": chosen_binding}
 
 _VERIFICATION_METHODS = frozenset(
     {"certified_copy", "signed_original", "court_or_tribunal_registry", "counterparty_confirmation", "other"}
@@ -294,6 +311,8 @@ class DecisionDocumentService:
     def _view(record: Mapping[str, Any]) -> Dict[str, Any]:
         out = _plain(dict(record))
         out["kind_label"] = KIND_LABELS.get(str(record.get("kind")), str(record.get("kind")))
+        out.setdefault("finality", NOT_STATED)
+        out.setdefault("binding", NOT_STATED)
         out["reliance_eligible"] = reliance_eligible(record)
         return out
 
@@ -310,6 +329,8 @@ class DecisionDocumentService:
         parties: Sequence[str],
         decision_date: Any,
         reason: str,
+        finality: Any = NOT_STATED,
+        binding: Any = NOT_STATED,
     ) -> Dict[str, Any]:
         """Everything about a classification that can be checked without the document."""
         key = self._key(org_id, project_id)
@@ -324,6 +345,7 @@ class DecisionDocumentService:
             raise DecisionError("Name the parties to the decision (at least two)")
         decided_on = _date(decision_date)
         why = _text(reason, "Say why this document is being classified (at least 10 characters)", 10)
+        character = _character(finality, binding)
         active = await self._active(key)
         for other in active:
             if (
@@ -338,6 +360,7 @@ class DecisionDocumentService:
         return {
             "key": key, "role": role, "authority": authority, "reference": reference,
             "parties": party_list, "decided_on": decided_on, "why": why, "active": active,
+            "character": character,
         }
 
     async def check_declaration(self, current_user: Any, **declaration: Any) -> None:
@@ -363,11 +386,14 @@ class DecisionDocumentService:
         parties: Sequence[str],
         decision_date: Any,
         reason: str,
+        finality: Any = NOT_STATED,
+        binding: Any = NOT_STATED,
     ) -> Dict[str, Any]:
         """Record that a held document is a decision of this kind. Establishes nothing else."""
         checked = await self._checked(
             current_user, org_id=org_id, project_id=project_id, kind=kind, issuing_authority=issuing_authority,
             case_reference=case_reference, parties=parties, decision_date=decision_date, reason=reason,
+            finality=finality, binding=binding,
         )
         key, role, authority, reference = checked["key"], checked["role"], checked["authority"], checked["reference"]
         party_list, decided_on, why = checked["parties"], checked["decided_on"], checked["why"]
@@ -398,6 +424,7 @@ class DecisionDocumentService:
             "decision_date": decided_on,
             "status": CLASSIFIED,
             "legal_status": IN_FORCE,
+            **checked["character"],
             "classified_by": str(getattr(current_user, "id", "") or ""),
             "classified_by_role": role,
             "classified_at": now,
@@ -480,6 +507,40 @@ class DecisionDocumentService:
         await self._history(record, "withdrawn", current_user, why)
         return self._view(record)
 
+    async def record_character(
+        self,
+        current_user: Any,
+        *,
+        org_id: str,
+        project_id: str,
+        decision_id: str,
+        finality: Any,
+        binding: Any,
+        reason: str,
+    ) -> Dict[str, Any]:
+        """Record whether the decision is interim or final, and whether it is binding.
+
+        This is what the document itself states. What a later decision did to
+        it (stay, challenge, setting aside, supersession) is recorded with
+        ``record_subsequent`` and never here.
+        """
+        key = self._key(org_id, project_id)
+        await self._authorize(current_user, key)
+        record = await self._find(key, decision_id)
+        await self._require_role(current_user, key, str(record["kind"]), "record the character of")
+        if record.get("status") == WITHDRAWN:
+            raise DecisionConflict("This classification was withdrawn")
+        character = _character(finality, binding)
+        before = {"finality": record.get("finality", NOT_STATED), "binding": record.get("binding", NOT_STATED)}
+        if character == before:
+            raise DecisionConflict("The decision is already recorded with this character")
+        why = _text(reason, "Give the paragraph or wording that shows this (at least 10 characters)", 10)
+        update = {**character, "updated_at": _now()}
+        await self.db[DECISIONS].update_one({"_id": record["_id"]}, {"$set": update})
+        record.update(update)
+        await self._history(record, "character_recorded", current_user, why, {"before": before, "after": character})
+        return self._view(record)
+
     async def record_subsequent(
         self,
         current_user: Any,
@@ -550,7 +611,8 @@ DECLARATION_FIELD = "decision_declaration"
 
 
 def declaration_from_upload(
-    *, kind: Any, authority: Any, reference: Any, parties: Any, decision_date: Any, reason: Any
+    *, kind: Any, authority: Any, reference: Any, parties: Any, decision_date: Any, reason: Any,
+    finality: Any = None, binding: Any = None,
 ) -> Optional[Dict[str, Any]]:
     """The upload form's declaration, or None when the uploader declared nothing.
 
@@ -559,7 +621,7 @@ def declaration_from_upload(
     """
     chosen = str(kind or "").strip().lower()
     if not chosen:
-        if any(str(item or "").strip() for item in (authority, reference, decision_date, reason)):
+        if any(str(item or "").strip() for item in (authority, reference, decision_date, reason, finality, binding)):
             raise DecisionError("Choose the kind of decision document, or leave its particulars empty")
         return None
     names: List[str] = []
@@ -572,6 +634,8 @@ def declaration_from_upload(
         "parties": names,
         "decision_date": str(decision_date or "").strip(),
         "reason": str(reason or ""),
+        "finality": str(finality or NOT_STATED),
+        "binding": str(binding or NOT_STATED),
     }
 
 

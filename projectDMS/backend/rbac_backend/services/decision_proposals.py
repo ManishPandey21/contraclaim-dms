@@ -246,6 +246,8 @@ class DecisionProposalService:
         parties: Any,
         decision_date: Any,
         reason: str,
+        finality: Any = None,
+        binding: Any = None,
     ) -> Dict[str, Any]:
         """An authorised administrator confirms; the document is classified, unverified."""
         key = self.decisions._key(org_id, project_id)
@@ -264,6 +266,8 @@ class DecisionProposalService:
             parties=parties,
             decision_date=decision_date,
             reason=reason,
+            finality=finality,
+            binding=binding,
         )
         closed = await self._close(proposal, current_user, CONFIRMED, str(reason).strip(), record["decision_id"])
         return {"proposal": closed, "decision": record}
