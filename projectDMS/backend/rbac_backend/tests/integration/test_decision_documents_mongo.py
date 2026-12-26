@@ -207,7 +207,7 @@ class Env:
 
 
 @asynccontextmanager
-async def _env(monkeypatch, tmp_path: Optional[Path] = None) -> AsyncIterator[Env]:
+async def _env(monkeypatch, tmp_path: Optional[Path] = None, extra_routers: tuple = ()) -> AsyncIterator[Env]:
     from rbac_backend import dependencies as dependencies_module
     from rbac_backend.core import database as database_module
     from rbac_backend.core.config import settings
@@ -222,6 +222,8 @@ async def _env(monkeypatch, tmp_path: Optional[Path] = None) -> AsyncIterator[En
     monkeypatch.setattr(dependencies_module, "_email_service", None, raising=False)
     app = FastAPI()
     app.include_router(decision_documents.router, prefix="/api")
+    for router in extra_routers:
+        app.include_router(router, prefix="/api")
     if tmp_path is not None:
         # The ordinary upload, writing to a folder of this test and scanning nothing.
         uploads = tmp_path / "uploads"
