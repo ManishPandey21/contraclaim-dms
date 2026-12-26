@@ -6,6 +6,7 @@ const decisionsApi = vi.hoisted(() => ({
   listDecisionDocuments: vi.fn(),
   listDecisionProposals: vi.fn(),
   listDecisionPassages: vi.fn(),
+  listPassageCandidates: vi.fn(),
   classifyDecisionDocument: vi.fn(),
   confirmDecisionProposal: vi.fn(),
   dismissDecisionProposal: vi.fn(),
@@ -162,6 +163,46 @@ describe("DecisionDocumentsPage", () => {
       decision_date: "2026-10-02", finality: "not_stated", binding: "not_stated",
       reason: "Determination under Sub-Clause 3.5",
     }));
+  });
+
+  it("offers system proposals as unrecorded suggestions and records one only after a person reviews it", async () => {
+    decisionsApi.listDecisionPassages.mockResolvedValue([]);
+    decisionsApi.listPassageCandidates.mockResolvedValue({
+      decision_id: "d1", detector: "decision_passages.v1", unavailable: null,
+      candidates: [{ passage_kind: "party_submission", text: "The Claimant submits that access was given 140 days late.",
+        page_start: 40, paragraph: "210", attributed_to: "Claimant",
+        proposal: { detector: "decision_passages.v1", rule: "recites_a_party" } }],
+    });
+    decisionsApi.recordDecisionPassage.mockResolvedValue(passage({ status: "recorded_unverified" }));
+    const region = await open();
+    fireEvent.click(within(region).getByRole("button", { name: /Propose passages from the document/ }));
+    const group = await within(region).findByRole("group", { name: "Proposed passages" });
+    expect(within(group).getByText(/A proposal is not a record and has no standing/)).toBeInTheDocument();
+    expect(decisionsApi.recordDecisionPassage).not.toHaveBeenCalled();
+    fireEvent.click(within(group).getByRole("button", { name: "Review and record" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByLabelText("Kind of passage")).toHaveValue("party_submission");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Record passage" }));
+    await waitFor(() => expect(decisionsApi.recordDecisionPassage).toHaveBeenCalledWith("d1", expect.objectContaining({
+      passage_kind: "party_submission", page_start: 40, paragraph: "210", attributed_to: "Claimant",
+      proposal: { detector: "decision_passages.v1", rule: "recites_a_party" },
+    })));
+    await waitFor(() => expect(within(group).queryByRole("button", { name: "Review and record" })).not.toBeInTheDocument());
+  });
+
+  it("shows a failed load as an error and never as an empty list", async () => {
+    decisionsApi.listDecisionDocuments.mockRejectedValue({
+      response: { status: 400, data: { detail: { code: "selection_required", message: "Select a project" } } },
+    });
+    show();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Select a project in the navbar");
+    expect(screen.queryByText(/No decision document has been classified/)).not.toBeInTheDocument();
+  });
+
+  it("says so when nothing has been classified", async () => {
+    decisionsApi.listDecisionDocuments.mockResolvedValue([]);
+    show();
+    expect(await screen.findByText("No decision document has been classified for this project.")).toBeInTheDocument();
   });
 
   it("shows a stayed decision as kept but not relied on", async () => {

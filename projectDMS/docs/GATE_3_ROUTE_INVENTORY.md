@@ -36,10 +36,10 @@ Gate 3's execution plan; it is not a licence to ship a page with no error state.
 ## Counts
 
 - Source: `client/src/routes.tsx`
-- Routes: **100**
-- Authenticated routes: **93**
-- Routes owing an empty state: **64**
-- Routes owing a loading state: **93**
+- Routes: **101**
+- Authenticated routes: **94**
+- Routes owing an empty state: **65**
+- Routes owing a loading state: **94**
 
 ## The inventory
 
@@ -90,6 +90,7 @@ Gate 3's execution plan; it is not a licence to ship a page with no error state.
 | `/contracts/viewer` | GET | yes | `ContractViewerPage` | yes | yes | MISSING - no fault-injection coverage yet |
 | `/contracts/viewer/:id` | GET | yes | `ContractViewerPage` | yes | yes | MISSING - no fault-injection coverage yet |
 | `/dashboard` | GET | yes | `Dashboard` | no | yes | `client/src/pages/__tests__/Dashboard.test.tsx` |
+| `/decision-documents` | GET | yes | `DecisionDocumentsPage` | yes | yes | `client/src/pages/__tests__/DecisionDocumentsPage.test.tsx` |
 | `/documents` | GET | yes | `DocumentsPage` | yes | yes | `client/src/pages/__tests__/DocumentsPage.under-process-guard.test.tsx` |
 | `/documents/summary/:id` | GET | yes | `LetterSummaryPage` | no | yes | `client/src/pages/__tests__/LetterSummaryPage.test.tsx` |
 | `/documentsearch` | GET | yes | `EnhancedDocumentsPage` | yes | yes | MISSING - no fault-injection coverage yet |

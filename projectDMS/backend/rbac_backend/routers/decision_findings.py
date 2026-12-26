@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from ..core.security import CurrentUser, get_current_user
 from ..core.tenant_context import ActiveScope
 from ..services.decision_documents import DecisionDocumentService
-from ..services.decision_findings import DecisionFindingService
+from ..services.decision_findings import ORIGIN_PERSON, ORIGIN_SYSTEM, DecisionFindingService
 from .decision_documents import _ERRORS, _http_error, _scope, active_scope, get_decision_document_service
 
 router = APIRouter(tags=["decision-findings"])
@@ -32,6 +32,11 @@ async def get_decision_finding_service(
     return DecisionFindingService(decisions)
 
 
+class ProposalReference(BaseModel):
+    detector: str = Field(..., min_length=1, max_length=80)
+    rule: str = Field(..., min_length=1, max_length=80)
+
+
 class PassageRequest(BaseModel):
     passage_kind: str = Field(..., pattern=_KIND)
     text: str = Field(..., min_length=10, max_length=20000)
@@ -42,6 +47,9 @@ class PassageRequest(BaseModel):
     outcome: str = Field("not_stated", pattern=_OUTCOME)
     outcome_detail: Optional[str] = Field(None, max_length=2000)
     attributed_to: Optional[str] = Field(None, max_length=300)
+    # Present when the passage began as a candidate the system offered. It
+    # changes nothing but the record of where the passage came from.
+    proposal: Optional[ProposalReference] = None
 
 
 class CorrectionRequest(BaseModel):
@@ -89,6 +97,20 @@ async def list_passages_of_a_decision(
         raise _http_error(exc) from exc
 
 
+@router.get("/decision-documents/{decision_id}/finding-candidates")
+async def propose_passages(
+    decision_id: str,
+    service: DecisionFindingService = Depends(get_decision_finding_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Passages the system noticed in a source-verified decision. Nothing is stored; a candidate has no standing."""
+    try:
+        return await service.candidates(current_user, **_scope(selection), decision_id=decision_id, selection=selection)
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
 @router.post("/decision-documents/{decision_id}/findings", status_code=status.HTTP_201_CREATED)
 async def record_passage(
     decision_id: str,
@@ -99,8 +121,11 @@ async def record_passage(
 ):
     """Record one passage of a source-verified decision. It is unverified until a different person verifies it."""
     try:
+        content = payload.model_dump()
+        proposal = content.pop("proposal")
         return await service.record(
-            current_user, **_scope(selection), decision_id=decision_id, **payload.model_dump()
+            current_user, **_scope(selection), decision_id=decision_id, **content,
+            origin=ORIGIN_SYSTEM if proposal else ORIGIN_PERSON, proposal=proposal,
         )
     except _ERRORS as exc:
         raise _http_error(exc) from exc

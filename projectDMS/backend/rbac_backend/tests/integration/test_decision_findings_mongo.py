@@ -246,3 +246,38 @@ def test_links_stay_in_the_project_and_change_nothing_they_point_to(monkeypatch)
             assert crossed.status_code in (403, 404), crossed.text
 
     _run(scenario)
+
+
+def test_system_proposals_are_read_only_by_the_classifying_role_and_store_nothing(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            unverified = await env.classified(ORDER)
+            early = await env.call("GET", f"{BASE}/{unverified['decision_id']}/finding-candidates")
+            assert early.status_code == 409, early.text
+
+            award = await env.verified(AWARD)
+            url = f"{BASE}/{award['decision_id']}/finding-candidates"
+            for name in ("projectadmin", "staff", "member"):
+                assert (await env.call("GET", url, name)).status_code == 403, name
+            elsewhere = await env.call("GET", url, "otherorgadmin", org=OTHER_ORG, project=OTHER_PROJECT)
+            assert elsewhere.status_code == 404, elsewhere.text
+
+            # The seeded document has no published page evidence: the route says so and guesses nothing.
+            answer = await env.call("GET", url)
+            assert answer.status_code == 200, answer.text
+            body = answer.json()
+            assert body["candidates"] == [] and "not available" in body["unavailable"]
+            assert body["detector"] == "decision_passages.v1"
+            assert await env.db.decision_findings.count_documents({}) == 0
+
+            # A passage recorded from a proposal keeps that origin and is still an unverified reading.
+            made = await _recorded(env, award, proposal={"detector": "decision_passages.v1", "rule": "finds_holds_or_concludes"})
+            assert made["origin"] == "system_proposal" and made["status"] == "recorded_unverified"
+            assert made["standing"]["ai_reliance"] is False
+            own = await env.call("POST", f"{FINDINGS}/{made['finding_id']}/verify", json=NOTE)
+            assert own.status_code == 403, own.text
+            plain = await _recorded(env, award, text="The Tribunal directs the Respondent to pay the sum within 60 days.",
+                                    passage_kind="operative_decision")
+            assert plain["origin"] == "person"
+
+    _run(scenario)

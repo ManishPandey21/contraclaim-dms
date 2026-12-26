@@ -27,6 +27,7 @@ import {
   listDecisionDocuments,
   listDecisionPassages,
   listDecisionProposals,
+  listPassageCandidates,
   recordDecisionCharacter,
   recordDecisionPassage,
   recordSubsequentDecision,
@@ -39,6 +40,7 @@ import {
   type DecisionDocument,
   type DecisionPassage,
   type DecisionProposal,
+  type PassageCandidate,
 } from "@/services/decision-documents-api";
 
 /**
@@ -271,7 +273,10 @@ const passageInput = (values: Record<string, string>) => ({
   attributed_to: optional(values.attributed_to ?? ""),
 });
 
-const passageFields = (passage?: DecisionPassage): Field[] => [
+type PassageDraft = Pick<DecisionPassage, "passage_kind" | "text" | "page_start"> &
+  Partial<Pick<DecisionPassage, "page_end" | "paragraph" | "attributed_to" | "outcome" | "summary">>;
+
+const passageFields = (passage?: PassageDraft): Field[] => [
   { name: "passage_kind", label: "Kind of passage", kind: "select", options: PASSAGE_KINDS, initial: passage?.passage_kind ?? "finding",
     hint: "A recited submission stays the party's position. Only a finding or an operative decision is the authority's own." },
   { name: "text", label: "The passage, in the decision's own words", kind: "textarea", initial: passage?.text },
@@ -297,6 +302,9 @@ const DecisionDocumentsPage: React.FC = () => {
   const [search, setSearch] = useState("");
   const [found, setFound] = useState<DocumentItem[] | null>(null);
   const [searching, setSearching] = useState(false);
+  const [candidates, setCandidates] = useState<PassageCandidate[] | null>(null);
+  const [candidateNote, setCandidateNote] = useState<string | null>(null);
+  const [reading, setReading] = useState(false);
 
   const selected = useMemo(
     () => decisions.find((decision) => decision.decision_id === selectedId) ?? null,
@@ -336,6 +344,23 @@ const DecisionDocumentsPage: React.FC = () => {
   useEffect(() => {
     void loadPassages();
   }, [loadPassages]);
+  useEffect(() => {
+    setCandidates(null);
+    setCandidateNote(null);
+  }, [selectedId]);
+
+  const readCandidates = async (decisionId: string) => {
+    setReading(true);
+    try {
+      const answer = await listPassageCandidates(decisionId);
+      setCandidates(answer.candidates);
+      setCandidateNote(answer.unavailable ?? null);
+    } catch (err) {
+      toast.error(requestErrorText(err, "The document could not be read for proposals.", "decision document"));
+    } finally {
+      setReading(false);
+    }
+  };
 
   const refresh = useCallback(() => {
     void load();
@@ -654,20 +679,63 @@ const DecisionDocumentsPage: React.FC = () => {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-semibold">Passages</h3>
             {selected.status === "source_verified" ? (
-              <Button size="sm" onClick={() => setStep({
-                title: "Record a passage",
-                description: "Copy the passage in the decision's own words and give its page. Another authorised person must verify " +
-                  "it before it can be relied on.",
-                confirm: "Record passage", done: "Recorded. It now needs verifying by another person.",
-                fields: passageFields(),
-                run: (values) => recordDecisionPassage(selected.decision_id, passageInput(values)),
-              })}>Record a passage</Button>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="outline" disabled={reading} onClick={() => void readCandidates(selected.decision_id)}>
+                  {reading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />} Propose passages from the document
+                </Button>
+                <Button size="sm" onClick={() => setStep({
+                  title: "Record a passage",
+                  description: "Copy the passage in the decision's own words and give its page. Another authorised person must " +
+                    "verify it before it can be relied on.",
+                  confirm: "Record passage", done: "Recorded. It now needs verifying by another person.",
+                  fields: passageFields(),
+                  run: (values) => recordDecisionPassage(selected.decision_id, passageInput(values)),
+                })}>Record a passage</Button>
+              </div>
             ) : (
               <p className="text-sm text-muted-foreground">
                 Passages can be recorded once the source is verified and the classification stands.
               </p>
             )}
           </div>
+
+          {candidates && (
+            <div aria-label="Proposed passages" role="group" className="rounded-md border border-amber-200 bg-amber-50 p-3">
+              <h4 className="text-sm font-semibold">Proposed by the system ({candidates.length})</h4>
+              <p className="text-xs text-muted-foreground">
+                Picked out by written rules, not checked by anyone. A proposal is not a record and has no standing. Read
+                each one against the page, correct its kind or wording, then record it. Another person must still verify it.
+              </p>
+              {candidateNote && <p className="mt-2 text-sm">{candidateNote}</p>}
+              {!candidateNote && candidates.length === 0 && (
+                <p className="mt-2 text-sm">Nothing further was picked out. Record passages from the document itself.</p>
+              )}
+              <ul className="mt-2 space-y-2">
+                {candidates.map((candidate, index) => (
+                  <li key={index} className="rounded border bg-white p-2 text-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs text-muted-foreground">
+                        Suggested kind: {label(PASSAGE_KINDS, candidate.passage_kind)} · page {candidate.page_start}
+                        {candidate.paragraph ? `, paragraph ${candidate.paragraph}` : ""}
+                      </span>
+                      <Button size="sm" variant="outline" onClick={() => setStep({
+                        title: "Review and record this passage",
+                        description: "The system suggested this passage and its kind. Check both against the page before recording. " +
+                          "Another authorised person must verify it before it can be relied on.",
+                        confirm: "Record passage", done: "Recorded. It now needs verifying by another person.",
+                        fields: passageFields(candidate),
+                        run: async (values) => {
+                          await recordDecisionPassage(selected.decision_id, { ...passageInput(values), proposal: candidate.proposal });
+                          setCandidates((current) => (current ?? []).filter((item) => item !== candidate));
+                        },
+                      })}>Review and record</Button>
+                    </div>
+                    <p className="mt-1">{candidate.text}</p>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {passages.length === 0 ? (
             <p className="text-sm text-muted-foreground">No passage has been recorded from this decision.</p>

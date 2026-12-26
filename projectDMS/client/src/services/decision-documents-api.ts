@@ -140,6 +140,25 @@ export interface PassageInput {
   outcome?: string;
   outcome_detail?: string | null;
   attributed_to?: string | null;
+  /** Set when the passage began as a candidate the system offered. */
+  proposal?: { detector: string; rule: string } | null;
+}
+
+/** A passage the system noticed. It is not a record and has no standing. */
+export interface PassageCandidate {
+  passage_kind: PassageKind;
+  text: string;
+  page_start: number;
+  paragraph?: string | null;
+  attributed_to?: string | null;
+  proposal: { detector: string; rule: string };
+}
+
+export interface PassageCandidates {
+  decision_id: string;
+  detector: string;
+  candidates: PassageCandidate[];
+  unavailable?: string | null;
 }
 
 const one = <T,>(promise: Promise<{ data: unknown }>) => promise.then(({ data }) => data as T);
@@ -176,6 +195,9 @@ export const listDecisionPassages = (decisionId: string, includeClosed = false) 
   one<DecisionPassage[]>(
     api.get(`/decision-documents/${decisionId}/findings`, { params: { include_closed: includeClosed } }),
   );
+
+export const listPassageCandidates = (decisionId: string) =>
+  one<PassageCandidates>(api.get(`/decision-documents/${decisionId}/finding-candidates`));
 
 export const recordDecisionPassage = (decisionId: string, input: PassageInput) =>
   one<DecisionPassage>(api.post(`/decision-documents/${decisionId}/findings`, input));

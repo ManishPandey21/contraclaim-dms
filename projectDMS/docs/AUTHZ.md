@@ -594,12 +594,18 @@ that may classify that kind of decision (the table above).
 | Route | Beyond the role | Effect |
 |---|---|---|
 | `GET /decision-documents/{id}/findings`, `GET /decision-findings`, `GET /decision-findings/{id}` | none | Passages with their standing; `target_type` + `target_id` lists those linked to one record. |
+| `GET /decision-documents/{id}/finding-candidates` | the role, the decision's source verified, and the caller's own access to the document | Passages picked out of the document's page text by written rules (`services/decision_passage_proposals.py`, `decision_passages.v1`). Nothing is stored and a candidate has no standing; a paragraph reciting a party is offered only as that party's submission. A passage recorded from one carries `origin: system_proposal` and is verified by a different person like any other. |
 | `POST /decision-documents/{id}/findings` | the decision's source is verified; kind, wording, page | `recorded_unverified`. 409 for the same wording twice. Audit `decision_finding.recorded`. |
 | `POST /decision-findings/{id}/verify` | a different person from the one who recorded or last corrected it; note | `verified`. Audit `decision_finding.verified`. |
 | `POST /decision-findings/{id}/correct` | reason | A new revision, `recorded_unverified` again; before and after kept. Audit `decision_finding.corrected`. |
 | `POST /decision-findings/{id}/reject`, `/withdraw` | reason | Kept with its history, never relied on. |
 | `POST /decision-findings/{id}/links` | target in the same project; a clause must be current and authorised; note | A reference to a contract clause, document, claim, chronology event, project event or Key Reply Point. Changes nothing in the record linked to. 404 for a target not held for the project. Audit `decision_finding.link_added`. |
 | `POST /decision-findings/{id}/links/{link_id}/remove` | reason | The history keeps the link. Audit `decision_finding.link_removed`. |
+
+Screen: "Decision Documents" (`client/src/pages/DecisionDocumentsPage.tsx`,
+`/decision-documents`, offered with `dms.document.view`). It offers every step
+and shows the server's answer; it has no control that sets a standing, and it
+shows `standing` and `ai_reliance` exactly as the server computed them.
 
 **The adjudication layer of the graph** (`services/adjudication_graph.py`,
 layer `adjudication` in `services/graph_layers.py`). No route writes it. After

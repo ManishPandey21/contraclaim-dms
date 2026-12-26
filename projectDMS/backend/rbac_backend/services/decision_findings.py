@@ -332,6 +332,44 @@ class DecisionFindingService:
         await self._history(record, "recorded", current_user, None, {"passage_kind": content["passage_kind"]})
         return self._view(record, decision)
 
+    async def candidates(self, current_user: Any, *, org_id: str, project_id: str, decision_id: str,
+                         selection: Any) -> Dict[str, Any]:
+        """Passages the system noticed in a verified decision, for a person to read and record.
+
+        Nothing is stored and a candidate has no standing. The text comes from
+        the document's canonical page evidence, read with the caller's own
+        access to the document. Passages already recorded are left out.
+        """
+        from .canonical_evidence_service import EVIDENCE_PUBLISHED, get_document_canonical_evidence
+        from .decision_passage_proposals import DETECTOR_VERSION, extract_candidates
+
+        key = self.decisions._key(org_id, project_id)
+        await self.decisions._authorize(current_user, key)
+        decision = await self._decision(key, decision_id)
+        await self.decisions._require_role(current_user, key, str(decision["kind"]), "read proposals for")
+        if decision.get("status") != "source_verified":
+            raise DecisionConflict("The source of this decision must be verified before its passages are proposed")
+        evidence = await get_document_canonical_evidence(
+            self.db, str(decision["document_id"]), current_user=current_user, selection=selection,
+            policy=self.decisions.policy_service,
+        )
+        out: Dict[str, Any] = {"decision_id": decision["decision_id"], "document_id": decision["document_id"],
+                               "detector": DETECTOR_VERSION, "candidates": [], "unavailable": None}
+        if evidence.status != EVIDENCE_PUBLISHED or not evidence.pages:
+            out["unavailable"] = ("The page text of this document is not available to read "
+                                  f"(evidence {evidence.status}). Record passages from the document itself.")
+            return out
+        held = {
+            str(row.get("text_sha256"))
+            async for row in self.db[FINDINGS].find({**key, "decision_id": decision["decision_id"]})
+            if row.get("status") != WITHDRAWN
+        }
+        pages = [(page.page_number, evidence.page_text(page.page_number)) for page in evidence.pages
+                 if not page.text_withheld]
+        out["candidates"] = [item for item in extract_candidates(pages) if _digest(item["text"]) not in held]
+        out["canonical_revision"] = evidence.canonical_revision
+        return out
+
     async def verify(self, current_user: Any, *, org_id: str, project_id: str, finding_id: str,
                      note: str) -> Dict[str, Any]:
         """A different person confirms the passage says this, on that page, and is of this kind."""
