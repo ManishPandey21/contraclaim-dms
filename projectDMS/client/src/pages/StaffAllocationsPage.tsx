@@ -37,6 +37,7 @@ import {
 
 const STATE_LABELS: Record<AllocationState, string> = {
   active: "Active",
+  held: "Held for conflict-of-interest review, no access",
   scheduled: "Not started",
   suspended: "Suspended",
   expired: "Expired",
@@ -46,6 +47,7 @@ const STATE_LABELS: Record<AllocationState, string> = {
 
 const STATE_VARIANTS: Record<AllocationState, "success" | "primary" | "warning" | "neutral" | "danger"> = {
   active: "success",
+  held: "warning",
   scheduled: "primary",
   suspended: "warning",
   expired: "neutral",

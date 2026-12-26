@@ -208,9 +208,10 @@ def allocation_state(row: Dict[str, Any], now: Optional[datetime] = None) -> str
     """How a stored allocation stands right now, in the words the screen uses.
 
     ``active`` is the only state that gives access. It mirrors
-    ``ScopeService.active_expert_allocations``: status ``active`` and the present
-    moment inside the dates. ``unreadable_dates`` names a row whose date was
-    stored as text; the access check refuses such a row.
+    ``ScopeService.active_expert_allocations``: status ``active``, the present
+    moment inside the dates, and no conflict-of-interest hold. ``held`` names a
+    row that waits for that review; ``unreadable_dates`` names a row whose date
+    was stored as text. The access check refuses both.
     """
     now = now or datetime.utcnow()
     status = str(row.get("status") or "").strip().lower()
@@ -226,6 +227,8 @@ def allocation_state(row: Dict[str, Any], now: Optional[datetime] = None) -> str
     start, end = as_utc_naive(row.get("start_date")), as_utc_naive(row.get("end_date"))
     if end is not None and end < now:
         return "expired"
+    if (row.get("conflict_review") or {}).get("state") == "held":
+        return "held"
     if start is not None and start > now:
         return "scheduled"
     return "active"

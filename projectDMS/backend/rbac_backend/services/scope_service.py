@@ -199,7 +199,10 @@ class ScopeService:
                     ]
                 }
             )
-        return await db.expert_allocations.find(query).to_list(length=None)
+        rows = await db.expert_allocations.find(query).to_list(length=None)
+        # An allocation held for conflict-of-interest review gives no access
+        # until a Super Admin has approved it (ConflictOfInterestService).
+        return [row for row in rows if (row.get("conflict_review") or {}).get("state") != "held"]
 
     async def has_expert_allocation(
         self,
