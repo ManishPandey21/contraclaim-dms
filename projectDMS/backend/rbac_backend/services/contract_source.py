@@ -22,9 +22,68 @@ upload type can be edited, while it works.
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Optional
+from typing import Any, Dict, Mapping, Optional
 
 CONTRACT_UPLOAD_TYPE = "contract"
+
+#: Mongo clause matching every Document that is NOT a contract upload, with the
+#: same tolerance as ``is_contract_upload`` (any casing or padding). A row with
+#: no ``uploadType`` matches: it is not a contract upload.
+NOT_A_CONTRACT_UPLOAD: Dict[str, Any] = {
+    "uploadType": {"$not": {"$regex": r"^\s*contract\s*$", "$options": "i"}}
+}
+
+
+def is_contract_upload_type(value: Any) -> bool:
+    """True when ``value`` is the contract upload type, any casing or padding."""
+    return str(value or "").strip().lower() == CONTRACT_UPLOAD_TYPE
+
+
+def general_library_only(query: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+    """``query`` restricted to the general Document Library: no contract upload.
+
+    A document uploaded through Contract Upload belongs to the contract library
+    (``/contracts/list``, the clause and Contract Master screens) and never to
+    the Document Library, its search, export, counts or reports. The clause is
+    ANDed with whatever ``query`` already says about ``uploadType``, so a
+    caller-supplied filter can narrow the library but never reopen it to
+    contracts.
+    """
+    restricted = dict(query or {})
+    if "uploadType" not in restricted:
+        restricted.update(NOT_A_CONTRACT_UPLOAD)
+        return restricted
+    restricted["$and"] = [*restricted.get("$and", []), dict(NOT_A_CONTRACT_UPLOAD)]
+    return restricted
+
+
+class GeneralWorkflowContractTypeRefused(ValueError):
+    """A general document workflow tried to set or clear the contract type."""
+
+
+def refuse_contract_type_in_general_workflow(
+    *, stored: Any = None, requested: Any = None, creating: bool = False
+) -> None:
+    """Keep classification a property of the upload page, not of an edit.
+
+    Only Contract Upload creates a contract document. The general upload may
+    not create one, and a metadata edit may neither turn correspondence into a
+    contract nor a contract into correspondence: either would move a document
+    between the two libraries without the contract verification workflow.
+    """
+    if creating:
+        if is_contract_upload_type(requested):
+            raise GeneralWorkflowContractTypeRefused(
+                "Contract documents are uploaded through Contract Upload, not the document upload"
+            )
+        return
+    if requested is None:
+        return
+    if is_contract_upload_type(stored) != is_contract_upload_type(requested):
+        raise GeneralWorkflowContractTypeRefused(
+            "A document cannot be moved between the contract library and the document "
+            "library by editing its type; upload it through the page it belongs to"
+        )
 
 
 class ContractSourceWriteRefused(RuntimeError):
@@ -33,7 +92,7 @@ class ContractSourceWriteRefused(RuntimeError):
 
 def is_contract_upload(document: Optional[Mapping[str, Any]]) -> bool:
     """The upload-type half of the rule; needs no database read."""
-    return str((document or {}).get("uploadType") or "").strip().lower() == CONTRACT_UPLOAD_TYPE
+    return is_contract_upload_type((document or {}).get("uploadType"))
 
 
 async def is_contract_source(

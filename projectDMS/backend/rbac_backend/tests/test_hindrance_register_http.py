@@ -102,6 +102,11 @@ def _condition(value: Any, condition: Any) -> bool:
                 return False
         elif operator == "$options":
             continue
+        elif operator == "$not":
+            # As in Mongo: matches when the inner expression does not, which
+            # includes a document that lacks the field.
+            if _condition(value, expected):
+                return False
         else:
             raise NotImplementedError(f"fake Mongo does not implement {operator}")
     return True
