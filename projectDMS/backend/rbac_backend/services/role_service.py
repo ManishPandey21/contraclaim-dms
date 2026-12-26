@@ -14,6 +14,7 @@ from ..utils.error_handler import RoleError, ValidationError
 from ..utils.audit_logger import AuditLogger
 from .permission_service import begin_authority_change, cancel_authority_change, complete_authority_change
 from ..core.role_reference import legacy_alias_target, normalize_role_key
+from ..utils.search_patterns import literal_pattern
 
 logger = logging.getLogger(__name__)
 
@@ -612,8 +613,8 @@ class RoleService:
             # Search filter
             if filters.get("search"):
                 query["$or"] = [
-                    {"name": {"$regex": filters["search"], "$options": "i"}},
-                    {"description": {"$regex": filters["search"], "$options": "i"}}
+                    {"name": {"$regex": literal_pattern(filters["search"]), "$options": "i"}},
+                    {"description": {"$regex": literal_pattern(filters["search"]), "$options": "i"}}
                 ]
 
             # System role filter

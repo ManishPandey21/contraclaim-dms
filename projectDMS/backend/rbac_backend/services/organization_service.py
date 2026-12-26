@@ -11,6 +11,7 @@ from ..models.organization import Organization
 from ..models.organization import OrganizationCreate, OrganizationUpdate, OrganizationResponse
 from ..utils.error_handler import OrganizationError, ValidationError
 from ..utils.audit_logger import AuditLogger
+from ..utils.search_patterns import literal_pattern
 
 logger = logging.getLogger(__name__)
 
@@ -225,22 +226,22 @@ class OrganizationService:
             search_term = data_filters.get('search')
             if search_term:
                 query['$or'] = [
-                    {'name': {'$regex': search_term, '$options': 'i'}},
-                    {'shortName': {'$regex': search_term, '$options': 'i'}},
-                    {'city': {'$regex': search_term, '$options': 'i'}}
+                    {'name': {'$regex': literal_pattern(search_term), '$options': 'i'}},
+                    {'shortName': {'$regex': literal_pattern(search_term), '$options': 'i'}},
+                    {'city': {'$regex': literal_pattern(search_term), '$options': 'i'}}
                 ]
 
             name_filter = data_filters.get('name')
             if name_filter:
-                query['name'] = {'$regex': name_filter, '$options': 'i'}
+                query['name'] = {'$regex': literal_pattern(name_filter), '$options': 'i'}
 
             city_filter = data_filters.get('city')
             if city_filter:
-                query['city'] = {'$regex': city_filter, '$options': 'i'}
+                query['city'] = {'$regex': literal_pattern(city_filter), '$options': 'i'}
 
             state_filter = data_filters.get('state')
             if state_filter:
-                query['state'] = {'$regex': state_filter, '$options': 'i'}
+                query['state'] = {'$regex': literal_pattern(state_filter), '$options': 'i'}
 
             query['is_active'] = {'$ne': False}
 

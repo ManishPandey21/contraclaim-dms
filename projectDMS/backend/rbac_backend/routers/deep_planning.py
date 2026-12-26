@@ -32,6 +32,7 @@ from ..services.publication_policy import (
     resolve_document_authority,
 )
 from ..utils.error_handler import BaseDomainError
+from ..utils.search_patterns import literal_pattern
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -839,7 +840,7 @@ async def get_enhanced_context(db, letter_id: str, current_user: CurrentUser) ->
             conversation_filter = {
                 "organization_id": letter.get("organization_id"),
                 "project_id": letter.get("project_id"),
-                "subject": {"$regex": letter.get("subject", "") or "", "$options": "i"},
+                "subject": {"$regex": literal_pattern(letter.get("subject", "") or ""), "$options": "i"},
             }
 
         conversation_letters = await db.letters.find(conversation_filter).sort("date", 1).limit(10).to_list(length=10)
@@ -849,7 +850,7 @@ async def get_enhanced_context(db, letter_id: str, current_user: CurrentUser) ->
             "$or": [
                 {"references.documentId": str(letter_id)},
                 {"letterNo": letter.get("letter_no") or letter.get("letterNo")},
-                {"subject": {"$regex": letter.get("subject", "") or "", "$options": "i"}},
+                {"subject": {"$regex": literal_pattern(letter.get("subject", "") or ""), "$options": "i"}},
             ],
             "organization_id": str(letter.get("organization_id", "")),
         }
