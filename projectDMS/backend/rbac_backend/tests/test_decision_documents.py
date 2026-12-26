@@ -321,3 +321,35 @@ async def test_no_step_marks_any_assertion_or_writes_outside_its_own_collections
     svc = DecisionDocumentService(_db())
     await _verified(svc)
     assert set(svc.db.keys()) <= {"documents", module.DECISIONS, module.HISTORY, "organization_memberships"}
+
+
+def test_the_routes_are_mounted_and_the_real_factory_builds_the_service():
+    import asyncio
+
+    from rbac_backend.routers import decision_documents as router_module
+    from rbac_backend.tests.test_route_inventory import _api_routes
+
+    paths = {(tuple(sorted(route.methods)), route.path) for route in _api_routes()}
+    for method, path in [
+        ("GET", "/api/decision-documents"),
+        ("POST", "/api/decision-documents"),
+        ("GET", "/api/decision-documents/{decision_id}"),
+        ("POST", "/api/decision-documents/{decision_id}/verify-source"),
+        ("POST", "/api/decision-documents/{decision_id}/withdraw"),
+        ("POST", "/api/decision-documents/{decision_id}/subsequent"),
+    ]:
+        assert ((method,), path) in paths, (method, path)
+    # The factory itself, not an override: a broken import here would pass
+    # every test that replaces it.
+    service = asyncio.run(router_module.get_decision_document_service(db=_db()))
+    assert isinstance(service, DecisionDocumentService)
+    assert service.policy_service is not None
+
+
+def test_each_refusal_keeps_its_own_status():
+    from rbac_backend.routers.decision_documents import _http_error
+
+    assert _http_error(DecisionNotFound("x")).status_code == 404
+    assert _http_error(DecisionForbidden("x")).status_code == 403
+    assert _http_error(DecisionConflict("x")).status_code == 409
+    assert _http_error(DecisionError("x")).status_code == 422
