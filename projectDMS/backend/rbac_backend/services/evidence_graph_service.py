@@ -201,6 +201,18 @@ class EvidenceGraphService:
 
     async def suggest_link(self, payload: EventLinkCreate, current_user: Any = None) -> Dict[str, Any]:
         self._validate_relation(payload)
+        if not payload.link_group_id:
+            # A new relationship. Three older types state a conclusion and are
+            # no longer used; a revision of an existing relationship keeps the
+            # type it was created with.
+            from .evidence_standing import RETIRED_RELATIONS_FOR_NEW_LINKS
+
+            retired = _enum_value(payload.relation_type)
+            if retired in RETIRED_RELATIONS_FOR_NEW_LINKS:
+                raise EvidenceGraphError(
+                    f"{retired} is no longer used for a new relationship. "
+                    f"Use {RETIRED_RELATIONS_FOR_NEW_LINKS[retired]}."
+                )
         status = payload.status or EventLinkStatus.AI_SUGGESTED
         return await self._append_link_revision(payload, status=status, current_user=current_user)
 
@@ -236,6 +248,16 @@ class EvidenceGraphService:
                 EvidenceEntityType.UNRESOLVED_REFERENCE.value,
             },
             EventRelationType.CAUSES_VARIATION.value: {
+                EvidenceEntityType.VARIATION.value,
+                EvidenceEntityType.UNRESOLVED_REFERENCE.value,
+            },
+            EventRelationType.INDICATES_POTENTIAL_CAUSE_OF_DELAY.value: {
+                EvidenceEntityType.DELAY_EVENT.value,
+                EvidenceEntityType.PROGRAMME_MILESTONE.value,
+                EvidenceEntityType.KEY_DATE.value,
+                EvidenceEntityType.UNRESOLVED_REFERENCE.value,
+            },
+            EventRelationType.INDICATES_POTENTIAL_CAUSE_OF_VARIATION.value: {
                 EvidenceEntityType.VARIATION.value,
                 EvidenceEntityType.UNRESOLVED_REFERENCE.value,
             },
@@ -964,7 +986,7 @@ class EvidenceGraphService:
             (parsed.get("drawing_refs") or [], EventRelationType.REFERS_TO, EvidenceEntityType.DRAWING),
             (parsed.get("payment_refs") or [], EventRelationType.SUPPORTS_MEASUREMENT, EvidenceEntityType.PAYMENT_EVENT),
             (parsed.get("milestone_refs") or [], EventRelationType.AFFECTS, EvidenceEntityType.KEY_DATE),
-            (parsed.get("delay_refs") or [], EventRelationType.CAUSES_DELAY, EvidenceEntityType.UNRESOLVED_REFERENCE),
+            (parsed.get("delay_refs") or [], EventRelationType.INDICATES_POTENTIAL_CAUSE_OF_DELAY, EvidenceEntityType.UNRESOLVED_REFERENCE),
         ]
         for values, relation, target_type in unresolved_sets:
             for value in values:

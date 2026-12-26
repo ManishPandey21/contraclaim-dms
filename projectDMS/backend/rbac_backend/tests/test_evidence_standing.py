@@ -7,6 +7,7 @@ to that person; approval by a second person means reviewed, never established.
 """
 from __future__ import annotations
 
+from datetime import datetime
 from types import SimpleNamespace
 
 from rbac_backend.models.evidence_graph import (
@@ -15,7 +16,11 @@ from rbac_backend.models.evidence_graph import (
     EventRelationType,
     EvidenceEntityType,
 )
+import pytest
+
+from rbac_backend.services.evidence_graph_service import EvidenceGraphError
 from rbac_backend.services.evidence_standing import (
+    RETIRED_RELATIONS_FOR_NEW_LINKS,
     ASSESSMENT_STANDINGS,
     Standing,
     classify_link,
@@ -157,7 +162,7 @@ async def test_downstream_links_carry_standing_and_store_nothing():
             source_id="evt-1",
             target_type=EvidenceEntityType.DELAY_EVENT,
             target_id="delay-1",
-            relation_type=EventRelationType.CAUSES_DELAY,
+            relation_type=EventRelationType.INDICATES_POTENTIAL_CAUSE_OF_DELAY,
         ),
         current_user=asha,
     )
@@ -186,7 +191,7 @@ async def test_standing_report_counts_and_changes_nothing():
             source_id="evt-1",
             target_type=EvidenceEntityType.DELAY_EVENT,
             target_id="delay-1",
-            relation_type=EventRelationType.CAUSES_DELAY,
+            relation_type=EventRelationType.INDICATES_POTENTIAL_CAUSE_OF_DELAY,
         ),
         current_user=asha,
     )
@@ -200,3 +205,58 @@ async def test_standing_report_counts_and_changes_nothing():
     assert report["stored_as_verified_or_approved_without_independent_review"] == 1
     assert report["records_changed"] == 0
     assert svc.db.event_links.docs == stored_before
+
+
+@pytest.mark.parametrize("retired,replacement", sorted(RETIRED_RELATIONS_FOR_NEW_LINKS.items()))
+async def test_retired_types_are_refused_for_a_new_relationship(retired, replacement):
+    svc = _svc()
+    target = EvidenceEntityType.VARIATION if "variation" in retired else EvidenceEntityType.DELAY_EVENT
+    payload = dict(
+        organization_id="org-A",
+        project_id="proj-A",
+        source_type=EvidenceEntityType.PROJECT_EVENT,
+        source_id="evt-1",
+        target_type=target,
+        target_id="t-1",
+    )
+    with pytest.raises(EvidenceGraphError, match=replacement):
+        await svc.suggest_link(
+            EventLinkCreate(relation_type=EventRelationType(retired), **payload),
+            current_user=SimpleNamespace(id="asha"),
+        )
+    assert svc.db.event_links.docs == {}
+    created = await svc.suggest_link(
+        EventLinkCreate(relation_type=EventRelationType(replacement), **payload),
+        current_user=SimpleNamespace(id="asha"),
+    )
+    assert classify_link(created)["standing"] == "human_generated_assessment"
+
+
+async def test_an_existing_relationship_keeps_its_original_type_through_review():
+    svc = _svc()
+    stored = {
+        "_id": "old-1",
+        "link_group_id": "g-old",
+        "revision": 1,
+        "organization_id": "org-A",
+        "project_id": "proj-A",
+        "source_type": "project_event",
+        "source_id": "evt-1",
+        "target_type": "delay_event",
+        "target_id": "delay-1",
+        "relation_type": "causes_delay",
+        "status": "ai_suggested",
+        "created_by": "asha",
+        "created_at": datetime(2026, 12, 1),
+        "metadata": {},
+    }
+    svc.db.event_links.docs["old-1"] = dict(stored)
+
+    approved = await svc.approve_link("g-old", SimpleNamespace(id="ravi"))
+
+    assert approved["relation_type"] == "causes_delay"
+    assert svc.db.event_links.docs["old-1"] == stored
+    rows = await svc.downstream_links({"organization_id": "org-A"})
+    assert rows[0]["relation_type"] == "causes_delay"
+    assert rows[0]["standing"]["standing"] == "reviewer_approved_assessment"
+    assert rows[0]["standing"]["established"] is False

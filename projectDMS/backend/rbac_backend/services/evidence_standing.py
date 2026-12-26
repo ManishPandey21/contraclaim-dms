@@ -23,6 +23,7 @@ __all__ = [
     "ASSESSMENT_FLAG",
     "ASSESSMENT_RELATIONS",
     "ASSESSMENT_STANDINGS",
+    "RETIRED_RELATIONS_FOR_NEW_LINKS",
     "Standing",
     "classify_link",
     "is_assessment",
@@ -66,8 +67,21 @@ ASSESSMENT_RELATIONS = frozenset(
         "supports_measurement",
         "affects",
         "supersedes",
+        "indicates_potential_cause_of_delay",
+        "indicates_potential_cause_of_variation",
+        "indicates_potential_breach",
     }
 )
+
+#: Owner's decision of 26 Dec 2026: these three are no longer used for a new
+#: relationship; the neutral wording on the right replaces each. Relationships
+#: already stored keep their original type, history and approvals, and are read
+#: as attributed assessments.
+RETIRED_RELATIONS_FOR_NEW_LINKS = {
+    "causes_delay": "indicates_potential_cause_of_delay",
+    "causes_variation": "indicates_potential_cause_of_variation",
+    "records_default": "indicates_potential_breach",
+}
 
 _DECIDED = frozenset({"user_verified", "approved"})
 

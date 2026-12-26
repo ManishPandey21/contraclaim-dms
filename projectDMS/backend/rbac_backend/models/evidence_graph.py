@@ -68,8 +68,14 @@ class EventRelationType(str, Enum):
     RECORDS_DEFAULT = "records_default"
     SEEKS_INFORMATION = "seeks_information"
     ISSUED_THROUGH = "issued_through"
+    # Kept so existing relationships read as they were written. Not offered for
+    # new relationships since the owner's decision of 26 Dec 2026: see
+    # RETIRED_RELATIONS_FOR_NEW_LINKS in services/evidence_standing.py.
     CAUSES_DELAY = "causes_delay"
     CAUSES_VARIATION = "causes_variation"
+    INDICATES_POTENTIAL_CAUSE_OF_DELAY = "indicates_potential_cause_of_delay"
+    INDICATES_POTENTIAL_CAUSE_OF_VARIATION = "indicates_potential_cause_of_variation"
+    INDICATES_POTENTIAL_BREACH = "indicates_potential_breach"
     CLARIFIES_SCOPE = "clarifies_scope"
     SUPPORTS_MEASUREMENT = "supports_measurement"
     AFFECTS = "affects"

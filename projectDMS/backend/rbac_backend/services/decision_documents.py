@@ -67,10 +67,9 @@ KINDS = frozenset(KIND_LABELS)
 
 SUPER_ADMIN, ORG_ADMIN, PROJECT_ADMIN = "super_admin", "organisation_admin", "project_admin"
 
-#: Who may classify, and who may verify the source of, each kind. One setting,
-#: so a change of the owner's decision is one line. Awards, judgments and
-#: orders: owner's decision of 26 Dec 2026. Settlements and determinations
-#: follow the recommendation put to him the same day and are his to change.
+#: Who may classify, and who may verify the source of, each kind: the owner's
+#: decision of 26 Dec 2026 ("Final Governance Decisions", section 4), always
+#: inside the person's own organisation and project scope. One setting.
 CLASSIFIER_ROLES: Dict[str, FrozenSet[str]] = {
     ARBITRAL_AWARD: frozenset({SUPER_ADMIN, ORG_ADMIN}),
     COURT_JUDGMENT: frozenset({SUPER_ADMIN, ORG_ADMIN}),
