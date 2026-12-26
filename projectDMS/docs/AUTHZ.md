@@ -351,13 +351,87 @@ service roles `approver`, `contract_expert` and `contract_manager` imply no
 permission: an allocation in one of them grants only what it names (the older
 `drafter` / `reviewer` / `senior_reviewer` / `drafting_manager` keep their implied
 reading only for a row with an empty permission list, which this writer no
-longer creates). The listing's `state` (`active`, `scheduled`, `suspended`,
+longer creates). The listing's `state` (`active`, `held`, `scheduled`, `suspended`,
 `expired`, `revoked`) describes a row to a person; `ScopeService` alone decides
 access. Each write emits an `expert_allocation.*` audit event with the row before
 and after, and the history route reads those events back.
 
 Separation of drafter, reviewer and approver is enforced per letter by the
 approval chain (`test_letter_bench_approval_sod_mongo.py`), not by the allocation.
+
+### Represented party of a project
+
+`project_engagements` holds one record per organisation and project record: the
+contractual party that organisation's work on the project is done for
+(`contractor`, `employer`, `engineer`, `subcontractor`, `other`), its name, whether
+the organisation is that party or advises it, the capacity in which it acts, and
+the usual author and recipient of its correspondence. It is stated by a person.
+Nothing derives it from a job title, an organisation's name or a role, and an
+unset record reads `state: "not_set"` with every field null. An allocation of
+ContraClaim Staff has no record of its own: staff working in a project's records
+work for the party that project's record names.
+
+**It is not authorization.** No gate, scope query or allocation reads it, and it
+is kept outside both knowledge graphs. `EngagementService.context` assembles it,
+for an account the route has already authorised, for analysis and drafting to read.
+
+| Route (`/api/engagements…`) | Gate |
+|---|---|
+| `GET /represented-party`, `GET /context`, `GET /represented-party/history` | `dms.document.view` for the organisation and project: whoever may view the project's documents (a member, or staff whose live allocation names that permission) |
+| `PUT /represented-party` | role `orgadmin` or Super Admin (`engagement_service.SETTER_ROLE_KEYS`), then `dms.project.manage` for the organisation and project. A change to a set record needs a reason and is refused against a stale revision |
+
+Each setting and change emits `engagement.represented_party_set` /
+`engagement.represented_party_changed` with the record before and after.
+
+### Conflict-of-interest hold on allocations
+
+`ConflictOfInterestService` looks, before an allocation is stored as live and
+again when a suspended one is resumed, for another standing allocation of the
+same person on a record of the **same real project** whose represented party
+**may oppose**. If it finds one the allocation is stored with
+`conflict_review.state = "held"`; `ScopeService.active_expert_allocations` (the
+one reader behind every staff access decision) excludes a held row, so it gives
+no access, appears in no navbar scope and reads `state: "held"` on the screen.
+Suspending and resuming it does not lift the hold.
+
+* *Same real project.* A project record belongs to one organisation, so two
+  clients on one real project hold two records with different ids; a check on
+  project id alone can find nothing. Records are the same real project when a
+  Super Admin has linked them (`real_project_links`, relation
+  `same_real_project`, links chain), or when they carry an identical contract
+  code (`contract_master.contract_code`) or project code (`projects.projectCode`),
+  compared on letters and digits only and ignored under four characters. A code
+  match is a reason to look: a `not_the_same_project` link silences it for that pair.
+* *May oppose.* The represented parties differ, or either is not set.
+* *Organisation-wide allocations* are compared on every active project of the
+  organisation, at the time of the check.
+* *Already live.* A conflict that appears later (a link is made, a party is set
+  or changed, `POST /conflict-of-interest/reassess`) on an allocation already
+  at work is recorded as `flagged`: a review is opened and access is left as it
+  is (`HOLD_ALLOCATIONS_ALREADY_LIVE = False`). The newer of the two allocations
+  carries the review.
+
+The review belongs to a Super Admin (`REVIEWER_ROLE_KEYS`), never the person
+concerned. Both decisions need a written reason; approval also needs the
+confidentiality safeguards and the clients' consent. Approval releases the hold
+for those two records and those parties only, and is stored with the notice that
+it overrides no confidentiality obligation and gives no access to another
+client's information. Rejection revokes the allocation. Revoking a held
+allocation withdraws its review.
+
+**Confidentiality of the hold itself.** A conflict names two clients to each
+other. Its basis is stored in `conflict_reviews`, not on the allocation; the
+allocation routes return only `conflict_review: {state, raised_at, decided_at}`;
+`conflict_of_interest.*` audit events carry no organisation, and the
+`expert_allocation.revoked` event of a rejection says only that the review was
+not approved. Setting a represented party reports nothing about any review.
+
+| Route (`/api/conflict-of-interest…`) | Gate |
+|---|---|
+| `GET /reviews`, `GET /reviews/{id}`, `GET /project-links` | Super Admin |
+| `POST /reviews/{id}/decision`, `POST /project-links`, `POST /project-links/{id}/remove`, `POST /reassess` | Super Admin, then step-up `conflict_of_interest.review` |
+
+`tests/integration/test_letter_bench_staff_allocation_mongo.py` pins both sections.
 An allocation that names more than one stage-signing permission is accepted and
 reported (`stage_signing_conflict`) so the administrator sees it. The Letter
 Bench rollout settings (canary organisation, project and users) are untouched: an

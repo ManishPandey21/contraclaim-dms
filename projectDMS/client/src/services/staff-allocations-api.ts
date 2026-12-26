@@ -10,6 +10,7 @@ export const ALLOCATION_STEP_UP_ACTION = "expert_allocation.manage";
 
 export type AllocationState =
   | "active"
+  | "held"
   | "scheduled"
   | "suspended"
   | "expired"

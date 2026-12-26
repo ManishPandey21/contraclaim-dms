@@ -33,6 +33,7 @@ from .allocation_catalogue import (
     role_catalogue,
     stage_signing_conflict,
 )
+from .conflict_of_interest_service import ConflictOfInterestService, public_conflict_state
 
 #: Statuses an administrator may set. ``expired`` is read from the end date.
 SETTABLE_STATUSES = {"active", "inactive", "revoked"}
@@ -153,6 +154,9 @@ class AllocationService:
             item["project_name"] = str(project.get("name") or "") if project else None
             item["covers"] = "project" if item["project_id"] else "organization"
             item["stage_signing_conflict"] = stage_signing_conflict(list(row.get("permissions_granted") or []))
+            # Only that a review exists and how it stands. Its basis names
+            # another client and is read by the reviewer alone.
+            item["conflict_review"] = public_conflict_state(row)
             described.append(_jsonable(item))
         return described
 
@@ -262,7 +266,7 @@ class AllocationService:
             "organizations": organizations,
             "roles": role_catalogue(),
             "permissions": permission_catalogue(),
-            "states": ["active", "scheduled", "suspended", "expired", "revoked", "unreadable_dates"],
+            "states": ["active", "held", "scheduled", "suspended", "expired", "revoked", "unreadable_dates"],
         }
 
     async def history(self, allocation_id: str) -> List[Dict[str, Any]]:
@@ -416,7 +420,19 @@ class AllocationService:
 
         actor_id = getattr(current_user, "id", None)
         doc.update({"created_by": actor_id, "updated_by": actor_id, "created_at": now, "updated_at": now})
+        # Looked for before the row exists, so an allocation that conflicts with
+        # another engagement of the same person is never live, even for a moment.
+        conflicts = ConflictOfInterestService(db)
+        basis = await conflicts.assess(doc) if doc["status"] == "active" else []
+        if basis:
+            doc["conflict_review"] = {"state": "held", "raised_at": now}
         result = await db.expert_allocations.insert_one(doc)
+        if basis:
+            stub = await conflicts.open_review(
+                allocation_id=str(result.inserted_id), staff_id=doc["expert_user_id"], basis=basis,
+                effect="held", trigger="allocation_created", actor_id=actor_id,
+            )
+            await db.expert_allocations.update_one({"_id": result.inserted_id}, {"$set": {"conflict_review": stub}})
         saved = await db.expert_allocations.find_one({"_id": result.inserted_id})
         await self.audit_service.emit(
             action="expert_allocation.created",
@@ -491,9 +507,29 @@ class AllocationService:
             # Resuming, or moving a scope field, must not create a second standing row.
             await self._refuse_duplicate(db, merged, ignore_id=before["_id"])
 
+        conflicts = ConflictOfInterestService(db)
+        review_state = (before.get("conflict_review") or {}).get("state")
+        merged_row = {**before, **update_doc}
+        was_standing = allocation_state(before) in {"active", "scheduled", "held"}
+        will_stand = allocation_state(merged_row) in {"active", "scheduled"}
+        if will_stand and not was_standing and review_state not in {"held", "flagged"}:
+            # Resuming an allocation, or giving an ended one new dates, puts it
+            # back to work: it is checked as a new one is.
+            basis = await conflicts.assess(merged_row)
+            if basis:
+                update_doc["conflict_review"] = await conflicts.open_review(
+                    allocation_id=str(before["_id"]), staff_id=str(before.get("expert_user_id")), basis=basis,
+                    effect="held", trigger="allocation_resumed", actor_id=actor_id,
+                )
+
         update_doc["updated_at"] = now
         update_doc["updated_by"] = actor_id
         await db.expert_allocations.update_one({"_id": before["_id"]}, {"$set": update_doc})
+        if new_status == "revoked" and review_state in {"held", "flagged"}:
+            await conflicts.withdraw_for(str(before["_id"]), actor_id=actor_id, reason="The allocation was revoked")
+            await db.expert_allocations.update_one(
+                {"_id": before["_id"]}, {"$set": {"conflict_review.state": "withdrawn", "conflict_review.decided_at": now}}
+            )
         saved = await db.expert_allocations.find_one({"_id": before["_id"]})
         await self.audit_service.emit(
             action=action,
