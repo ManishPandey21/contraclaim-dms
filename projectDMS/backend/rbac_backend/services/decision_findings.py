@@ -58,6 +58,7 @@ from .decision_documents import (
     DecisionNotFound,
     _plain,
     _text,
+    publish_adjudication,
     reliance_eligible,
 )
 
@@ -361,6 +362,7 @@ class DecisionFindingService:
         await self.db[FINDINGS].update_one({"_id": record["_id"]}, {"$set": update})
         record.update(update)
         await self._history(record, "verified", current_user, why)
+        await publish_adjudication(self.db, key, [record["decision_id"]])
         return self._view(record, decision)
 
     async def reject(self, current_user: Any, *, org_id: str, project_id: str, finding_id: str,
@@ -390,6 +392,7 @@ class DecisionFindingService:
         await self.db[FINDINGS].update_one({"_id": record["_id"]}, {"$set": update})
         record.update(update)
         await self._history(record, status, current_user, why)
+        await publish_adjudication(self.db, key, [record["decision_id"]])
         return self._view(record, decision)
 
     async def correct(
@@ -431,6 +434,7 @@ class DecisionFindingService:
         await self.db[FINDINGS].update_one({"_id": record["_id"]}, {"$set": update})
         record.update(update)
         await self._history(record, "corrected", current_user, why, {"before": _plain(before), "after": _plain(content)})
+        await publish_adjudication(self.db, key, [record["decision_id"]])
         return self._view(record, decision)
 
     # ------------------------------------------------------------------ #
@@ -532,6 +536,7 @@ class DecisionFindingService:
         record["links"] = links
         await self._history(record, "link_added", current_user, why,
                             {"link_id": link["link_id"], "target_type": target_type, "target_id": str(target_id)})
+        await publish_adjudication(self.db, key, [record["decision_id"]])
         return self._view(record, decision)
 
     async def remove_link(self, current_user: Any, *, org_id: str, project_id: str, finding_id: str,
@@ -550,6 +555,7 @@ class DecisionFindingService:
         await self.db[FINDINGS].update_one({"_id": record["_id"]}, {"$set": {"links": kept, "updated_at": _now()}})
         record["links"] = kept
         await self._history(record, "link_removed", current_user, why, {"link": _plain(removed)})
+        await publish_adjudication(self.db, key, [record["decision_id"]])
         return self._view(record, decision)
 
     # ------------------------------------------------------------------ #

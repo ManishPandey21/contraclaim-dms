@@ -189,6 +189,13 @@ def reliance_eligible(record: Optional[Mapping[str, Any]]) -> bool:
     )
 
 
+async def publish_adjudication(db: Any, key: Mapping[str, str], decision_ids: Sequence[Any]) -> str:
+    """Bring the adjudication layer of the graph in step with the records. Never raises."""
+    from .adjudication_graph import reconcile_decisions
+
+    return await reconcile_decisions(db, key["organization_id"], key["project_id"], decision_ids)
+
+
 class DecisionDocumentService:
     def __init__(self, db: Any, policy_service: Any = None) -> None:
         self.db = db
@@ -483,6 +490,7 @@ class DecisionDocumentService:
         await self.db[DECISIONS].update_one({"_id": record["_id"]}, {"$set": update})
         record.update(update)
         await self._history(record, "source_verified", current_user, why, {"method": method})
+        await publish_adjudication(self.db, key, [record["decision_id"]])
         return self._view(record)
 
     async def withdraw(self, current_user: Any, *, org_id: str, project_id: str, decision_id: str,
@@ -505,6 +513,7 @@ class DecisionDocumentService:
         await self.db[DECISIONS].update_one({"_id": record["_id"]}, {"$set": update})
         record.update(update)
         await self._history(record, "withdrawn", current_user, why)
+        await publish_adjudication(self.db, key, [record["decision_id"]])
         return self._view(record)
 
     async def record_character(
@@ -539,6 +548,7 @@ class DecisionDocumentService:
         await self.db[DECISIONS].update_one({"_id": record["_id"]}, {"$set": update})
         record.update(update)
         await self._history(record, "character_recorded", current_user, why, {"before": before, "after": character})
+        await publish_adjudication(self.db, key, [record["decision_id"]])
         return self._view(record)
 
     async def record_subsequent(
@@ -582,6 +592,7 @@ class DecisionDocumentService:
         await self.db[DECISIONS].update_one({"_id": record["_id"]}, {"$set": update})
         record.update(update)
         await self._history(record, f"subsequent_{effect}", current_user, why, {"by_decision_id": entry["by_decision_id"]})
+        await publish_adjudication(self.db, key, [later["decision_id"], record["decision_id"]])
         return self._view(record)
 
     # ------------------------------------------------------------------ #

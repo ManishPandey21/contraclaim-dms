@@ -601,6 +601,22 @@ that may classify that kind of decision (the table above).
 | `POST /decision-findings/{id}/links` | target in the same project; a clause must be current and authorised; note | A reference to a contract clause, document, claim, chronology event, project event or Key Reply Point. Changes nothing in the record linked to. 404 for a target not held for the project. Audit `decision_finding.link_added`. |
 | `POST /decision-findings/{id}/links/{link_id}/remove` | reason | The history keeps the link. Audit `decision_finding.link_removed`. |
 
+**The adjudication layer of the graph** (`services/adjudication_graph.py`,
+layer `adjudication` in `services/graph_layers.py`). No route writes it. After
+every change above, and after a decision's source is verified, its character
+or a later decision is recorded, or it is withdrawn, the decision's part of
+the graph is replaced from the records: a `Decision` node only while the
+source is verified and the classification stands, a `DecisionPassage` node
+only for a verified passage (with its kind, standing, `is_finding` and
+`ai_reliance` as computed then), `FOUND_IN`, `AFFECTED_BY` (stay, challenge,
+modification, superseding, upholding) and `APPLIES` to a clause the authority
+graph publishes. The layer fence refuses this writer any label or relationship
+of the contract or correspondence layers, and refuses theirs to it; `APPLIES`
+only attaches an edge to an existing clause node. Links to documents, claims,
+events and Key Reply Points are carried as properties. A graph that is off or
+failing never stops the record (the outcome is logged). Existing records are
+not published retrospectively: there is no backfill.
+
 #### Governing the order of priority once it is recorded
 
 Service `services/contract_clause/precedence_governance.py`, routes
