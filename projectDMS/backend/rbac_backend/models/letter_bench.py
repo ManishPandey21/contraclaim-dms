@@ -421,3 +421,6 @@ class BenchResponse(BaseModel):
 class BenchAvailability(BaseModel):
     enabled: bool
     rollout_mode: str
+    # Off only because no organisation is selected: the caller works in one
+    # where the Bench is on for them.
+    select_organization: bool = False

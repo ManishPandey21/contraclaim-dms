@@ -249,7 +249,24 @@ class LetterBenchService:
                 allowed = {str(row.get("_id") or "") for row in allocated.get("organizations", [])}
                 if str(organization_id) not in allowed:
                     organization_id = own
-        return bench_rollout(organization_id or own, self.config, user_id=_user_id(current_user))
+        answer = bench_rollout(organization_id or own, self.config, user_id=_user_id(current_user))
+        if not answer.enabled and not organization_id and not own:
+            answer.select_organization = await self._on_in_a_selectable_organisation(current_user)
+        return answer
+
+    async def _on_in_a_selectable_organisation(self, current_user: Any) -> bool:
+        """Whether selecting an organisation would switch the Bench on for the caller.
+
+        Judged only over organisations the caller may already select, so the
+        canary allow-list still cannot be probed."""
+        scope_service = self.drafts.policy_service.scope_service
+        if scope_service.is_superadmin(current_user):
+            candidates = _allow_list(self.config, "LETTER_BENCH_CANARY_TENANT_IDS")
+        else:
+            allocated = await scope_service.staff_navigation_scope(current_user)
+            candidates = {str(row.get("_id") or "") for row in allocated.get("organizations", [])}
+        user_id = _user_id(current_user)
+        return any(bench_rollout(candidate, self.config, user_id=user_id).enabled for candidate in candidates)
 
     def ensure_enabled(self, tenant_id: Optional[str], current_user: Any, project_id: Optional[str]) -> None:
         """Every Bench read and write passes here with the letter's own
