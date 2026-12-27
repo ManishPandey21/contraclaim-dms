@@ -32,7 +32,7 @@ from .store import (
     REVISIONS,
     RegisterError,
     RegisterStore,
-    authorised_clause_keys,
+    authorised_clauses,
 )
 
 __all__ = ["EventRegisterService", "RegisterNotFound"]
@@ -164,13 +164,20 @@ class EventRegisterService:
     # ------------------------------------------------------------------ #
     async def _entries(self, key: Mapping[str, str]) -> List[Dict[str, Any]]:
         rows = await self._rows(PROVISION_ENTRIES, {**key, "state": RecordState.ACTIVE.value}, sort=[("clause_no", 1)])
-        standing_keys = await authorised_clause_keys(
-            self.db, key["organization_id"], key["project_id"], {str(row.get("source_document_id") or "") for row in rows}
-        )
+        wanted: Dict[str, set] = {}
         for row in rows:
-            current = row.get("clause_key") in standing_keys
+            wanted.setdefault(str(row.get("source_document_id") or ""), set()).add(str(row.get("clause_no") or ""))
+        standing_now = await authorised_clauses(self.db, key["organization_id"], key["project_id"], wanted)
+        for row in rows:
+            fingerprint = standing_now.get(str(row.get("clause_key")))
+            current = fingerprint is not None
+            # Authorised again after a correction or an amendment: same key, different wording.
+            unchanged = current and (not row.get("verified_clause_fingerprint")
+                                     or row.get("verified_clause_fingerprint") == fingerprint)
+            verified = row.get("review_state") == "verified"
             row["clause_current_and_authorised"] = current
-            row["readable_for_reliance"] = lifecycle.provision_readable_for_reliance(row, current)
+            row["clause_changed_since_verification"] = bool(current and verified and not unchanged)
+            row["readable_for_reliance"] = lifecycle.provision_readable_for_reliance(row, bool(current and unchanged))
             row["withheld"] = not row["readable_for_reliance"]
         return rows
 

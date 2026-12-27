@@ -46,6 +46,7 @@ __all__ = [
     "RegisterError",
     "RegisterStore",
     "authorised_clause_keys",
+    "authorised_clauses",
     "snapshot_digest",
 ]
 
@@ -141,26 +142,47 @@ def snapshot_digest(members: Iterable[Mapping[str, Any]]) -> str:
     return hashlib.sha256(json.dumps(rows, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-async def authorised_clause_keys(db: Any, organization_id: str, project_id: str, document_ids: Iterable[str]) -> Set[str]:
-    """Keys of the clauses that are current and authorised, for the given contract documents.
+def _item_clause_numbers(item: Mapping[str, Any]) -> Set[str]:
+    numbers = {str(item.get("base_clause_no") or "")}
+    for group in ("targets", "further_effects"):
+        numbers.update(str(target.get("base_clause_no") or "") for target in item.get(group) or [])
+    return {number for number in numbers if number}
 
-    Uses the authority graph's own rule (``build_authority_graph``), so a
-    provision entry stands exactly while its clause is published there.
+
+async def authorised_clauses(db: Any, organization_id: str, project_id: str,
+                             wanted: Mapping[str, Iterable[str]]) -> Dict[str, str]:
+    """The clauses that are current and authorised, each with a fingerprint of what it says now.
+
+    ``wanted`` maps a contract document to the clause numbers asked about, so a
+    read loads those clauses and not the whole volume. Whether a clause stands
+    is the authority graph's own rule (``build_authority_graph``). The
+    fingerprint covers the wording and revision of every authorised part of
+    the clause and every verified Special Conditions item that names its
+    number: a clause that is corrected or amended and then authorised again
+    keeps its key but not its fingerprint, so an entry verified against the
+    earlier wording is withheld until a person looks at it again.
     """
     from ..contract_clause import authority_graph
     from ..publication_policy import blocked_document_ids
 
-    keys: Set[str] = set()
-    wanted = sorted({str(item) for item in document_ids if item})
-    if not wanted:
-        return keys
-    blocked = {str(item) for item in await blocked_document_ids(db, wanted)}
-    for document_id in wanted:
+    found: Dict[str, str] = {}
+    documents = {str(doc): sorted({str(n) for n in numbers if n}) for doc, numbers in wanted.items() if doc}
+    documents = {doc: numbers for doc, numbers in documents.items() if numbers}
+    if not documents:
+        return found
+    blocked = {str(item) for item in await blocked_document_ids(db, sorted(documents))}
+    items = [
+        item async for item in db[authority_graph.MODIFICATIONS].find(
+            {"org_id": organization_id, "project_id": project_id, "verified": True}
+        )
+    ]
+    for document_id, numbers in documents.items():
         if document_id in blocked:
             continue
         rows = [
             row async for row in db[authority_graph.CLAUSES].find(
-                {"document_id": document_id, "org_id": organization_id, "project_id": project_id}
+                {"document_id": document_id, "org_id": organization_id, "project_id": project_id,
+                 "clause_no": {"$in": numbers}}
             )
         ]
         if not rows:
@@ -170,8 +192,28 @@ async def authorised_clause_keys(db: Any, organization_id: str, project_id: str,
              "contract_id": rows[0].get("contract_id"), "document_title": rows[0].get("document_title")},
             rows,
         )
-        keys.update(graph.keys("Clause"))
-    return keys
+        for (label, key), props in graph.nodes.items():
+            if label != "Clause":
+                continue
+            uids = {str(uid) for uid in props.get("clause_uids") or []}
+            parts = sorted(
+                (str(row.get("clause_uid")), str(row.get("checksum") or ""), str(row.get("record_revision") or 0),
+                 str(row.get("authorised_at") or row.get("verified_at") or ""))
+                for row in rows if str(row.get("clause_uid")) in uids
+            )
+            amending = sorted(
+                (str(item.get("modification_id")), str(item.get("record_revision") or 0))
+                for item in items if str(props.get("clause_no")) in _item_clause_numbers(item)
+            )
+            found[key] = hashlib.sha256(
+                json.dumps([parts, amending], separators=(",", ":")).encode("utf-8")
+            ).hexdigest()
+    return found
+
+
+async def authorised_clause_keys(db: Any, organization_id: str, project_id: str,
+                                 wanted: Mapping[str, Iterable[str]]) -> Set[str]:
+    return set(await authorised_clauses(db, organization_id, project_id, wanted))
 
 
 class RegisterStore:
@@ -278,8 +320,19 @@ class RegisterStore:
         if not updated.modified_count:
             raise RegisterConflict("The event changed while it was being merged; read it again")
         # Developments are re-pointed, not copied; each keeps its own identifier and review.
+        # Where both events held the same statement, the target keeps its own
+        # development and the absorbed one is kept as superseded, not moved.
+        held = {
+            row["assertion_id"]
+            async for row in self.db[DEVELOPMENTS].find({**key, "event_uuid": into_uuid, "assertion_id": {"$ne": None}})
+        }
+        if held:
+            await self.db[DEVELOPMENTS].update_many(
+                {**key, "event_uuid": absorbed_uuid, "assertion_id": {"$in": sorted(held)}},
+                {"$set": {"state": RecordState.SUPERSEDED.value, "superseded_at": now, "updated_at": now}},
+            )
         await self.db[DEVELOPMENTS].update_many(
-            {**key, "event_uuid": absorbed_uuid},
+            {**key, "event_uuid": absorbed_uuid, "state": {"$ne": RecordState.SUPERSEDED.value}},
             {"$set": {"event_uuid": into_uuid, "merged_from_event_uuid": absorbed_uuid, "updated_at": now}},
         )
         await self._revise(key, "event", absorbed_uuid, revision, "merged", actor_id=actor_id,
@@ -353,6 +406,8 @@ class RegisterStore:
         """Record that a person compared a record with its source; ``verify`` is the second, different person."""
         if not actor_id:
             raise RegisterError("A review is made by a named person")
+        if collection == PROVISION_ENTRIES:
+            raise RegisterError("A provision entry is verified against its clause: use verify_provision_entry")
         row = await self.db[collection].find_one({**key, id_field: record_id})
         if not row:
             raise RegisterError("No such record in this project")
@@ -389,7 +444,7 @@ class RegisterStore:
         if not str(clause_key).startswith(expected_prefix):
             raise RegisterError("A provision entry names exactly one clause of a contract document of this project")
         if clause_key not in await authorised_clause_keys(
-            self.db, key["organization_id"], key["project_id"], [source_document_id]
+            self.db, key["organization_id"], key["project_id"], {source_document_id: [str(clause_no)]}
         ):
             raise RegisterConflict("The clause is not current and authorised; nothing is derived from it")
         now = _now()
@@ -414,19 +469,30 @@ class RegisterStore:
             raise RegisterError("No such provision entry in this project")
         if not actor_id or str(row.get("proposed_by") or "") == str(actor_id):
             raise RegisterConflict("A provision entry is verified by a different person from its proposer")
-        if row.get("review_state") == ReviewState.VERIFIED.value and not row.get("reassessment_required"):
-            raise RegisterConflict("The entry is already verified")
-        if row["clause_key"] not in await authorised_clause_keys(
-            self.db, key["organization_id"], key["project_id"], [row["source_document_id"]]
-        ):
+        standing_now = await authorised_clauses(
+            self.db, key["organization_id"], key["project_id"], {row["source_document_id"]: [row["clause_no"]]}
+        )
+        if row["clause_key"] not in standing_now:
             raise RegisterConflict("The clause is not current and authorised; the entry cannot be verified against it")
+        if (
+            row.get("review_state") == ReviewState.VERIFIED.value
+            and not row.get("reassessment_required")
+            and row.get("verified_clause_fingerprint") == standing_now[row["clause_key"]]
+        ):
+            raise RegisterConflict("The entry is already verified against the clause as it reads now")
         now = _now()
         revision = int(row.get("revision") or 1) + 1
         change: Dict[str, Any] = {
             "review_state": ReviewState.VERIFIED.value, "verified_by": str(actor_id), "verified_at": now,
+            # What the clause said when the entry was verified against it.
+            "verified_clause_fingerprint": standing_now[row["clause_key"]],
             "reassessment_required": False, "reassessment_reason": None, "revision": revision, "updated_at": now,
         }
-        await self.db[PROVISION_ENTRIES].update_one({**key, "entry_id": entry_id}, {"$set": change})
+        updated = await self.db[PROVISION_ENTRIES].update_one(
+            {**key, "entry_id": entry_id, "revision": row.get("revision")}, {"$set": change}
+        )
+        if not updated.modified_count:
+            raise RegisterConflict("The entry changed while it was being verified; read it again")
         await self._revise(key, "provision_entry", entry_id, revision, "verified", actor_id=str(actor_id),
                            origin=Origin.PERSON.value, reason=note, before=row, after=change)
         return await self.db[PROVISION_ENTRIES].find_one({**key, "entry_id": entry_id})

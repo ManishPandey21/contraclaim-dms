@@ -359,6 +359,15 @@ def test_a_merged_event_keeps_resolving_and_only_a_person_merges(monkeypatch) ->
             history = (await env.get(f"/revisions/event/{absorbed}")).json()["items"]
             assert [item["action"] for item in history] == ["created", "merged"]
             assert history[1]["after"]["merged_into_event_code"] == first["event"]["event_code"]
+            # A statement both events held is in the target once; the other development is kept, superseded.
+            third = await env.store.create_event(KEY, title="Station 4 access", origin="rule")
+            await env.store.append_development(KEY, event_uuid=third["event_uuid"], assertion_id=first["assertion_id"],
+                                               kind="notice", summary="Notice of delay given", origin="rule")
+            await env.store.merge_events(KEY, absorbed_uuid=third["event_uuid"], into_uuid=target, actor_id="user-a",
+                                         reason="Same handover event recorded twice")
+            merged = (await env.get(f"/events/{first['event']['event_code']}")).json()
+            assert [row["assertion_id"] for row in merged["developments"]] == [first["assertion_id"]]
+            assert await env.db.event_developments.count_documents({"assertion_id": first["assertion_id"]}) == 2
             # The absorbed record is kept.
             assert (await env.db.contractual_events.find_one({"event_uuid": absorbed}))["state"] == "merged"
 
@@ -419,11 +428,33 @@ def test_provisions_come_from_one_authorised_clause_and_obligations_are_computed
             assert withheld["withheld"] and not withheld["clause_current_and_authorised"]
             assert (await state("2026-04-15"))["computed"]["reliable"] is False
             assert await env.store.flag_entries_of_clauses(KEY, [env.clause_key("20.1")], "Clause deauthorised") == 1
+            from rbac_backend.services.event_register.store import RegisterError as _RegisterError
+
+            with pytest.raises(_RegisterError):  # the general review cannot stand in for the clause check
+                await env.store.record_review(KEY, collection="contract_provision_entries", id_field="entry_id",
+                                              record_id=entry["entry_id"], kind="provision_entry", actor_id="user-c")
             # Authorised again, it still waits for a person to look at it once more.
             await env.db.contract_clauses.update_one({"_id": "clause-20.1"}, {"$set": {"is_authorised_for_ai": True}})
             assert (await env.get("/provisions")).json()["items"][0]["withheld"] is True
             await env.store.verify_provision_entry(KEY, entry_id=entry["entry_id"], actor_id="user-b")
             assert (await env.get("/provisions")).json()["items"][0]["readable_for_reliance"] is True
+
+            # The clause is corrected and authorised again: same key, new wording. Nobody flagged the entry,
+            # and it is withheld all the same, until a person verifies it against the clause as it now reads.
+            await env.db.contract_clauses.update_one(
+                {"_id": "clause-20.1"}, {"$set": {"checksum": "corrected-wording", "record_revision": 2}})
+            corrected = (await env.get("/provisions")).json()["items"][0]
+            assert corrected["clause_current_and_authorised"] and corrected["clause_changed_since_verification"]
+            assert corrected["withheld"] and not corrected["readable_for_reliance"]
+            assert (await state("2026-04-15"))["computed"]["reliable"] is False
+            await env.store.verify_provision_entry(KEY, entry_id=entry["entry_id"], actor_id="user-b")
+            assert (await env.get("/provisions")).json()["items"][0]["readable_for_reliance"] is True
+            # A verified Special Conditions item that names the clause changes it in the same way.
+            await env.db.contract_clause_modifications.insert_one(
+                {"_id": "item-1", "modification_id": "mod-1", "org_id": ORG, "project_id": PROJECT,
+                 "document_id": "contract-scc", "verified": True, "base_clause_no": "20.1", "record_revision": 1})
+            amended = (await env.get("/provisions")).json()["items"][0]
+            assert amended["clause_changed_since_verification"] and amended["withheld"]
 
     _run(scenario)
 

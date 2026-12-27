@@ -470,6 +470,9 @@ class ContractProvisionEntry(_Record):
     review_state: ReviewState = ReviewState.UNREVIEWED
     verified_by: Optional[str] = None
     verified_at: Optional[datetime] = None
+    #: Fingerprint of the clause's wording, revision and amending items at the
+    #: moment of verification. A different fingerprint at read withholds the entry.
+    verified_clause_fingerprint: Optional[str] = Field(default=None, max_length=64)
     #: Set when the clause was corrected, amended, superseded or deauthorised
     #: after verification. The entry is kept and withheld until reviewed again.
     reassessment_required: bool = False
