@@ -107,6 +107,10 @@ from .v20261114_0003_letter_bench_indexes import DESCRIPTION as LETTER_BENCH_IND
 from .v20261114_0003_letter_bench_indexes import NAME as LETTER_BENCH_INDEXES_NAME
 from .v20261114_0003_letter_bench_indexes import VERSION as LETTER_BENCH_INDEXES_VERSION
 from .v20261114_0003_letter_bench_indexes import upgrade as upgrade_letter_bench_indexes
+from .v20261226_0001_event_register_indexes import DESCRIPTION as EVENT_REGISTER_INDEXES_DESCRIPTION
+from .v20261226_0001_event_register_indexes import NAME as EVENT_REGISTER_INDEXES_NAME
+from .v20261226_0001_event_register_indexes import VERSION as EVENT_REGISTER_INDEXES_VERSION
+from .v20261226_0001_event_register_indexes import upgrade as upgrade_event_register_indexes
 
 
 MIGRATIONS = [
@@ -241,5 +245,11 @@ MIGRATIONS = [
         name=LETTER_BENCH_INDEXES_NAME,
         description=LETTER_BENCH_INDEXES_DESCRIPTION,
         upgrade=upgrade_letter_bench_indexes,
+    ),
+    Migration(
+        version=EVENT_REGISTER_INDEXES_VERSION,
+        name=EVENT_REGISTER_INDEXES_NAME,
+        description=EVENT_REGISTER_INDEXES_DESCRIPTION,
+        upgrade=upgrade_event_register_indexes,
     ),
 ]

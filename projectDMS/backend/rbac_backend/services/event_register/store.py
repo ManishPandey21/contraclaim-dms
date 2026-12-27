@@ -1,0 +1,509 @@
+"""Collections, indexes and the writes later phases build on.
+
+No route reaches the writes in Phase 1; they exist so that identifiers,
+idempotency, review by a different person and history are settled once, in one
+place, before extraction and matching are built on them.
+
+Rules every write here keeps:
+
+* a document that would store a conclusion is refused (``assert_storable``);
+* a record made from a source is written with ``$setOnInsert`` under its
+  deterministic identifier, so the same run applied twice, or by two workers
+  at once, writes one row;
+* an event's identifier comes from a counter incremented atomically and is
+  never handed out twice, even when the event is later merged or withdrawn;
+* nothing is deleted: a merge, a rejection or a correction changes a state and
+  writes a revision;
+* an automatic write never changes a record or a field a person has set.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import date, datetime, timezone
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Set
+
+from ...models.event_register import Origin, RecordState, ReviewState, assert_storable
+from . import identifiers
+
+__all__ = [
+    "ASSERTIONS",
+    "COLLECTIONS",
+    "COUNTERS",
+    "DEVELOPMENTS",
+    "EVENTS",
+    "INDEXES",
+    "ISSUES",
+    "OBLIGATION_INSTANCES",
+    "PARTY_ROLES",
+    "POTENTIAL_CLAIMS",
+    "PROVISION_ENTRIES",
+    "REVISIONS",
+    "RUNS",
+    "SNAPSHOTS",
+    "RegisterConflict",
+    "RegisterError",
+    "RegisterStore",
+    "authorised_clause_keys",
+    "authorised_clauses",
+    "snapshot_digest",
+]
+
+ASSERTIONS = "chronology_assertions"
+PARTY_ROLES = "project_party_roles"
+DEVELOPMENTS = "event_developments"
+EVENTS = "contractual_events"
+ISSUES = "contractual_issues"
+PROVISION_ENTRIES = "contract_provision_entries"
+OBLIGATION_INSTANCES = "obligation_instances"
+POTENTIAL_CLAIMS = "potential_claims"
+REVISIONS = "register_revisions"
+RUNS = "register_runs"
+SNAPSHOTS = "register_snapshots"
+COUNTERS = "register_counters"
+
+COLLECTIONS = (
+    ASSERTIONS, PARTY_ROLES, DEVELOPMENTS, EVENTS, ISSUES, PROVISION_ENTRIES,
+    OBLIGATION_INSTANCES, POTENTIAL_CLAIMS, REVISIONS, RUNS, SNAPSHOTS, COUNTERS,
+)
+
+_SCOPE = [("organization_id", 1), ("project_id", 1)]
+
+
+def _index(collection: str, name: str, keys: List[Any], unique: bool = False) -> Dict[str, Any]:
+    return {"collection": collection, "keys": keys, "name": name, "unique": unique}
+
+
+#: Every index of the register. The unique ones are the concurrency guards.
+INDEXES: List[Dict[str, Any]] = [
+    _index(ASSERTIONS, "reg_assertion_id_unique", [("assertion_id", 1)], True),
+    _index(ASSERTIONS, "reg_assertion_document", [*_SCOPE, ("citation.document_id", 1), ("citation.canonical_revision", 1)]),
+    _index(ASSERTIONS, "reg_assertion_review", [*_SCOPE, ("state", 1), ("review_state", 1)]),
+    _index(PARTY_ROLES, "reg_party_role_unique", [*_SCOPE, ("party_key", 1)], True),
+    _index(DEVELOPMENTS, "reg_development_id_unique", [("development_id", 1)], True),
+    _index(DEVELOPMENTS, "reg_development_event", [*_SCOPE, ("event_uuid", 1), ("development_date", 1)]),
+    _index(DEVELOPMENTS, "reg_development_assertion", [*_SCOPE, ("assertion_id", 1)]),
+    _index(DEVELOPMENTS, "reg_development_document", [*_SCOPE, ("citation.document_id", 1)]),
+    _index(EVENTS, "reg_event_uuid_unique", [("event_uuid", 1)], True),
+    _index(EVENTS, "reg_event_code_unique", [*_SCOPE, ("event_code", 1)], True),
+    _index(EVENTS, "reg_event_scope_state", [*_SCOPE, ("state", 1), ("updated_at", -1)]),
+    _index(ISSUES, "reg_issue_uuid_unique", [("issue_uuid", 1)], True),
+    _index(ISSUES, "reg_issue_scope", [*_SCOPE, ("state", 1)]),
+    _index(PROVISION_ENTRIES, "reg_provision_entry_unique", [("entry_id", 1)], True),
+    _index(PROVISION_ENTRIES, "reg_provision_clause", [*_SCOPE, ("clause_key", 1)]),
+    _index(PROVISION_ENTRIES, "reg_provision_document", [*_SCOPE, ("source_document_id", 1)]),
+    _index(OBLIGATION_INSTANCES, "reg_obligation_instance_unique", [("instance_id", 1)], True),
+    _index(OBLIGATION_INSTANCES, "reg_obligation_entry", [*_SCOPE, ("entry_id", 1)]),
+    _index(OBLIGATION_INSTANCES, "reg_obligation_event", [*_SCOPE, ("event_uuid", 1)]),
+    _index(POTENTIAL_CLAIMS, "reg_potential_claim_unique", [("potential_claim_uuid", 1)], True),
+    _index(POTENTIAL_CLAIMS, "reg_potential_claim_scope", [*_SCOPE, ("state", 1), ("perspective", 1)]),
+    _index(REVISIONS, "reg_revision_unique", [*_SCOPE, ("record_kind", 1), ("record_id", 1), ("revision", 1)], True),
+    _index(RUNS, "reg_run_id_unique", [("run_id", 1)], True),
+    _index(RUNS, "reg_run_status", [*_SCOPE, ("status", 1), ("lease_expires_at", 1)]),
+    _index(SNAPSHOTS, "reg_snapshot_unique", [("snapshot_id", 1)], True),
+    _index(SNAPSHOTS, "reg_snapshot_scope", [*_SCOPE, ("purpose", 1), ("as_of", -1)]),
+]
+
+
+class RegisterError(ValueError):
+    """The request cannot be carried out as asked."""
+
+
+class RegisterConflict(RegisterError):
+    """The record is not in a state that allows it."""
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _stored(value: Any) -> Any:
+    """Dates as ISO text (MongoDB has no plain date), enums as their value."""
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, date):
+        return value.isoformat()
+    if hasattr(value, "value") and not isinstance(value, (str, int, float)):
+        return value.value
+    if isinstance(value, Mapping):
+        return {str(key): _stored(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_stored(item) for item in value]
+    return value
+
+
+def snapshot_digest(members: Iterable[Mapping[str, Any]]) -> str:
+    """Digest of a frozen list of records and revisions; the same list always gives the same digest."""
+    rows = sorted(
+        ({"kind": str(m.get("kind")), "id": str(m.get("id")), "revision": int(m.get("revision") or 1)} for m in members),
+        key=lambda row: (row["kind"], row["id"]),
+    )
+    return hashlib.sha256(json.dumps(rows, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def _item_clause_numbers(item: Mapping[str, Any]) -> Set[str]:
+    numbers = {str(item.get("base_clause_no") or "")}
+    for group in ("targets", "further_effects"):
+        numbers.update(str(target.get("base_clause_no") or "") for target in item.get(group) or [])
+    return {number for number in numbers if number}
+
+
+async def authorised_clauses(db: Any, organization_id: str, project_id: str,
+                             wanted: Mapping[str, Iterable[str]]) -> Dict[str, str]:
+    """The clauses that are current and authorised, each with a fingerprint of what it says now.
+
+    ``wanted`` maps a contract document to the clause numbers asked about, so a
+    read loads those clauses and not the whole volume. Whether a clause stands
+    is the authority graph's own rule (``build_authority_graph``). The
+    fingerprint covers the wording and revision of every authorised part of
+    the clause and every verified Special Conditions item that names its
+    number: a clause that is corrected or amended and then authorised again
+    keeps its key but not its fingerprint, so an entry verified against the
+    earlier wording is withheld until a person looks at it again.
+    """
+    from ..contract_clause import authority_graph
+    from ..publication_policy import blocked_document_ids
+
+    found: Dict[str, str] = {}
+    documents = {str(doc): sorted({str(n) for n in numbers if n}) for doc, numbers in wanted.items() if doc}
+    documents = {doc: numbers for doc, numbers in documents.items() if numbers}
+    if not documents:
+        return found
+    blocked = {str(item) for item in await blocked_document_ids(db, sorted(documents))}
+    items = [
+        item async for item in db[authority_graph.MODIFICATIONS].find(
+            {"org_id": organization_id, "project_id": project_id, "verified": True}
+        )
+    ]
+    for document_id, numbers in documents.items():
+        if document_id in blocked:
+            continue
+        rows = [
+            row async for row in db[authority_graph.CLAUSES].find(
+                {"document_id": document_id, "org_id": organization_id, "project_id": project_id,
+                 "clause_no": {"$in": numbers}}
+            )
+        ]
+        if not rows:
+            continue
+        graph = authority_graph.build_authority_graph(
+            {"org_id": organization_id, "project_id": project_id, "document_id": document_id,
+             "contract_id": rows[0].get("contract_id"), "document_title": rows[0].get("document_title")},
+            rows,
+        )
+        for (label, key), props in graph.nodes.items():
+            if label != "Clause":
+                continue
+            uids = {str(uid) for uid in props.get("clause_uids") or []}
+            parts = sorted(
+                (str(row.get("clause_uid")), str(row.get("checksum") or ""), str(row.get("record_revision") or 0),
+                 str(row.get("authorised_at") or row.get("verified_at") or ""))
+                for row in rows if str(row.get("clause_uid")) in uids
+            )
+            amending = sorted(
+                (str(item.get("modification_id")), str(item.get("record_revision") or 0))
+                for item in items if str(props.get("clause_no")) in _item_clause_numbers(item)
+            )
+            found[key] = hashlib.sha256(
+                json.dumps([parts, amending], separators=(",", ":")).encode("utf-8")
+            ).hexdigest()
+    return found
+
+
+async def authorised_clause_keys(db: Any, organization_id: str, project_id: str,
+                                 wanted: Mapping[str, Iterable[str]]) -> Set[str]:
+    return set(await authorised_clauses(db, organization_id, project_id, wanted))
+
+
+class RegisterStore:
+    def __init__(self, db: Any) -> None:
+        self.db = db
+
+    # ------------------------------------------------------------------ #
+    async def ensure_indexes(self) -> None:
+        for index in INDEXES:
+            await self.db[index["collection"]].create_index(
+                index["keys"], name=index["name"], unique=index["unique"], background=True
+            )
+
+    @staticmethod
+    def key(organization_id: Any, project_id: Any) -> Dict[str, str]:
+        if not organization_id or not project_id:
+            raise RegisterError("Select the organisation and the project first")
+        return {"organization_id": str(organization_id), "project_id": str(project_id)}
+
+    async def _revise(self, key: Mapping[str, str], kind: str, record_id: str, revision: int, action: str, *,
+                      actor_id: Optional[str], origin: str, reason: Optional[str] = None,
+                      before: Optional[Mapping[str, Any]] = None, after: Optional[Mapping[str, Any]] = None) -> None:
+        def clean(row: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+            return None if row is None else {k: v for k, v in _stored(dict(row)).items() if k != "_id"}
+
+        await self.db[REVISIONS].insert_one({
+            "revision_id": identifiers.new_uuid(), **key, "record_kind": kind, "record_id": record_id,
+            "revision": revision, "action": action, "actor_id": actor_id, "origin": origin, "reason": reason,
+            "before": clean(before), "after": clean(after), "at": _now(),
+        })
+
+    async def _next_revision(self, key: Mapping[str, str], kind: str, record_id: str) -> int:
+        latest = await self.db[REVISIONS].find_one(
+            {**key, "record_kind": kind, "record_id": record_id}, sort=[("revision", -1)]
+        )
+        return int((latest or {}).get("revision") or 0) + 1
+
+    # ------------------------------------------------------------------ #
+    # Events
+    # ------------------------------------------------------------------ #
+    async def _issue_event_code(self, key: Mapping[str, str]) -> str:
+        from pymongo import ReturnDocument
+
+        project = await self.db.projects.find_one({"_id": key["project_id"]}) or {}
+        code = identifiers.project_code(project.get("code") or project.get("project_code"), key["project_id"])
+        counter = await self.db[COUNTERS].find_one_and_update(
+            {"_id": f"{key['organization_id']}:{key['project_id']}:event"},
+            {"$inc": {"sequence": 1}, "$setOnInsert": {**key, "name": "event", "code": code}},
+            upsert=True,
+            return_document=ReturnDocument.AFTER,
+        )
+        # The code is fixed with the first event, so a later rename of the
+        # project never changes the form of the identifiers already issued.
+        return identifiers.event_code(str(counter.get("code") or code), int(counter["sequence"]))
+
+    async def create_event(self, key: Mapping[str, str], *, title: str, origin: str,
+                           actor_id: Optional[str] = None, **fields: Any) -> Dict[str, Any]:
+        now = _now()
+        record = {
+            **key, "event_uuid": identifiers.new_uuid(), "event_code": await self._issue_event_code(key),
+            "title": str(title).strip(), "origin": _stored(origin), "review_state": ReviewState.UNREVIEWED.value,
+            "state": RecordState.ACTIVE.value, "issue_uuids": [], "time_impact": [], "cost_impact": [],
+            "human_edited_fields": [], "revision": 1, "created_by": actor_id, "created_at": now, "updated_at": now,
+            **_stored(fields),
+        }
+        if not record["title"]:
+            raise RegisterError("An event needs a title")
+        assert_storable(record)
+        await self.db[EVENTS].insert_one(dict(record))
+        await self._revise(key, "event", record["event_uuid"], 1, "created", actor_id=actor_id,
+                           origin=record["origin"], after=record)
+        return record
+
+    async def resolve_event(self, key: Mapping[str, str], reference: str) -> Optional[Dict[str, Any]]:
+        """The event a code or identifier refers to today, following merges. ``None`` if unknown here."""
+        wanted = str(reference or "").strip()
+        row = await self.db[EVENTS].find_one({**key, "$or": [{"event_uuid": wanted}, {"event_code": wanted.upper()}]})
+        seen: Set[str] = set()
+        while row and row.get("merged_into_event_uuid") and row["event_uuid"] not in seen:
+            seen.add(row["event_uuid"])
+            row = await self.db[EVENTS].find_one({**key, "event_uuid": row["merged_into_event_uuid"]})
+        return row
+
+    async def merge_events(self, key: Mapping[str, str], *, absorbed_uuid: str, into_uuid: str,
+                           actor_id: str, reason: str) -> Dict[str, Any]:
+        """Merge one event into another. Only a person merges; both identifiers keep resolving."""
+        if absorbed_uuid == into_uuid:
+            raise RegisterError("An event cannot be merged into itself")
+        if not actor_id or len(str(reason or "").strip()) < 10:
+            raise RegisterError("A merge is made by a named person, with a reason of at least 10 characters")
+        absorbed = await self.db[EVENTS].find_one({**key, "event_uuid": absorbed_uuid})
+        target = await self.db[EVENTS].find_one({**key, "event_uuid": into_uuid})
+        if not absorbed or not target:
+            raise RegisterError("Both events must belong to this project")
+        if absorbed.get("state") == RecordState.MERGED.value or target.get("state") != RecordState.ACTIVE.value:
+            raise RegisterConflict("One of the events is already merged or no longer active")
+        now = _now()
+        revision = int(absorbed.get("revision") or 1) + 1
+        updated = await self.db[EVENTS].update_one(
+            {**key, "event_uuid": absorbed_uuid, "state": absorbed.get("state")},
+            {"$set": {"state": RecordState.MERGED.value, "merged_into_event_uuid": into_uuid,
+                      "revision": revision, "updated_at": now}},
+        )
+        if not updated.modified_count:
+            raise RegisterConflict("The event changed while it was being merged; read it again")
+        # Developments are re-pointed, not copied; each keeps its own identifier and review.
+        # Where both events held the same statement, the target keeps its own
+        # development and the absorbed one is kept as superseded, not moved.
+        held = {
+            row["assertion_id"]
+            async for row in self.db[DEVELOPMENTS].find({**key, "event_uuid": into_uuid, "assertion_id": {"$ne": None}})
+        }
+        if held:
+            await self.db[DEVELOPMENTS].update_many(
+                {**key, "event_uuid": absorbed_uuid, "assertion_id": {"$in": sorted(held)}},
+                {"$set": {"state": RecordState.SUPERSEDED.value, "superseded_at": now, "updated_at": now}},
+            )
+        await self.db[DEVELOPMENTS].update_many(
+            {**key, "event_uuid": absorbed_uuid, "state": {"$ne": RecordState.SUPERSEDED.value}},
+            {"$set": {"event_uuid": into_uuid, "merged_from_event_uuid": absorbed_uuid, "updated_at": now}},
+        )
+        await self._revise(key, "event", absorbed_uuid, revision, "merged", actor_id=actor_id,
+                           origin=Origin.PERSON.value, reason=reason, before=absorbed,
+                           after={"merged_into_event_uuid": into_uuid, "merged_into_event_code": target["event_code"]})
+        return await self.db[EVENTS].find_one({**key, "event_uuid": into_uuid})
+
+    # ------------------------------------------------------------------ #
+    # Assertions and developments
+    # ------------------------------------------------------------------ #
+    async def record_assertion(self, key: Mapping[str, str], assertion: Mapping[str, Any]) -> bool:
+        """Write one source assertion once. ``False`` when it was already there (left untouched)."""
+        row = {**_stored(dict(assertion)), **key}
+        if not row.get("assertion_id"):
+            raise RegisterError("An assertion needs its identifier")
+        citation = row.get("citation") or {}
+        if not (citation.get("document_id") and citation.get("page_number")):
+            raise RegisterError("An assertion is recorded with its document, revision and page")
+        assert_storable(row)
+        now = _now()
+        row.setdefault("review_state", ReviewState.UNREVIEWED.value)
+        row.setdefault("state", RecordState.ACTIVE.value)
+        row.setdefault("created_at", now)
+        row["updated_at"] = now
+        result = await self.db[ASSERTIONS].update_one(
+            {"assertion_id": row["assertion_id"]}, {"$setOnInsert": row}, upsert=True
+        )
+        return result.upserted_id is not None
+
+    async def append_development(self, key: Mapping[str, str], *, event_uuid: str, assertion_id: Optional[str],
+                                 kind: str, summary: str, origin: str, actor_id: Optional[str] = None,
+                                 **fields: Any) -> Dict[str, Any]:
+        """Attach one statement to one event as a development, unreviewed. Idempotent per statement and event.
+
+        A statement is attached on its own merits. The other statements of the
+        same letter, and the events of a letter it refers to, are not attached
+        with it.
+        """
+        origin = str(_stored(origin))
+        event = await self.db[EVENTS].find_one({**key, "event_uuid": event_uuid})
+        if not event or event.get("state") != RecordState.ACTIVE.value:
+            raise RegisterConflict("The event is not an active event of this project")
+        citation = None
+        if assertion_id:
+            assertion = await self.db[ASSERTIONS].find_one({**key, "assertion_id": assertion_id})
+            if not assertion:
+                raise RegisterError("The statement is not on record for this project")
+            citation = assertion.get("citation")
+            identifier = identifiers.development_id(event_uuid, assertion_id)
+        elif origin == Origin.PERSON.value and actor_id:
+            identifier = identifiers.new_uuid()
+        else:
+            raise RegisterError("An automatic development always rests on a recorded statement")
+        now = _now()
+        row = {
+            **key, "development_id": identifier, "event_uuid": event_uuid, "assertion_id": assertion_id,
+            "citation": citation, "kind": _stored(kind), "summary": str(summary).strip(), "origin": origin,
+            "review_state": ReviewState.UNREVIEWED.value, "state": RecordState.ACTIVE.value,
+            "review_flags": [], "recorded_at": now, "updated_at": now, "created_by": actor_id, **_stored(fields),
+        }
+        assert_storable(row)
+        result = await self.db[DEVELOPMENTS].update_one(
+            {"development_id": identifier}, {"$setOnInsert": row}, upsert=True
+        )
+        if result.upserted_id is not None:
+            await self._revise(key, "development", identifier, 1, "appended", actor_id=actor_id, origin=origin, after=row)
+        return await self.db[DEVELOPMENTS].find_one({"development_id": identifier})
+
+    async def record_review(self, key: Mapping[str, str], *, collection: str, id_field: str, record_id: str,
+                            kind: str, actor_id: str, verify: bool = False, note: Optional[str] = None) -> Dict[str, Any]:
+        """Record that a person compared a record with its source; ``verify`` is the second, different person."""
+        if not actor_id:
+            raise RegisterError("A review is made by a named person")
+        if collection == PROVISION_ENTRIES:
+            raise RegisterError("A provision entry is verified against its clause: use verify_provision_entry")
+        row = await self.db[collection].find_one({**key, id_field: record_id})
+        if not row:
+            raise RegisterError("No such record in this project")
+        now = _now()
+        if verify:
+            if row.get("review_state") != ReviewState.REVIEWED.value:
+                raise RegisterConflict("A record is verified after it has been reviewed")
+            if str(row.get("reviewed_by") or "") == str(actor_id) or str(row.get("proposed_by") or "") == str(actor_id):
+                raise RegisterConflict("Verification is by a different person from the one who reviewed or proposed it")
+            change = {"review_state": ReviewState.VERIFIED.value, "verified_by": str(actor_id), "verified_at": now}
+        else:
+            if row.get("review_state") not in (None, ReviewState.UNREVIEWED.value):
+                raise RegisterConflict("The record has already been reviewed")
+            change = {"review_state": ReviewState.REVIEWED.value, "reviewed_by": str(actor_id), "reviewed_at": now}
+        updated = await self.db[collection].update_one(
+            {**key, id_field: record_id, "review_state": row.get("review_state")}, {"$set": {**change, "updated_at": now}}
+        )
+        if not updated.modified_count:
+            raise RegisterConflict("The record changed while it was being reviewed; read it again")
+        revision = await self._next_revision(key, kind, record_id)
+        await self._revise(key, kind, record_id, revision, "verified" if verify else "reviewed", actor_id=str(actor_id),
+                           origin=Origin.PERSON.value, reason=note, before={"review_state": row.get("review_state")},
+                           after=change)
+        return await self.db[collection].find_one({**key, id_field: record_id})
+
+    # ------------------------------------------------------------------ #
+    # Contractual provisions
+    # ------------------------------------------------------------------ #
+    async def propose_provision_entry(self, key: Mapping[str, str], *, clause_key: str, source_document_id: str,
+                                      clause_no: str, kind: str, origin: str, proposed_by: Optional[str] = None,
+                                      **fields: Any) -> Dict[str, Any]:
+        """Record what one clause provides, unverified. The clause must be current and authorised."""
+        expected_prefix = f"{key['organization_id']}:{key['project_id']}:clause:{source_document_id}:"
+        if not str(clause_key).startswith(expected_prefix):
+            raise RegisterError("A provision entry names exactly one clause of a contract document of this project")
+        if clause_key not in await authorised_clause_keys(
+            self.db, key["organization_id"], key["project_id"], {source_document_id: [str(clause_no)]}
+        ):
+            raise RegisterConflict("The clause is not current and authorised; nothing is derived from it")
+        now = _now()
+        row = {
+            **key, "entry_id": identifiers.new_uuid(), "clause_key": clause_key,
+            "source_document_id": source_document_id, "clause_no": str(clause_no), "kind": _stored(kind),
+            "origin": _stored(origin), "proposed_by": proposed_by, "review_state": ReviewState.UNREVIEWED.value,
+            "reassessment_required": False, "state": RecordState.ACTIVE.value, "revision": 1,
+            "created_at": now, "updated_at": now, **_stored(fields),
+        }
+        assert_storable(row)
+        await self.db[PROVISION_ENTRIES].insert_one(dict(row))
+        await self._revise(key, "provision_entry", row["entry_id"], 1, "proposed", actor_id=proposed_by,
+                           origin=row["origin"], after=row)
+        return row
+
+    async def verify_provision_entry(self, key: Mapping[str, str], *, entry_id: str, actor_id: str,
+                                     note: Optional[str] = None) -> Dict[str, Any]:
+        """A person other than the proposer confirms the entry against its clause."""
+        row = await self.db[PROVISION_ENTRIES].find_one({**key, "entry_id": entry_id})
+        if not row:
+            raise RegisterError("No such provision entry in this project")
+        if not actor_id or str(row.get("proposed_by") or "") == str(actor_id):
+            raise RegisterConflict("A provision entry is verified by a different person from its proposer")
+        standing_now = await authorised_clauses(
+            self.db, key["organization_id"], key["project_id"], {row["source_document_id"]: [row["clause_no"]]}
+        )
+        if row["clause_key"] not in standing_now:
+            raise RegisterConflict("The clause is not current and authorised; the entry cannot be verified against it")
+        if (
+            row.get("review_state") == ReviewState.VERIFIED.value
+            and not row.get("reassessment_required")
+            and row.get("verified_clause_fingerprint") == standing_now[row["clause_key"]]
+        ):
+            raise RegisterConflict("The entry is already verified against the clause as it reads now")
+        now = _now()
+        revision = int(row.get("revision") or 1) + 1
+        change: Dict[str, Any] = {
+            "review_state": ReviewState.VERIFIED.value, "verified_by": str(actor_id), "verified_at": now,
+            # What the clause said when the entry was verified against it.
+            "verified_clause_fingerprint": standing_now[row["clause_key"]],
+            "reassessment_required": False, "reassessment_reason": None, "revision": revision, "updated_at": now,
+        }
+        updated = await self.db[PROVISION_ENTRIES].update_one(
+            {**key, "entry_id": entry_id, "revision": row.get("revision")}, {"$set": change}
+        )
+        if not updated.modified_count:
+            raise RegisterConflict("The entry changed while it was being verified; read it again")
+        await self._revise(key, "provision_entry", entry_id, revision, "verified", actor_id=str(actor_id),
+                           origin=Origin.PERSON.value, reason=note, before=row, after=change)
+        return await self.db[PROVISION_ENTRIES].find_one({**key, "entry_id": entry_id})
+
+    async def flag_entries_of_clauses(self, key: Mapping[str, str], clause_keys: Iterable[str], reason: str) -> int:
+        """Mark every entry of the given clauses for reassessment. Entries are kept, and withheld until reviewed."""
+        wanted = sorted({str(item) for item in clause_keys if item})
+        if not wanted:
+            return 0
+        result = await self.db[PROVISION_ENTRIES].update_many(
+            {**key, "clause_key": {"$in": wanted}, "reassessment_required": {"$ne": True}},
+            {"$set": {"reassessment_required": True, "reassessment_reason": str(reason)[:1000], "updated_at": _now()}},
+        )
+        return int(result.modified_count)
