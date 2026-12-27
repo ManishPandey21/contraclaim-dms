@@ -773,6 +773,37 @@ Rules the code keeps, each pinned by `test_contract_clause_correction_mongo.py`:
   (`document_vectors`) is built from stored page text and does not take up a
   clause correction.
 
+## Master Contractual Event Register: read routes (Phase 1)
+
+Records and rules: `models/event_register.py`, `services/event_register/`. The
+register is off unless `EVENT_REGISTER_ENABLED` is set; while it is off every
+route below answers 404 before anything else is checked.
+
+Every route is a read, is held to the organisation and project selected in the
+navbar, and is authorised by `PolicyService.authorize` with
+`dms.chronology.view` (entitlement `feature.dms.chronology`). A record of
+another project or organisation is answered as not found. No route in this
+phase writes.
+
+| Route | Returns |
+|---|---|
+| `GET /event-register/events?view=&as_of=` | Events with their developments in one view: `live_working` (default; unreviewed suggestions included and labelled), `reviewed`, `evidence_grade`. `as_of` shows the register as it stood. |
+| `GET /event-register/events/{reference}` | One event by Event ID or identifier; the identifier of a merged event leads to the event it joined. |
+| `GET /event-register/issues` | Contractual issues. |
+| `GET /event-register/provisions` | Obligations, rights, notice requirements and time limits, each derived from one authorised clause, with whether it may be relied on. |
+| `GET /event-register/obligations?as_of=` | Occurrences of provisions with due date, basis and computed state. |
+| `GET /event-register/potential-claims` | The Potential Claims Register. Empty until the project records its represented party; never included in any other route. |
+| `GET /event-register/revisions/{kind}/{id}` | History of one record. |
+
+What is computed at read and never stored: the label of a development (who
+made it, whether one person reviewed it and a second verified it), the
+lifecycle of an event, the state of an obligation, and whether a provision
+entry may be relied on (verified by a person other than its proposer, and its
+clause still current and authorised). "Reviewed" and "verified" mean the record
+matches the document; neither changes whose statement it is. No model has a
+field for established, proven, breach, time-barred or entitled, and
+`assert_storable` refuses a document that carries one.
+
 ## Removed / forbidden
 
 These were removed in the Week-1 consolidation and are blocked by a pre-commit hook

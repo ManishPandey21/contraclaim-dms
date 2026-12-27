@@ -195,6 +195,11 @@ class Settings(BaseSettings):
         default=150, validation_alias="EXTRACTION_FALLBACK_DPI"
     )
 
+    # Master Contractual Event Register (Phase 1: records and read routes).
+    # Off until the owner approves switching it on for an environment; while
+    # off, every /api/event-register route answers 404 and nothing is written.
+    EVENT_REGISTER_ENABLED: bool = Field(default=False, validation_alias="EVENT_REGISTER_ENABLED")
+
     # Unified extraction rollout. Off globally; organisations are opted in one
     # at a time through the canary allowlist. The decision is recorded on each
     # job at creation, so changing these values never reclassifies work that is
