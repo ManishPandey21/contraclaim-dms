@@ -47,6 +47,8 @@ MATCHER_VERSION = "statement_match.v1"
 ATTACH_AT = 0.60
 #: Below ``ATTACH_AT`` but at or above this, the event is recorded as a possible duplicate.
 CANDIDATE_AT = 0.40
+#: What a shared named particular adds.
+NAMED = 0.20
 #: The lead the best candidate needs over the next one.
 MARGIN = 0.15
 
@@ -86,6 +88,28 @@ def _particulars(text: Any, clause_numbers: Iterable[str] = ()) -> FrozenSet[str
         w for w in _WORD.findall(str(text or "").lower())
         if any(ch.isdigit() for ch in w) and not _YEAR.match(w) and w not in skip
     )
+
+
+def _named_particulars(text: Any, clause_numbers: Iterable[str] = ()) -> FrozenSet[str]:
+    """Particulars with the word that names them: "station 4", "pier p14", "junction 3".
+
+    A bare number shared by two statements says little ("Station 4" and
+    "Section 4"); the same named particular says they concern the same place
+    or thing. It still does not say they concern the same matter, so it counts
+    as one signal among others and is never enough alone.
+    """
+    skip = {part for number in clause_numbers for part in _WORD.findall(str(number).lower())}
+    words = _WORD.findall(str(text or "").lower())
+    found: Set[str] = set()
+    for before, word in zip(words, words[1:]):
+        if not any(ch.isdigit() for ch in word) or _YEAR.match(word) or word in skip:
+            continue
+        if before.isalpha() and len(before) > 2 and before not in _STOP and before not in _NOT_A_NAME:
+            found.add(f"{before} {word}")
+    return frozenset(found)
+
+
+_NOT_A_NAME = frozenset({"clause", "sub", "para", "paragraph", "item", "page", "rs", "inr", "within", "than", "about"})
 
 
 def _as_date(raw: Any) -> Optional[date]:
@@ -132,6 +156,8 @@ class EventProfile:
     links: FrozenSet[Tuple[str, str]] = frozenset()
     #: Numbered particulars named by the event's title and statements.
     particulars: FrozenSet[str] = frozenset()
+    #: The same, with the word that names each ("station 4").
+    named_particulars: FrozenSet[str] = frozenset()
     #: Documents whose statements already support the event.
     source_documents: FrozenSet[str] = frozenset()
     category: str = ""
@@ -160,6 +186,7 @@ def statement_features(assertion: Mapping[str, Any]) -> Dict[str, Any]:
     return {
         "words": _tokens(assertion.get("proposition")),
         "particulars": _particulars(assertion.get("proposition"), clauses),
+        "named_particulars": _named_particulars(assertion.get("proposition"), clauses),
         "issue_codes": frozenset(str(c) for c in assertion.get("issue_codes") or [] if c),
         "clause_numbers": clauses,
         "links": links,
@@ -179,6 +206,7 @@ def profile_of(event: Mapping[str, Any], developments: Iterable[Mapping[str, Any
     documents: Set[str] = set()
     dates: List[date] = []
     particulars: Set[str] = set()
+    named: Set[str] = set()
     for development in developments:
         found = _as_date(development.get("development_date"))
         if found:
@@ -194,11 +222,14 @@ def profile_of(event: Mapping[str, Any], developments: Iterable[Mapping[str, Any
         clauses |= features["clause_numbers"]
         links |= features["links"]
         particulars |= features["particulars"]
+        named |= features["named_particulars"]
+        words |= features["words"]
     particulars |= _particulars(event.get("title"), clauses)
+    named |= _named_particulars(event.get("title"), clauses)
     return EventProfile(
         event_uuid=str(event["event_uuid"]), words=frozenset(words), issue_codes=frozenset(issue_codes),
         clause_numbers=frozenset(clauses), links=frozenset(links), particulars=frozenset(particulars),
-        source_documents=frozenset(documents),
+        named_particulars=frozenset(named), source_documents=frozenset(documents),
         category=str(event.get("category") or ""), dates=tuple(sorted(dates)),
     )
 
@@ -231,8 +262,18 @@ def score(features: Mapping[str, Any], profile: EventProfile) -> Tuple[float, Tu
     if features["event_type"] and features["event_type"] == profile.category:
         total += 0.10
         reasons.append("same kind of event")
+    shared_named = (features.get("named_particulars") or frozenset()) & profile.named_particulars
+    if shared_named:
+        total += NAMED
+        content = True
+        reasons.append("names the same particular: " + ", ".join(sorted(shared_named)))
+    shared_words = features["words"] & profile.words
     union = features["words"] | profile.words
-    overlap = len(features["words"] & profile.words) / len(union) if union else 0.0
+    # An event gathers the words of every statement attached to it, so the share is
+    # taken of the statement's own words as well: a short answer is not penalised for
+    # the length of what it answers.
+    own = len(shared_words) / len(features["words"]) if features["words"] else 0.0
+    overlap = max(len(shared_words) / len(union) if union else 0.0, own * 0.75 if len(shared_words) >= 3 else 0.0)
     if overlap >= 0.5:
         total += 0.30
         content = True
