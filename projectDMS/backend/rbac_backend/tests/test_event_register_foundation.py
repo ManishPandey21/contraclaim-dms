@@ -263,16 +263,30 @@ def test_the_read_service_and_the_computed_modules_write_nothing() -> None:
         assert not (called & writes), (name, called & writes)
 
 
-def test_every_route_is_a_read_behind_the_switch() -> None:
+def test_every_route_is_behind_the_switch_and_the_writes_are_the_listed_ones() -> None:
     from rbac_backend.core.config import settings
     from rbac_backend.routers import event_register
 
     assert settings.EVENT_REGISTER_ENABLED is False
-    assert len(event_register.router.routes) == 9
+    # Phase 2 added the statement and party role routes. Every write is listed here by name, so a new
+    # one cannot arrive unnoticed.
+    writes = {
+        ("POST", "/event-register/documents/{document_id}/statements"),
+        ("POST", "/event-register/statements/{assertion_id}/review"),
+        ("POST", "/event-register/statements/{assertion_id}/verify"),
+        ("POST", "/event-register/statements/{assertion_id}/reject"),
+        ("POST", "/event-register/statements/{assertion_id}/correct"),
+        ("POST", "/event-register/party-roles/propose"),
+        ("PUT", "/event-register/party-roles/{party_key}"),
+    }
+    assert len(event_register.router.routes) == 19
+    found = set()
     for route in event_register.router.routes:
-        assert route.methods == {"GET"}, route.path
+        if route.methods != {"GET"}:
+            found.update((method, route.path) for method in route.methods)
         assert route.path.startswith("/event-register/")
         assert event_register.register_enabled in [item.call for item in route.dependant.dependencies], route.path
+    assert found == writes
 
 
 class _FakeCollection:

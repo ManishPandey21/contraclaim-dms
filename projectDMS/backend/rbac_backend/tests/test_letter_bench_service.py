@@ -1502,3 +1502,34 @@ async def test_a_staff_drafter_sees_the_bench_for_an_organisation_its_allocation
     assert (await service.availability_for(staff, "org-other")).enabled is False  # not allocated there
     stranger = SimpleNamespace(id="staff2", roles=[], organization_id=None, projects=[], account_type="contraclaim_staff")
     assert (await service.availability_for(stranger, ORG)).enabled is False  # no allocation, not on the list
+
+
+async def test_an_account_with_no_organisation_selected_is_told_when_selecting_one_would_help(monkeypatch) -> None:
+    pilot = _pilot(LETTER_BENCH_CANARY_USER_IDS="staff1, sa1")
+    service, _, _ = _bench(monkeypatch, StubLLM(down=True), config=pilot)
+    scope_service = service.drafts.policy_service.scope_service
+    allocated = {"staff1": [ORG], "staff2": [ORG], "staff3": ["org-other"]}
+
+    async def navigation(user: Any) -> dict:
+        return {"organizations": [{"_id": org} for org in allocated.get(user.id, [])], "projects": []}
+
+    monkeypatch.setattr(scope_service, "staff_navigation_scope", navigation, raising=False)
+
+    def staff(user_id: str) -> Any:
+        return SimpleNamespace(
+            id=user_id, roles=[], organization_id=None, projects=[], account_type="contraclaim_staff"
+        )
+
+    unselected = await service.availability_for(staff("staff1"))
+    assert unselected.enabled is False and unselected.select_organization is True
+    assert (await service.availability_for(staff("staff1"), ORG)).select_organization is False  # already on
+    assert (await service.availability_for(staff("staff2"))).select_organization is False  # not a pilot user
+    assert (await service.availability_for(staff("staff3"))).select_organization is False  # allocated elsewhere
+
+    def superadmin(user_id: str) -> Any:
+        return SimpleNamespace(id=user_id, roles=["superadmin"], organization_id=None, projects=[])
+
+    assert (await service.availability_for(superadmin("sa1"))).select_organization is True
+    assert (await service.availability_for(superadmin("sa2"))).select_organization is False  # not a pilot user
+    # An account with its own organisation is answered for that organisation.
+    assert (await service.availability_for(_user("user9"))).select_organization is False

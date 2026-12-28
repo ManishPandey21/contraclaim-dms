@@ -323,6 +323,14 @@ class DraftRunRepository:
         doc = await self.collection.find_one(query, sort=[("started_at", -1)])
         return DraftRun(**doc) if doc else None
 
+    async def latest_answered(self, letter_id: str) -> Optional[DraftRun]:
+        """The most recent run of the letter on which the drafter gave directions."""
+        doc = await self.collection.find_one(
+            {"letter_id": str(letter_id), "user_directions.0": {"$exists": True}},
+            sort=[("started_at", -1)],
+        )
+        return DraftRun(**doc) if doc else None
+
     async def update_fields(
         self,
         letter_id: str,

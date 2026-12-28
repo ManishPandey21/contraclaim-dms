@@ -30,5 +30,17 @@ def register_extractor(name: str, extractor: Extractor) -> None:
     _EXTRACTORS[name] = extractor
 
 
+async def _letter_statements(db: Any, key: Mapping[str, str], document: Mapping[str, Any],
+                             run: Mapping[str, Any]) -> int:
+    """The statement extractor of Phase 2, for a run: no user, the queue's authority."""
+    from .statement_service import StatementService
+
+    result = await StatementService(db).extract_for_run(key, document, run)
+    return int(result.get("recorded") or 0)
+
+
 def extractor_for(name: str) -> Optional[Extractor]:
     return _EXTRACTORS.get(name)
+
+
+register_extractor(DEFAULT_EXTRACTOR, _letter_statements)
