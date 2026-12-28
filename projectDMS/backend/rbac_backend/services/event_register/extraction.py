@@ -33,9 +33,10 @@ def register_extractor(name: str, extractor: Extractor) -> None:
 async def _letter_statements(db: Any, key: Mapping[str, str], document: Mapping[str, Any],
                              run: Mapping[str, Any]) -> int:
     """The statement extractor of Phase 2, for a run: no user, the queue's authority."""
-    from .statement_service import StatementService
+    from .statement_proposer import build_statement_service
 
-    result = await StatementService(db).extract_for_run(key, document, run)
+    # Built where the model switch is read, so a run and a person's request follow the same setting.
+    result = await build_statement_service(db).extract_for_run(key, document, run)
     return int(result.get("recorded") or 0)
 
 
