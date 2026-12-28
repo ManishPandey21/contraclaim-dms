@@ -950,4 +950,3 @@ class RegisterStore:
                            after={"state": RecordState.ACTIVE.value, "developments_returned": len(returning),
                                   "developments_restored": restored.modified_count})
         return await self.db[EVENTS].find_one({**key, "event_uuid": absorbed_uuid})
-
