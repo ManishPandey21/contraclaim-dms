@@ -864,9 +864,17 @@ What these routes cannot do, by construction:
   the document row and checked against the scope the run was queued for. It is
   not reachable from any route.
 - A model's proposal is kept only when its quote is found on the page it
-  cites, and is always an unreviewed position of the writer. No model is called
-  by default: `StatementService(proposer=...)` is the only entry and nothing
-  wires it in this phase.
+  cites, and is always an unreviewed position of the writer. The model is asked
+  only for exact quotes and a stance, page by page
+  (`services/event_register/statement_proposer.py`, prompt version recorded on
+  each statement); any other field it returns is dropped before the gate. The
+  page text is passed as delimited data. No model is called unless
+  `EVENT_REGISTER_MODEL_PROPOSALS` is set (off by default); turning it on
+  sends the page text of letters to the configured model provider. When the
+  model is not configured or its answer cannot be read, the letter is taken by
+  the rules alone and the result reports `model_proposals.failed`.
+  `build_statement_service` is the one place the switch is read, for routes
+  and for queued runs.
 
 ## Removed / forbidden
 

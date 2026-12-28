@@ -199,6 +199,10 @@ class Settings(BaseSettings):
     # Off until the owner approves switching it on for an environment; while
     # off, every /api/event-register route answers 404 and nothing is written.
     EVENT_REGISTER_ENABLED: bool = Field(default=False, validation_alias="EVENT_REGISTER_ENABLED")
+    # Model proposals for the statements of letters (Phase 2). Off by default.
+    # Turning it on sends the page text of letters to the configured model
+    # provider; a proposal is kept only when its quote is on the cited page.
+    EVENT_REGISTER_MODEL_PROPOSALS: bool = Field(default=False, validation_alias="EVENT_REGISTER_MODEL_PROPOSALS")
     # Which projects the register works for, as "organisation_id:project_id"
     # separated by commas, or "*" for every project. Empty: no document is
     # processed for any project. Non-empty: only the listed projects are

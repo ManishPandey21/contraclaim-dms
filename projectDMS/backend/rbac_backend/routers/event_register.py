@@ -21,6 +21,7 @@ from ..core.security import CurrentUser, get_current_user
 from ..core.tenant_context import ActiveScope
 from ..services.event_register.review_service import ReviewService
 from ..services.event_register.service import EventRegisterService, RegisterNotFound
+from ..services.event_register.statement_proposer import build_statement_service
 from ..services.event_register.statement_service import StatementService
 from ..services.event_register.store import RegisterConflict, RegisterError
 from ..services.policy_service import PolicyService
@@ -197,7 +198,7 @@ _PRECISION = "^(exact|month|approximate|not_stated)$"
 
 
 async def get_statement_service(db=Depends(get_db)) -> StatementService:
-    return StatementService(db=db, policy_service=PolicyService(db=db))
+    return build_statement_service(db, PolicyService(db=db))
 
 
 class _Body(BaseModel):
