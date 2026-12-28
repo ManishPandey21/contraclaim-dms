@@ -10,17 +10,20 @@ navbar and answers nothing until ``EVENT_REGISTER_ENABLED`` is set. Rules:
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
-from typing import Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..core.config import settings
 from ..core.database import get_db
 from ..core.security import CurrentUser, get_current_user
 from ..core.tenant_context import ActiveScope
 from ..services.event_register.service import EventRegisterService, RegisterNotFound
+from ..services.event_register.statement_service import StatementService
 from ..services.event_register.store import RegisterConflict, RegisterError
 from ..services.policy_service import PolicyService
+from ..utils.error_handler import BaseDomainError
 from .decision_documents import _scope, active_scope
 
 router = APIRouter(tags=["event-register"])
@@ -146,5 +149,234 @@ async def list_revisions(
     """Every change to one record, oldest first."""
     try:
         return await service.revisions(current_user, **_scope(selection), record_kind=record_kind, record_id=record_id)
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
+# --------------------------------------------------------------------------- #
+# Phase 2: statements of letters and the party role map
+# --------------------------------------------------------------------------- #
+_REVIEW_STATE = "^(unreviewed|reviewed|verified|rejected)$"
+_STANCE = "^(alleges|admits|denies|disputes|reserves|requests|instructs|undertakes|notifies)$"
+_ROLE = "^(employer|engineer|contractor|subcontractor|authority|other|unidentified)$"
+_DATE_TYPE = "^(occurrence|document|notified|received|due|period_start|period_end)$"
+_PRECISION = "^(exact|month|approximate|not_stated)$"
+
+
+async def get_statement_service(db=Depends(get_db)) -> StatementService:
+    return StatementService(db=db, policy_service=PolicyService(db=db))
+
+
+class _Body(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class NoteRequest(_Body):
+    note: Optional[str] = Field(None, max_length=2000)
+
+
+class ReasonRequest(_Body):
+    reason: str = Field(..., min_length=10, max_length=2000)
+
+
+class DateMentionBody(_Body):
+    date_type: str = Field(..., pattern=_DATE_TYPE)
+    value: Optional[date] = None
+    text_as_written: Optional[str] = Field(None, max_length=120)
+    precision: str = Field("exact", pattern=_PRECISION)
+
+
+class CorrectionRequest(_Body):
+    """How the statement should have been read. There is no field for whether it is true."""
+
+    reason: str = Field(..., min_length=10, max_length=2000)
+    stance: Optional[str] = Field(None, pattern=_STANCE)
+    event_type: Optional[str] = Field(None, min_length=2, max_length=80)
+    dates: Optional[List[DateMentionBody]] = Field(None, max_length=20)
+    proposition: Optional[str] = Field(None, min_length=3, max_length=300)
+    #: A party of the project's role map.
+    party_key: Optional[str] = Field(None, min_length=1, max_length=200)
+    #: Only ``position``: a correction cannot make a statement a record.
+    kind: Optional[str] = Field(None, pattern="^position$")
+
+
+class PartyRoleRequest(_Body):
+    party_label: str = Field(..., min_length=1, max_length=300)
+    party_role: str = Field(..., pattern=_ROLE)
+    aliases: List[str] = Field(default_factory=list, max_length=50)
+    reason: str = Field(..., min_length=10, max_length=2000)
+
+
+@router.post("/event-register/documents/{document_id}/statements", dependencies=[Depends(register_enabled)])
+async def take_statements(
+    document_id: str,
+    service: StatementService = Depends(get_statement_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Take the statements of one letter from its page text. Doing it again for the same revision adds nothing."""
+    try:
+        return await service.extract_document(current_user, **_scope(selection), document_id=document_id,
+                                              selection=selection)
+    except (BaseDomainError, HTTPException):
+        raise
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/event-register/statements", dependencies=[Depends(register_enabled)])
+async def list_statements(
+    document_id: Optional[str] = Query(None, max_length=120),
+    review_state: Optional[str] = Query(None, pattern=_REVIEW_STATE),
+    include_replaced: bool = Query(False),
+    limit: int = Query(200, ge=1, le=500),
+    skip: int = Query(0, ge=0),
+    service: StatementService = Depends(get_statement_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Statements of the project's letters, each with whose statement it is, its page and its revision."""
+    try:
+        return await service.list_statements(current_user, **_scope(selection), document_id=document_id,
+                                             review_state=review_state, include_replaced=include_replaced,
+                                             limit=limit, skip=skip)
+    except (BaseDomainError, HTTPException):
+        raise
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/event-register/statements/{assertion_id}", dependencies=[Depends(register_enabled)])
+async def get_statement(
+    assertion_id: str,
+    service: StatementService = Depends(get_statement_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """One statement with the words it cites, read from the page."""
+    try:
+        return await service.get_statement(current_user, **_scope(selection), assertion_id=assertion_id,
+                                           selection=selection)
+    except (BaseDomainError, HTTPException):
+        raise
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/event-register/statements/{assertion_id}/review", dependencies=[Depends(register_enabled)])
+async def review_statement(
+    assertion_id: str,
+    body: NoteRequest,
+    service: StatementService = Depends(get_statement_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Record that the statement matches the page. This does not say the statement is true."""
+    try:
+        return await service.review(current_user, **_scope(selection), assertion_id=assertion_id, note=body.note)
+    except (BaseDomainError, HTTPException):
+        raise
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/event-register/statements/{assertion_id}/verify", dependencies=[Depends(register_enabled)])
+async def verify_statement(
+    assertion_id: str,
+    body: NoteRequest,
+    service: StatementService = Depends(get_statement_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """A second, different person confirms the statement matches the page."""
+    try:
+        return await service.verify(current_user, **_scope(selection), assertion_id=assertion_id, note=body.note)
+    except (BaseDomainError, HTTPException):
+        raise
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/event-register/statements/{assertion_id}/reject", dependencies=[Depends(register_enabled)])
+async def reject_statement(
+    assertion_id: str,
+    body: ReasonRequest,
+    service: StatementService = Depends(get_statement_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Record that the statement was not read correctly from the page. The record is kept."""
+    try:
+        return await service.reject(current_user, **_scope(selection), assertion_id=assertion_id, reason=body.reason)
+    except (BaseDomainError, HTTPException):
+        raise
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/event-register/statements/{assertion_id}/correct", dependencies=[Depends(register_enabled)])
+async def correct_statement(
+    assertion_id: str,
+    body: CorrectionRequest,
+    service: StatementService = Depends(get_statement_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Replace how a statement was read with a named person's reading. The earlier reading is kept."""
+    changes: Dict[str, Any] = body.model_dump(exclude={"reason"}, exclude_none=True, mode="json")
+    try:
+        return await service.correct(current_user, **_scope(selection), assertion_id=assertion_id, changes=changes,
+                                     reason=body.reason)
+    except (BaseDomainError, HTTPException):
+        raise
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/event-register/party-roles", dependencies=[Depends(register_enabled)])
+async def list_party_roles(
+    service: StatementService = Depends(get_statement_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Who is the Employer, the Engineer and the Contractor under the Contract of this project."""
+    try:
+        return await service.list_party_roles(current_user, **_scope(selection))
+    except (BaseDomainError, HTTPException):
+        raise
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/event-register/party-roles/propose", dependencies=[Depends(register_enabled)])
+async def propose_party_roles(
+    service: StatementService = Depends(get_statement_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """List the senders and recipients of the project's letters as parties with no role yet."""
+    try:
+        return await service.propose_party_roles(current_user, **_scope(selection))
+    except (BaseDomainError, HTTPException):
+        raise
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
+@router.put("/event-register/party-roles/{party_key}", dependencies=[Depends(register_enabled)])
+async def set_party_role(
+    party_key: str,
+    body: PartyRoleRequest,
+    service: StatementService = Depends(get_statement_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Record who a named party is under the Contract, with a reason. Earlier values stay in the history."""
+    try:
+        return await service.set_party_role(current_user, **_scope(selection), party_key=party_key,
+                                            party_label=body.party_label, party_role=body.party_role,
+                                            aliases=body.aliases, reason=body.reason)
+    except (BaseDomainError, HTTPException):
+        raise
     except _ERRORS as exc:
         raise _http_error(exc) from exc

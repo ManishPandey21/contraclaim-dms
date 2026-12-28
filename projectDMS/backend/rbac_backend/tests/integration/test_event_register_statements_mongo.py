@@ -1,0 +1,375 @@
+"""Statements and party roles on a real database, through the real routes and policy chain.
+
+Real HTTP, real JWT, real Mongo, real canonical page evidence published
+through ``DocumentPageStore``; no dependency is overridden. The letter is
+invented for the test. What it pins:
+
+* while the switch is off every Phase 2 route answers 404;
+* taking the statements of a letter writes several, each of the writing
+  party, with page and revision; doing it again writes nothing;
+* a contract document is refused: correspondence processing takes nothing
+  from, and writes nothing to, the contract layer;
+* a letter of another project, and an account without the permission, are
+  refused; an account that may view the chronology but not create cannot take
+  statements;
+* the party's role comes from the role map: before a person sets it the
+  writer is unidentified; setting it updates statements nobody has checked and
+  only flags the ones somebody has;
+* review by one person, verification only by a different one;
+* a correction keeps the earlier reading, writes a new one by a named person,
+  and cannot make a position a record; no request can set a standing;
+* a rejected statement is kept;
+* when the letter is read again, statements on an unchanged page keep the
+  checks people made and the ones on a changed page become stale;
+* no stored statement carries a conclusion.
+
+Opt-in: set ``LETTER_BENCH_PILOT_MONGODB_URI`` to a disposable replica set.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Dict, Optional
+
+import httpx
+import pytest
+from bson import ObjectId
+
+from rbac_backend.tests.integration import test_event_register_mongo as register_env
+from rbac_backend.tests.integration.test_event_register_mongo import (
+    BASE, KEY, ORG, OTHER_ORG, OTHER_PROJECT, PROJECT, _env, _run, _token,
+)
+from rbac_backend.tests.integration.test_extraction_review_mongo import _page, _publish_evidence
+
+pytestmark = pytest.mark.integration
+
+LETTER_ID, CONTRACT_ID, FOREIGN_ID = ObjectId(), ObjectId(), ObjectId()
+VIEWER_ROLE = ObjectId()
+PAGE_1 = (
+    "Ref: ABC/KN/2026/117\nDate: 12.03.2026\nSub: Delay in handing over of Station 4 area\n\n"
+    "The Station 4 area has not been handed over to us till date. "
+    "The delay is attributable to the Employer and we are entitled to an extension of time under Clause 8.4 of GCC. "
+    "You have stated that the delay is due to slow progress by us. This contention is denied."
+)
+PAGE_2 = (
+    "We reserve our right to claim additional cost of Rs. 2,50,000 for 14 days of idling. "
+    "Kindly arrange handing over by 20.03.2026."
+)
+PAGE_2_CHANGED = PAGE_2.replace("14 days", "21 days")
+PHASE_2_ROUTES = (
+    ("POST", f"/documents/{LETTER_ID}/statements"), ("GET", "/statements"), ("GET", "/statements/x"),
+    ("POST", "/statements/x/review"), ("POST", "/statements/x/verify"), ("POST", "/statements/x/reject"),
+    ("POST", "/statements/x/correct"), ("GET", "/party-roles"), ("POST", "/party-roles/propose"),
+    ("PUT", "/party-roles/abc-infra"),
+)
+
+
+async def call(env: Any, method: str, path: str, name: Optional[str] = "orgadmin", *, org: str = ORG,
+               project: str = PROJECT, json: Any = None, params: Any = None) -> httpx.Response:
+    headers = {"X-Org-Id": org, "X-Proj-Id": project}
+    if name:
+        headers["Authorization"] = f"Bearer {_token(name)}"
+    return await env._client.request(method, f"/api{BASE}{path}", headers=headers, json=json, params=params)
+
+
+async def _seed_letters(env: Any, *, publish: bool = True) -> None:
+    db, now = env.db, datetime.utcnow()
+    await db.roles.insert_one(
+        {"_id": VIEWER_ROLE, "name": "Chronology Reader", "scope": "organization", "is_active": True,
+         "is_system": False, "created_at": now, "updated_at": now,
+         "permissions": ["dms.document.view", "dms.chronology.view"]})
+    await db.users.insert_many([
+        {"_id": f"user-{name}", "email": f"{name}@example.com", "username": name, "disabled": False,
+         "account_type": "client_user", "roles": [role], "organization_id": ORG, "organizations": [ORG],
+         "projects": [PROJECT]}
+        for name, role in (("secondadmin", "orgadmin"), ("viewer", str(VIEWER_ROLE)))
+    ])
+    common = {"status": "completed", "lifecycle_state": "active", "created_at": now, "updated_at": now}
+    await db.documents.insert_many([
+        {"_id": LETTER_ID, "organization_id": ORG, "project_id": PROJECT, "uploadType": "letter",
+         "filename": "ABC-117.pdf", "letterNo": "ABC/KN/2026/117", "from": "M/s. ABC Infra Ltd.",
+         "to": "XYZ Consultants", "date": "2026-03-12", **common},
+        {"_id": CONTRACT_ID, "organization_id": ORG, "project_id": PROJECT, "uploadType": "contract",
+         "filename": "GCC.pdf", **common},
+        {"_id": FOREIGN_ID, "organization_id": OTHER_ORG, "project_id": OTHER_PROJECT, "uploadType": "letter",
+         "filename": "other.pdf", "letterNo": "OTH/1", "from": "Other Party", **common},
+    ])
+    if publish:
+        await _publish_evidence(db, LETTER_ID, ORG, PROJECT, "run-1", [_page(1, PAGE_1), _page(2, PAGE_2)])
+    await _publish_evidence(db, CONTRACT_ID, ORG, PROJECT, "run-c", [_page(1, "8.4 The Contractor shall be entitled to an extension of time.")])
+    await _publish_evidence(db, FOREIGN_ID, OTHER_ORG, OTHER_PROJECT, "run-f", [_page(1, "We deny the allegation made in your letter.")])
+
+
+async def _take(env: Any, name: str = "orgadmin") -> Dict[str, Any]:
+    response = await call(env, "POST", f"/documents/{LETTER_ID}/statements", name)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def _listed(env: Any, **params: Any) -> list:
+    response = await call(env, "GET", "/statements", params={"document_id": str(LETTER_ID), **params})
+    assert response.status_code == 200, response.text
+    return response.json()["items"]
+
+
+def test_every_phase_2_route_answers_404_while_the_switch_is_off(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch, enabled=False) as env:
+            await _seed_letters(env)
+            for method, path in PHASE_2_ROUTES:
+                response = await call(env, method, path, json={})
+                assert response.status_code == 404, (method, path, response.status_code)
+            assert await env.db.chronology_assertions.count_documents({}) == 0
+
+    _run(scenario)
+
+
+def test_statements_are_taken_once_with_party_page_and_revision(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await _seed_letters(env)
+            first = await _take(env)
+            assert first["recorded"] == 6 and first["already_recorded"] == 0 and first["unavailable"] is None
+            assert first["sender"]["party_role"] == "unidentified"
+            again = await _take(env)
+            assert again["recorded"] == 0 and again["already_recorded"] == 6
+            assert await env.db.chronology_assertions.count_documents(KEY) == 6
+
+            items = await _listed(env)
+            assert [item["kind"] for item in items].count("record") == 1
+            positions = [item for item in items if item["kind"] == "position"]
+            assert [item["stance"] for item in positions] == ["alleges", "alleges", "denies", "reserves", "requests"]
+            assert {item["citation"]["page_number"] for item in positions} == {1, 2}
+            for item in items:
+                assert item["organization_id"] == ORG and item["project_id"] == PROJECT
+                assert item["citation"]["canonical_revision"] == first["canonical_revision"]
+                assert item["review_state"] == "unreviewed" and item["origin"] == "rule"
+                assert item["reading"]["checked_against_page"] is False
+                assert "unidentified_party" in item["review_flags"]
+            # The other side's words are not the writer's allegation.
+            detail = [(await call(env, "GET", f"/statements/{item['assertion_id']}")).json() for item in positions]
+            quotes = [item["source"]["quote"] for item in detail]
+            assert "This contention is denied." in quotes
+            assert not any("You have stated" in quote for quote in quotes)
+            assert all(item["source"]["current"] for item in detail)
+
+            from rbac_backend.models.event_register import assert_storable
+            async for row in env.db.chronology_assertions.find({}):
+                assert_storable(row)
+
+    _run(scenario)
+
+
+def test_contract_documents_other_projects_and_weaker_accounts_are_refused(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await _seed_letters(env)
+            contract = await call(env, "POST", f"/documents/{CONTRACT_ID}/statements")
+            assert contract.status_code == 409 and "contract document" in contract.json()["detail"]
+            foreign = await call(env, "POST", f"/documents/{FOREIGN_ID}/statements")
+            assert foreign.status_code in {403, 404}
+            assert (await call(env, "POST", f"/documents/{LETTER_ID}/statements", "otherorgadmin",
+                               org=OTHER_ORG, project=OTHER_PROJECT)).status_code in {403, 404}
+            assert (await call(env, "POST", f"/documents/{LETTER_ID}/statements", None)).status_code == 401
+            # May view the chronology, may not create: reading works, taking statements does not.
+            assert (await call(env, "POST", f"/documents/{LETTER_ID}/statements", "viewer")).status_code == 403
+            assert (await call(env, "GET", "/statements", "viewer")).status_code == 200
+            # No chronology permission at all.
+            assert (await call(env, "GET", "/statements", "member")).status_code == 403
+            assert (await call(env, "GET", "/party-roles", "member")).status_code == 403
+            assert await env.db.chronology_assertions.count_documents({}) == 0
+
+            await _take(env)
+            (one,) = [item for item in await _listed(env) if item["stance"] == "denies"]
+            for method, path, body in (
+                ("POST", f"/statements/{one['assertion_id']}/review", {}),
+                ("POST", f"/statements/{one['assertion_id']}/reject", {"reason": "Not what the page says"}),
+                ("POST", f"/statements/{one['assertion_id']}/correct", {"reason": "Read wrongly here", "stance": "disputes"}),
+                ("PUT", "/party-roles/abc-infra", {"party_label": "ABC Infra Limited", "party_role": "contractor",
+                                                    "reason": "Named as Contractor in the Agreement"}),
+                ("POST", "/party-roles/propose", None),
+            ):
+                assert (await call(env, method, path, "viewer", json=body)).status_code == 403, path
+            # A statement of this project is not found from another project.
+            assert (await call(env, "GET", f"/statements/{one['assertion_id']}", "otherorgadmin", org=OTHER_ORG,
+                               project=OTHER_PROJECT)).status_code == 404
+            assert (await call(env, "GET", "/statements", "otherorgadmin", org=OTHER_ORG,
+                               project=OTHER_PROJECT)).json()["total"] == 0
+
+    _run(scenario)
+
+
+def test_the_role_map_names_the_party_and_checked_statements_are_not_overwritten(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await _seed_letters(env)
+            await _take(env)
+            proposed = await call(env, "POST", "/party-roles/propose")
+            assert proposed.status_code == 200 and proposed.json()["proposed"] == 2
+            roles = (await call(env, "GET", "/party-roles")).json()["items"]
+            # Names are proposed; the role is never guessed.
+            assert {row["party_role"] for row in roles} == {"unidentified"}
+            assert {row["party_key"] for row in roles} == {"abc-infra", "xyz-consultants"}
+            assert not any(row["party_label"] == "GCC.pdf" for row in roles)
+            assert (await call(env, "POST", "/party-roles/propose")).json()["proposed"] == 0
+
+            items = await _listed(env)
+            checked = next(item for item in items if item["stance"] == "denies")
+            assert (await call(env, "POST", f"/statements/{checked['assertion_id']}/review", json={})).status_code == 200
+
+            body = {"party_label": "ABC Infra Limited", "party_role": "contractor",
+                    "aliases": ["M/s. ABC Infra Ltd."], "reason": "Named as Contractor in the Contract Agreement"}
+            assert (await call(env, "PUT", "/party-roles/abc-infra", json={**body, "reason": "short"})).status_code == 422
+            assert (await call(env, "PUT", "/party-roles/abc-infra", json={**body, "party_role": "claimant"})).status_code == 422
+            done = await call(env, "PUT", "/party-roles/abc-infra", json=body)
+            assert done.status_code == 200, done.text
+            assert done.json()["unreviewed_statements_updated"] == 5
+            assert done.json()["checked_statements_flagged"] == 1
+            assert done.json()["review_state"] == "reviewed" and done.json()["reviewed_by"] == "user-orgadmin"
+
+            after = {item["assertion_id"]: item for item in await _listed(env)}
+            kept = after[checked["assertion_id"]]
+            assert kept["asserted_by"]["party_role"] == "unidentified"
+            assert "party_role_changed" in kept["review_flags"]
+            for assertion_id, item in after.items():
+                if assertion_id != checked["assertion_id"]:
+                    assert item["asserted_by"] == {"party_role": "contractor", "party_label": "ABC Infra Limited",
+                                                   "party_key": "abc-infra"}
+                    assert "unidentified_party" not in item["review_flags"]
+            # A name cannot answer to two parties.
+            clash = await call(env, "PUT", "/party-roles/abc-civil", json={**body, "party_label": "ABC Civil"})
+            assert clash.status_code == 409
+            history = await call(env, "GET", "/revisions/party_role/abc-infra")
+            assert [row["action"] for row in history.json()["items"]] == ["proposed", "role_set"]
+            assert history.json()["items"][1]["reason"] == body["reason"]
+
+    _run(scenario)
+
+
+def test_review_verification_correction_and_rejection(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await _seed_letters(env)
+            await _take(env)
+            items = await _listed(env)
+            claim = next(item for item in items if item["event_type"] == "extension_of_time")
+            path = f"/statements/{claim['assertion_id']}"
+
+            assert (await call(env, "POST", f"{path}/verify", json={})).status_code == 409
+            reviewed = await call(env, "POST", f"{path}/review", json={"note": "Matches page 1"})
+            assert reviewed.status_code == 200 and reviewed.json()["review_state"] == "reviewed"
+            assert reviewed.json()["reading"]["is_party_position"] is True
+            assert (await call(env, "POST", f"{path}/review", json={})).status_code == 409
+            # The reviewer cannot be the verifier.
+            assert (await call(env, "POST", f"{path}/verify", json={})).status_code == 409
+            verified = await call(env, "POST", f"{path}/verify", "secondadmin", json={})
+            assert verified.status_code == 200 and verified.json()["verified_by"] == "user-secondadmin"
+            # Verified says the record matches the page. It is still the writer's allegation.
+            assert verified.json()["kind"] == "position" and verified.json()["stance"] == "alleges"
+
+            # No request can make it a record or give it a standing.
+            for body in ({"reason": "Make it a recorded fact", "kind": "record"},
+                         {"reason": "Make it a recorded fact", "kind": "joint_record"},
+                         {"reason": "Mark it as established", "standing": "established"},
+                         {"reason": "Mark it as established", "stance": "proves"},
+                         {"reason": "Change the place on the page", "citation": {"page_number": 9}},
+                         {"reason": "Nothing to change at all"}):
+                refused = await call(env, "POST", f"{path}/correct", json=body)
+                assert refused.status_code == 422, (body, refused.status_code)
+            assert (await call(env, "POST", f"{path}/review", json={"standing": "established"})).status_code == 422
+
+            request = next(item for item in items if item["stance"] == "requests")
+            corrected = await call(env, "POST", f"/statements/{request['assertion_id']}/correct", json={
+                "reason": "This sentence gives notice of the date, it is not only a request",
+                "stance": "notifies", "proposition": "Writer notifies that handing over is needed by 20 March 2026",
+                "dates": [{"date_type": "due", "value": "2026-03-20", "text_as_written": "20.03.2026"}]})
+            assert corrected.status_code == 200, corrected.text
+            new = corrected.json()
+            assert new["assertion_id"] != request["assertion_id"] and new["origin"] == "person"
+            assert new["stance"] == "notifies" and new["citation"] == request["citation"]
+            assert new["review_state"] == "reviewed" and new["reviewed_by"] == "user-orgadmin"
+            assert new["extraction"]["corrects_assertion_id"] == request["assertion_id"]
+            old = await env.db.chronology_assertions.find_one({"assertion_id": request["assertion_id"]})
+            assert old["state"] == "superseded" and old["superseded_by_assertion_id"] == new["assertion_id"]
+            assert old["stance"] == "requests"
+            assert (await call(env, "POST", f"/statements/{request['assertion_id']}/review", json={})).status_code == 409
+            current = await _listed(env)
+            assert request["assertion_id"] not in {item["assertion_id"] for item in current}
+            assert request["assertion_id"] in {item["assertion_id"] for item in await _listed(env, include_replaced=True)}
+            # The corrector reviewed it; a different person verifies.
+            assert (await call(env, "POST", f"/statements/{new['assertion_id']}/verify", json={})).status_code == 409
+            assert (await call(env, "POST", f"/statements/{new['assertion_id']}/verify", "secondadmin",
+                               json={})).status_code == 200
+
+            wrong = next(item for item in items if item["stance"] == "reserves")
+            assert (await call(env, "POST", f"/statements/{wrong['assertion_id']}/reject",
+                               json={"reason": "short"})).status_code == 422
+            rejected = await call(env, "POST", f"/statements/{wrong['assertion_id']}/reject",
+                                  json={"reason": "The page reserves a right, it claims no cost"})
+            assert rejected.status_code == 200 and rejected.json()["review_state"] == "rejected"
+            assert await env.db.chronology_assertions.count_documents({"assertion_id": wrong["assertion_id"]}) == 1
+            assert (await call(env, "POST", f"/statements/{wrong['assertion_id']}/reject",
+                               json={"reason": "The page reserves a right, it claims no cost"})).status_code == 409
+            assert [item["assertion_id"] for item in await _listed(env, review_state="rejected")] == [wrong["assertion_id"]]
+
+            history = (await call(env, "GET", f"/revisions/assertion/{request['assertion_id']}")).json()["items"]
+            assert [row["action"] for row in history] == ["corrected"]
+            assert history[0]["actor_id"] == "user-orgadmin"
+
+            from rbac_backend.models.event_register import assert_storable
+            async for row in env.db.chronology_assertions.find({}):
+                assert_storable(row)
+                assert row["kind"] in {"position", "record"}
+
+    _run(scenario)
+
+
+def test_reading_the_letter_again_keeps_checks_on_unchanged_words_only(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await _seed_letters(env)
+            first = await _take(env)
+            items = await _listed(env)
+            on_page_1 = next(item for item in items if item["stance"] == "denies")
+            on_page_2 = next(item for item in items if item["stance"] == "reserves")
+            for item in (on_page_1, on_page_2):
+                assert (await call(env, "POST", f"/statements/{item['assertion_id']}/review", json={})).status_code == 200
+
+            # The letter is extracted again: page 1 is the same, page 2 now reads differently.
+            await _publish_evidence(env.db, LETTER_ID, ORG, PROJECT, "run-2", [_page(1, PAGE_1), _page(2, PAGE_2_CHANGED)])
+            stale_view = (await call(env, "GET", f"/statements/{on_page_2['assertion_id']}")).json()
+            assert stale_view["source"]["current"] is False and stale_view["source"]["quote"] is None
+
+            second = await _take(env)
+            assert second["canonical_revision"] != first["canonical_revision"]
+            assert second["recorded"] == 6 and second["made_stale"] == 1 and second["carried_forward"] == 1
+
+            rows = {row["assertion_id"]: row async for row in env.db.chronology_assertions.find(KEY)}
+            old_1, old_2 = rows[on_page_1["assertion_id"]], rows[on_page_2["assertion_id"]]
+            assert old_1["state"] == "superseded"
+            kept = rows[old_1["superseded_by_assertion_id"]]
+            assert kept["review_state"] == "reviewed" and kept["reviewed_by"] == "user-orgadmin"
+            assert kept["extraction"]["carried_from_assertion_id"] == old_1["assertion_id"]
+            assert kept["citation"]["canonical_revision"] == second["canonical_revision"]
+            # The changed sentence lost its check: the old record is stale, the new one unreviewed.
+            assert old_2["state"] == "stale" and old_2["review_state"] == "reviewed"
+            fresh = [row for row in rows.values() if row["state"] == "active" and row.get("stance") == "reserves"]
+            assert len(fresh) == 1 and fresh[0]["review_state"] == "unreviewed"
+            active = [row for row in rows.values() if row["state"] == "active"]
+            assert len(active) == 6 and {row["citation"]["canonical_revision"] for row in active} == {
+                second["canonical_revision"]}
+
+    _run(scenario)
+
+
+def test_a_letter_without_page_text_gives_no_statement(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await _seed_letters(env, publish=False)
+            response = await call(env, "POST", f"/documents/{LETTER_ID}/statements")
+            assert response.status_code == 200
+            assert response.json()["recorded"] == 0 and "not available" in response.json()["unavailable"]
+            assert await env.db.chronology_assertions.count_documents({}) == 0
+            assert register_env.LETTER  # the Phase 1 environment is the one in use
+
+    _run(scenario)
