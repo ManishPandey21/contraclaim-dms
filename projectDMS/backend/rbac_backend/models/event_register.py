@@ -277,6 +277,8 @@ class ChronologyAssertion(_Record):
     review_flags: List[str] = Field(default_factory=list)
     state: RecordState = RecordState.ACTIVE
     superseded_by_assertion_id: Optional[str] = None
+    #: The statement of an earlier revision whose review this one carries (unchanged page).
+    review_carried_from: Optional[str] = None
     run_id: Optional[str] = None
     created_at: datetime
     updated_at: datetime
@@ -350,6 +352,10 @@ class EventDevelopment(_Record):
     review_flags: List[str] = Field(default_factory=list)
     state: RecordState = RecordState.ACTIVE
     superseded_at: Optional[datetime] = None
+    #: Fields a person has edited; an automatic write leaves them alone.
+    human_edited_fields: List[str] = Field(default_factory=list)
+    #: The development of an earlier revision this one continues (same statement, unchanged page).
+    carried_from_development_id: Optional[str] = None
     run_id: Optional[str] = None
     recorded_at: datetime
     updated_at: datetime
@@ -383,6 +389,10 @@ class ContractualEvent(_Record):
     verified_at: Optional[datetime] = None
     #: Fields a person set; an automatic run never overwrites them.
     human_edited_fields: List[str] = Field(default_factory=list)
+    #: Open points for a reviewer, such as ``possible_duplicate``.
+    review_flags: List[str] = Field(default_factory=list)
+    #: The statement the event was opened for, when a run opened it.
+    seed_assertion_id: Optional[str] = None
     state: RecordState = RecordState.ACTIVE
     merged_into_event_uuid: Optional[str] = None
     revision: int = Field(default=1, ge=1)
@@ -603,6 +613,8 @@ class RegisterRun(_Record):
     lease_owner: Optional[str] = None
     lease_expires_at: Optional[datetime] = None
     counts: Dict[str, int] = Field(default_factory=dict)
+    #: A dry run reads and reports what it would write, and writes nothing.
+    dry_run: bool = False
     error: Optional[str] = Field(default=None, max_length=2000)
     created_at: datetime
     updated_at: datetime

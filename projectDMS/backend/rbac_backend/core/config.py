@@ -199,6 +199,17 @@ class Settings(BaseSettings):
     # Off until the owner approves switching it on for an environment; while
     # off, every /api/event-register route answers 404 and nothing is written.
     EVENT_REGISTER_ENABLED: bool = Field(default=False, validation_alias="EVENT_REGISTER_ENABLED")
+    # Which projects the register works for, as "organisation_id:project_id"
+    # separated by commas, or "*" for every project. Empty: no document is
+    # processed for any project. Non-empty: only the listed projects are
+    # processed, and only they can be read. This is how a pilot is kept to one
+    # project while every other project stays untouched.
+    EVENT_REGISTER_SCOPES: str = Field(default="", validation_alias="EVENT_REGISTER_SCOPES")
+    # The background worker that carries out queued register runs. Off by
+    # default; set on one worker service only.
+    START_EVENT_REGISTER_WORKERS: bool = Field(default=False, validation_alias="START_EVENT_REGISTER_WORKERS")
+    EVENT_REGISTER_RUN_LEASE_SECONDS: int = Field(default=300, validation_alias="EVENT_REGISTER_RUN_LEASE_SECONDS")
+    EVENT_REGISTER_RUN_MAX_ATTEMPTS: int = Field(default=3, validation_alias="EVENT_REGISTER_RUN_MAX_ATTEMPTS")
 
     # Unified extraction rollout. Off globally; organisations are opted in one
     # at a time through the canary allowlist. The decision is recorded on each

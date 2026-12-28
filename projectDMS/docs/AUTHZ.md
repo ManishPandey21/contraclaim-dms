@@ -779,6 +779,17 @@ Records and rules: `models/event_register.py`, `services/event_register/`. The
 register is off unless `EVENT_REGISTER_ENABLED` is set; while it is off every
 route below answers 404 before anything else is checked.
 
+**Pilot list (Phase 3).** `EVENT_REGISTER_SCOPES` names the projects the register
+works for, as `organisation_id:project_id` separated by commas (`*` for every
+project). While it is empty no document of any project is processed. Once it
+names projects, only their documents are processed and only their registers can
+be read: every route answers 404 for a project that is not listed. The list is
+consulted after the permission check, so an account without
+`dms.chronology.view` still gets 403 and learns nothing about the list. Runs are
+queued by the upload and metadata-correction paths and carried out by a worker
+that starts only where `START_EVENT_REGISTER_WORKERS` is set; neither does
+anything for a project that is not listed.
+
 Every route is a read, is held to the organisation and project selected in the
 navbar, and is authorised by `PolicyService.authorize` with
 `dms.chronology.view` (entitlement `feature.dms.chronology`). A record of

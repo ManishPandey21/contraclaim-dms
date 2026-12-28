@@ -335,6 +335,26 @@ def test_nothing_crosses_an_organisation_or_a_project(monkeypatch) -> None:
     _run(scenario)
 
 
+def test_a_pilot_list_keeps_every_other_project_closed(monkeypatch) -> None:
+    async def scenario() -> None:
+        from rbac_backend.core.config import settings
+
+        async with _env(monkeypatch) as env:
+            await env.event_with_statement()
+            monkeypatch.setattr(settings, "EVENT_REGISTER_SCOPES", f"{ORG}:{PROJECT}")
+            assert (await env.get("/events")).json()["total"] == 1
+            # A project that is not on the list answers 404 on every route, to an administrator who reaches it.
+            for path in ROUTES:
+                assert (await env.get(path, project=SIBLING)).status_code == 404, path
+                assert (await env.get(path, "otherorgadmin", org=OTHER_ORG, project=OTHER_PROJECT)).status_code == 404, path
+                # The permission is still asked first: the list is not disclosed to someone without it.
+                assert (await env.get(path, "member", project=SIBLING)).status_code == 403, path
+            monkeypatch.setattr(settings, "EVENT_REGISTER_SCOPES", f"{ORG}:{SIBLING}")
+            assert (await env.get("/events")).status_code == 404
+
+    _run(scenario)
+
+
 def test_a_merged_event_keeps_resolving_and_only_a_person_merges(monkeypatch) -> None:
     async def scenario() -> None:
         async with _env(monkeypatch) as env:

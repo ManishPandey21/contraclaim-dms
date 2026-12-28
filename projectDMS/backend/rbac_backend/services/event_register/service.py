@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from ...core.permissions import Permissions
 from ...models.event_register import RecordState
 from ..decision_documents import DECISIONS, reliance_eligible
-from . import lifecycle, views
+from . import lifecycle, scope, views
 from .identifiers import graph_key
 from .store import (
     ASSERTIONS,
@@ -70,15 +70,18 @@ class EventRegisterService:
 
     async def _authorize(self, current_user: Any, key: Mapping[str, str],
                          permission: str = Permissions.CHRONOLOGY_VIEW) -> None:
-        if self.policy_service is None:
-            return
-        await self.policy_service.authorize(
-            current_user,
-            permission,
-            resource_type="event_register",
-            organization_id=key["organization_id"],
-            project_id=key["project_id"],
-        )
+        if self.policy_service is not None:
+            await self.policy_service.authorize(
+                current_user,
+                permission,
+                resource_type="event_register",
+                organization_id=key["organization_id"],
+                project_id=key["project_id"],
+            )
+        # Asked only after the permission check, so a refusal says nothing
+        # about which projects the register is switched on for.
+        if not scope.reading_allowed(key["organization_id"], key["project_id"]):
+            raise RegisterNotFound("The event register is not switched on for this project")
 
     async def _rows(self, collection: str, query: Mapping[str, Any], sort: Optional[List[Any]] = None,
                     limit: int = 2000) -> List[Dict[str, Any]]:
