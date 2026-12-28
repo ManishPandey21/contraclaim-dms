@@ -12,6 +12,17 @@ const RouteSkeleton = () => (
   </div>
 );
 
+/** Says why the earlier screen is showing when the Bench only needs an organisation. */
+export const SelectOrganizationNotice: React.FC = () => (
+  <div role="status" className="rounded-lg border border-l-4 border-l-sky-600 bg-card p-4">
+    <p className="text-sm font-semibold">Select an organisation to use the Letter Bench</p>
+    <p className="text-sm text-muted-foreground">
+      The Letter Bench is on for you, but no organisation is selected. Choose the organisation and project at the
+      top of the page. Until then the earlier drafting screens are shown.
+    </p>
+  </div>
+);
+
 /**
  * Wraps the earlier input / strategy / draft screens. A letter that has a Bench
  * goes to the Bench; a letter started in the earlier screens keeps them, which
@@ -24,7 +35,19 @@ export const LegacyOrBench: React.FC<{ children: React.ReactNode }> = ({ childre
   const availability = useBenchAvailability();
   const bench = useBench(id, { enabled: availability.enabled && !classic });
 
-  if (classic || (!availability.isLoading && !availability.enabled)) return <>{children}</>;
+  if (classic) return <>{children}</>;
+  if (!availability.isLoading && !availability.enabled) {
+    return (
+      <>
+        {availability.needsOrganization && (
+          <div className="container mx-auto px-6 pt-6">
+            <SelectOrganizationNotice />
+          </div>
+        )}
+        {children}
+      </>
+    );
+  }
   if (availability.isLoading || bench.isLoading) return <RouteSkeleton />;
   if (bench.data) return <Navigate to={`/letters/${id}/bench`} replace />;
   return <>{children}</>;

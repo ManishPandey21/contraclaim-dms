@@ -220,6 +220,8 @@ export interface BenchResponse {
 export interface BenchAvailability {
   enabled: boolean;
   rollout_mode: string;
+  /** Off only because no organisation is selected in the navbar. */
+  select_organization?: boolean;
 }
 
 export interface BenchOpenResponse {
