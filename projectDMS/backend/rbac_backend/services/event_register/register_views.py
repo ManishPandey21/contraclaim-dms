@@ -117,6 +117,12 @@ def _links(event: Mapping[str, Any], *kinds: str) -> List[Tuple[str, str]]:
         for link in development.get("links") or []
         if link.get("target_type") in kinds and link.get("target_id")
     }
+    # Links a person or a rule made between the event itself and a claim or variation.
+    found |= {
+        (str(link.get("target_type")), str(link.get("target_id")))
+        for link in event.get("record_links") or []
+        if link.get("target_type") in kinds and link.get("target_id")
+    }
     return sorted(found)
 
 
