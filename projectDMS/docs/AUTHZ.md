@@ -871,6 +871,18 @@ What these routes cannot do, by construction:
   `build_statement_service` is the one place the switch is read, for routes
   and for queued runs.
 
+### The screen
+
+`client/src/pages/LetterStatementsPage.tsx` at `/letter-statements`, shown to a
+person with `dms.chronology.view`. It lists the party roles and the statements,
+filtered by letter and by check, and offers each step: read the statements of a
+letter, first check, second check, reject, correct, list senders and recipients,
+set a role. The screen decides nothing: every step is sent to the routes above
+and the server's refusal is shown as given. It has no control that marks a
+statement true, admitted or established, and its test asserts that. While the
+register is switched off it says so instead of showing an error. It is not in
+the sidebar yet, so that a switched-off production shows no dead entry.
+
 ## Removed / forbidden
 
 These were removed in the Week-1 consolidation and are blocked by a pre-commit hook

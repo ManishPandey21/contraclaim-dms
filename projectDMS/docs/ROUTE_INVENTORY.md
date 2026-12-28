@@ -26,6 +26,7 @@ The guard test `client/src/config/__tests__/routeInventory.test.ts` fails when a
 | `/documentsearch` | EnhancedDocumentsPage | `dms.document.view` | Yes | |
 | `/extraction-reviews` | ExtractionReviewQueuePage | `dms.document.view` | Yes (`dms.document.review_extraction`) | Release 1.1.1 review queue; page decisions are server-gated by `dms.document.review_extraction`. |
 | `/decision-documents` | DecisionDocumentsPage | `dms.document.view` | Yes (`dms.document.view`) | Decision documents and their passages; every step is decided by the server from the role that may classify that kind of decision. |
+| `/letter-statements` | LetterStatementsPage | `dms.chronology.view` | No | Statements read from letters and the project's party roles (event register, Phase 2). Not in the sidebar while the register is switched off; every step is decided by the server. |
 | `/tags` | TagsPage | `tags:read` | No | |
 | `/profile` | ProfilePage | Open | Footer | |
 | `/users` | UsersPage | `users:read` | Yes | |

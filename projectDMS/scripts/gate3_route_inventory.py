@@ -152,6 +152,9 @@ PAGE_STATES: Dict[str, PageStates] = {
     "DecisionDocumentsPage": _fetching(
         error="client/src/pages/__tests__/DecisionDocumentsPage.test.tsx"
     ),
+    "LetterStatementsPage": _fetching(
+        error="client/src/pages/__tests__/LetterStatementsPage.test.tsx"
+    ),
     "TagsPage": _fetching(),
     "ProfilePage": _fetching(empty=False),
     "UsersPage": _fetching(),
