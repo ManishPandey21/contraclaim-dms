@@ -373,3 +373,58 @@ def test_a_letter_without_page_text_gives_no_statement(monkeypatch) -> None:
             assert register_env.LETTER  # the Phase 1 environment is the one in use
 
     _run(scenario)
+
+
+def test_a_queued_run_takes_the_same_statements_without_a_user(monkeypatch) -> None:
+    async def scenario() -> None:
+        from rbac_backend.services.event_register.service import RegisterNotFound
+        from rbac_backend.services.event_register.statement_service import StatementService
+        from rbac_backend.services.event_register.store import RegisterConflict
+        from rbac_backend.services.falkor_graph_service import normalize_letter_code
+
+        async with _env(monkeypatch) as env:
+            await _seed_letters(env)
+            reply_id, cited_id = ObjectId(), ObjectId()
+            now = datetime.utcnow()
+            common = {"organization_id": ORG, "project_id": PROJECT, "uploadType": "letter", "status": "completed",
+                      "lifecycle_state": "active", "created_at": now, "updated_at": now}
+            await env.db.documents.insert_many([
+                {"_id": reply_id, "filename": "XYZ-61.pdf", "letterNo": "XYZ/ENG/61", "from": "XYZ Consultants",
+                 "letterNoNormalized": normalize_letter_code("XYZ/ENG/61"), **common},
+                {"_id": cited_id, "filename": "ABC-090.pdf", "letterNo": "ABC/KN/2026/090", "from": "ABC Infra",
+                 "letterNoNormalized": normalize_letter_code("ABC/KN/2026/090"), **common},
+            ])
+            await _publish_evidence(env.db, reply_id, ORG, PROJECT, "run-r", [_page(1, (
+                "XYZ/ENG/61\n\nThe contention in your letter No. ABC/KN/2026/090 dated 01.03.2026 is not correct. "
+                "The Contractor has failed to submit the programme under Clause 8.3(a)."))])
+            service = StatementService(env.db)  # no policy service: a run has no user
+            document = await env.db.documents.find_one({"_id": reply_id})
+            head = await env.db.document_extraction_heads.find_one({"document_id": str(reply_id)})
+            run = {"document_id": str(reply_id), "canonical_revision": head["canonical_revision"]}
+
+            taken = await service.extract_for_run(KEY, document, run)
+            assert taken["recorded"] == 3 and taken["unavailable"] is None
+            assert (await service.extract_for_run(KEY, document, run))["recorded"] == 0
+            rows = [row async for row in env.db.chronology_assertions.find({"citation.document_id": str(reply_id)})]
+            disputed = next(row for row in rows if row.get("stance") == "disputes")
+            # The cited letter is named when exactly one letter of the project has that number.
+            assert disputed["references"] == [{"letter_no_raw": "ABC/KN/2026/090", "date_raw": "01.03.2026",
+                                               "document_id": str(cited_id)}]
+            alleged = next(row for row in rows if row.get("stance") == "alleges")
+            assert [(m["text_as_written"], m["clause_no"]) for m in alleged["clause_mentions"]] == [
+                ("Clause 8.3(a)", "8.3(a)")]
+
+            # The scope is the document's own, checked against what the run was queued for.
+            other = {"organization_id": OTHER_ORG, "project_id": OTHER_PROJECT}
+            with pytest.raises(RegisterNotFound):
+                await service.extract_for_run(other, document, run)
+            with pytest.raises(RegisterNotFound):
+                await service.extract_for_run(KEY, {**document, "lifecycle_state": "deleted"}, run)
+            with pytest.raises(RegisterConflict):
+                await service.extract_for_run(KEY, document, {**run, "canonical_revision": head["canonical_revision"] + 1})
+            contract = await env.db.documents.find_one({"_id": CONTRACT_ID})
+            with pytest.raises(RegisterConflict):
+                await service.extract_for_run(KEY, contract, {"document_id": str(CONTRACT_ID)})
+            assert await env.db.chronology_assertions.count_documents({"citation.document_id": str(CONTRACT_ID)}) == 0
+
+    _run(scenario)

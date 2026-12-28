@@ -102,8 +102,7 @@ class StatementService:
     async def extract_document(self, current_user: Any, *, org_id: str, project_id: str, document_id: str,
                                selection: Any) -> Dict[str, Any]:
         """Take the statements of one letter from its canonical page text. Idempotent per revision."""
-        from ..canonical_evidence_service import EVIDENCE_PUBLISHED, _find_document, get_document_canonical_evidence
-        from ..contract_source import is_contract_source
+        from ..canonical_evidence_service import _find_document, get_document_canonical_evidence
 
         key = self.store.key(org_id, project_id)
         await self._authorize(current_user, key, Permissions.CHRONOLOGY_CREATE)
@@ -114,6 +113,39 @@ class StatementService:
         if str(evidence.organization_id or "") != key["organization_id"] or str(evidence.project_id or "") != key["project_id"]:
             raise RegisterNotFound("No such document in this project")
         document = await _find_document(self.db, str(document_id)) or {}
+        return await self._take(key, document, evidence, _actor(current_user))
+
+    async def extract_for_run(self, key: Mapping[str, str], document: Mapping[str, Any],
+                              run: Mapping[str, Any]) -> Dict[str, Any]:
+        """The same taking of statements for a queued run, which has no user and no navbar selection.
+
+        The run's authority is the queue's: the document row decides the scope
+        and must be of the organisation and project the run was queued for. A
+        deleted document, a contract source and a revision that is no longer
+        the published one are refused, exactly as for a person.
+        """
+        from ..canonical_evidence_service import _read_canonical_evidence
+
+        key = self.store.key(key.get("organization_id"), key.get("project_id"))
+        organization = str(document.get("organization_id") or document.get("organizationId") or "")
+        project = str(document.get("project_id") or document.get("projectId") or "")
+        if (organization, project) != (key["organization_id"], key["project_id"]):
+            raise RegisterNotFound("The document is not of the project this run was queued for")
+        if document.get("lifecycle_state") == "deleted":
+            raise RegisterNotFound("The document has been deleted")
+        evidence = await _read_canonical_evidence(self.db, dict(document))
+        wanted = run.get("canonical_revision")
+        if wanted is not None and evidence.canonical_revision is not None and int(wanted) != int(evidence.canonical_revision):
+            raise RegisterConflict(
+                f"The run was queued for revision {wanted}; revision {evidence.canonical_revision} is the published one"
+            )
+        return await self._take(key, document, evidence, None)
+
+    async def _take(self, key: Mapping[str, str], document: Mapping[str, Any], evidence: Any,
+                    actor_id: Optional[str]) -> Dict[str, Any]:
+        from ..canonical_evidence_service import EVIDENCE_PUBLISHED
+        from ..contract_source import is_contract_source
+
         if await is_contract_source(self.db, evidence.document_id, document):
             raise RegisterConflict(
                 "This is a contract document. Statements are taken from correspondence only; "
@@ -149,6 +181,7 @@ class StatementService:
             )
             rows.extend(accepted["statements"])
             out["model_proposals"] = {"kept": len(accepted["statements"]), "dropped": accepted["dropped"]}
+        await self._resolve_references(key, evidence.document_id, rows)
         out["truncated"] = result["truncated"]
         out["sender"] = result["sender"]
 
@@ -197,11 +230,37 @@ class StatementService:
                     key, "assertion", old["assertion_id"],
                     await self.store._next_revision(key, "assertion", old["assertion_id"]),
                     "superseded_by_new_revision" if new_id else "source_revision_changed",
-                    actor_id=_actor(current_user), origin=Origin.RULE.value,
+                    actor_id=actor_id, origin=Origin.RULE.value,
                     reason=f"Canonical revision {source['canonical_revision']} of the document was read",
                     before={"state": RecordState.ACTIVE.value}, after=change,
                 )
         return out
+
+    async def _resolve_references(self, key: Mapping[str, str], own_document_id: str,
+                                  rows: Sequence[Dict[str, Any]]) -> None:
+        """Name the letter a statement cites, when exactly one letter of the project has that number."""
+        from ..contract_source import general_library_only
+        from ..falkor_graph_service import normalize_letter_code
+
+        wanted: Dict[str, List[Dict[str, Any]]] = {}
+        for row in rows:
+            for reference in row.get("references") or []:
+                code = normalize_letter_code(str(reference.get("letter_no_raw") or ""))
+                if code:
+                    wanted.setdefault(code, []).append(reference)
+        if not wanted:
+            return
+        scope = {"$or": [{"organization_id": key["organization_id"]}, {"organizationId": key["organization_id"]}],
+                 "$and": [{"$or": [{"project_id": key["project_id"]}, {"projectId": key["project_id"]}]}],
+                 "lifecycle_state": {"$ne": "deleted"}, "letterNoNormalized": {"$in": sorted(wanted)}}
+        found: Dict[str, List[str]] = {}
+        async for document in self.db.documents.find(general_library_only(scope), {"letterNoNormalized": 1}):
+            found.setdefault(str(document.get("letterNoNormalized")), []).append(str(document["_id"]))
+        for code, references in wanted.items():
+            ids = [item for item in found.get(code, []) if item != str(own_document_id)]
+            if len(ids) == 1:
+                for reference in references:
+                    reference["document_id"] = ids[0]
 
     # ------------------------------------------------------------------ #
     # Reading

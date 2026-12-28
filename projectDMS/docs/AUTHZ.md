@@ -841,6 +841,10 @@ What these routes cannot do, by construction:
   (`party_role_changed`) those a person reviewed or wrote.
 - When a letter is read again, the same words on the same page keep their
   review; changed words make the old statement `stale`. Nothing is deleted.
+- A queued run has no user: `StatementService.extract_for_run(key, document, run)`
+  takes the same statements under the same refusals, with the scope read from
+  the document row and checked against the scope the run was queued for. It is
+  not reachable from any route.
 - A model's proposal is kept only when its quote is found on the page it
   cites, and is always an unreviewed position of the writer. No model is called
   by default: `StatementService(proposer=...)` is the only entry and nothing

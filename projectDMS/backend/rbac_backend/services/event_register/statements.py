@@ -186,6 +186,7 @@ _CLAUSE = re.compile(
     r"\b(?:sub-?clause|clause|cl\.|article|section|gcc|scc|pcc|copa)\s*(?:no\.?\s*)?\d+(?:\.\d+)*(?:\s*\([a-z0-9]{1,4}\))*",
     re.I,
 )
+_CLAUSE_NO = re.compile(r"\d+(?:\.\d+)*(?:\s*\([a-z0-9]{1,4}\))*", re.I)
 _AMOUNT = re.compile(r"(?:rs\.?|inr|₹)\s*(?P<value>\d[\d,]*(?:\.\d+)?)\s*(?P<scale>crores?|lakhs?|lacs?|million|billion)?", re.I)
 _QUANTITY = re.compile(r"\b(?P<value>\d{1,4})\s*(?P<unit>days?|weeks?|months?)\b", re.I)
 _REFERENCE = re.compile(
@@ -196,8 +197,11 @@ _REFERENCE = re.compile(
 
 
 def _mentions(text: str, offset: int) -> Dict[str, List[Dict[str, Any]]]:
-    clauses = [{"text_as_written": m.group(0)[:120], "start": offset + m.start(), "end": offset + m.end()}
-               for m in _CLAUSE.finditer(text)]
+    # ``clause_no`` is the number as the letter writes it. It is text: which authorised clause it
+    # means, if any, is a separate reviewed link.
+    clauses = [{"text_as_written": m.group(0)[:120], "clause_no": number.group(0) if number else None,
+                "start": offset + m.start(), "end": offset + m.end()}
+               for m in _CLAUSE.finditer(text) for number in [_CLAUSE_NO.search(m.group(0))]]
     amounts: List[Dict[str, Any]] = []
     for m in _AMOUNT.finditer(text):
         try:
