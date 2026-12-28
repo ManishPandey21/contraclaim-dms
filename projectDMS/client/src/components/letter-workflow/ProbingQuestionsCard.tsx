@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
@@ -20,6 +20,8 @@ const CATEGORY_LABEL: Record<string, string> = {
 interface Props {
   questions: ProbingQuestion[];
   existingDirections?: UserDirectionAnswer[];
+  /** Answers from an earlier run to these same questions; filled in for the drafter to confirm. */
+  earlierDirections?: UserDirectionAnswer[];
   loading?: boolean;
   onSubmit: (answers: UserDirectionAnswer[], directions?: string) => Promise<void> | void;
 }
@@ -28,10 +30,25 @@ interface Props {
  * User Direction Agent card: probing questions the drafter should answer
  * before strategy/drafting. Answers merge into subsequent runs' inputs.
  */
-const ProbingQuestionsCard = ({ questions, existingDirections, loading, onSubmit }: Props) => {
+const ProbingQuestionsCard = ({ questions, existingDirections, earlierDirections, loading, onSubmit }: Props) => {
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [freeText, setFreeText] = useState("");
   const [submitting, setSubmitting] = useState(false);
+
+  // Fill the boxes from the earlier run, never over something already typed.
+  useEffect(() => {
+    if (!earlierDirections?.length) return;
+    const isFreeText = (a: UserDirectionAnswer) => !a.question_id || a.question_id === "free_text";
+    setAnswers((prev) => {
+      const next = { ...prev };
+      for (const a of earlierDirections) {
+        if (!isFreeText(a) && !next[a.question_id as string]?.trim()) next[a.question_id as string] = a.answer;
+      }
+      return next;
+    });
+    const earlierFreeText = earlierDirections.find(isFreeText)?.answer;
+    if (earlierFreeText) setFreeText((prev) => (prev.trim() ? prev : earlierFreeText));
+  }, [earlierDirections]);
 
   const answered = useMemo(
     () => new Set((existingDirections ?? []).map((a) => a.question_id).filter(Boolean)),
@@ -65,6 +82,11 @@ const ProbingQuestionsCard = ({ questions, existingDirections, loading, onSubmit
         <p className="text-xs text-muted-foreground">
           Answer before drafting; your direction is carried into the strategy and draft.
         </p>
+        {Boolean(earlierDirections?.length) && (
+          <p role="status" className="text-xs font-medium text-foreground">
+            Your earlier answers are filled in. Check them, then choose Record direction.
+          </p>
+        )}
       </CardHeader>
       <CardContent className="space-y-3">
         {questions.map((q) => (
