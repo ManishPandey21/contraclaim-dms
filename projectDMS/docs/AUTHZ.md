@@ -807,6 +807,11 @@ phase writes.
 | `GET /event-register/revisions/{kind}/{id}` | History of one record. |
 | `GET /event-register/views` | The thirteen views of the register (Phase 4). Same permission and scope as the other routes. |
 | `GET /event-register/views/{view_key}?reading=&as_of_date=&reference=&group=` | One view through one reading (`live_working`, `reviewed`, `evidence_grade`), today or as the chronology stood on a day. A view selects and groups the same records and has no data of its own; potential claims are in none of them. |
+| `POST /event-register/events/{reference}/review`, `/developments/{development_id}/review` | `dms.chronology.edit`. One named person records that the entry was compared with its source. Says nothing about whether the statement behind it is true. |
+| `POST /event-register/events/{reference}/verify`, `/developments/{development_id}/verify` | `dms.chronology.verify`. A second, different person confirms. Refused for the person who reviewed or proposed the entry. |
+| `POST /event-register/events/{reference}/correct` | `dms.chronology.edit`. Title, description, category, asset type, location, work type and nature only, with a reason. No field for responsibility, entitlement or outcome exists; corrected fields are kept from later runs. |
+| `POST /event-register/developments/{development_id}/reject`, `/restore` | `dms.chronology.edit`, with a reason. A rejected development leaves every reading and stays on record; restoring returns it unreviewed. |
+| `POST /event-register/events/{reference}/merge`, `/unmerge`, `/split`, `/move-developments` | `dms.chronology.edit`, with a reason. Only a person rearranges events. Event IDs are never reused; a merged ID keeps leading to the event it joined and returns with an unmerge. Every record touched gets a history entry. |
 
 What is computed at read and never stored: the label of a development (who
 made it, whether one person reviewed it and a second verified it), the

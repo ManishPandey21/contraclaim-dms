@@ -22,7 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import date, datetime, timezone
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Set
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from ...models.event_register import Origin, RecordState, ReviewState, assert_storable
 from . import identifiers
@@ -329,7 +329,8 @@ class RegisterStore:
         if held:
             await self.db[DEVELOPMENTS].update_many(
                 {**key, "event_uuid": absorbed_uuid, "assertion_id": {"$in": sorted(held)}},
-                {"$set": {"state": RecordState.SUPERSEDED.value, "superseded_at": now, "updated_at": now}},
+                {"$set": {"state": RecordState.SUPERSEDED.value, "superseded_at": now, "updated_at": now,
+                          "set_aside_by_merge_into": into_uuid}},
             )
         await self.db[DEVELOPMENTS].update_many(
             {**key, "event_uuid": absorbed_uuid, "state": {"$ne": RecordState.SUPERSEDED.value}},
@@ -730,3 +731,222 @@ class RegisterStore:
                            await self._next_revision(key, "obligation_instance", instance_id), "response_noted",
                            actor_id=None, origin=Origin.RULE.value, after=change)
         return True
+
+    # ------------------------------------------------------------------ #
+    # What a reviewer may change (Phase 6)
+    # ------------------------------------------------------------------ #
+    #: The descriptive fields of an event a person may correct. None of them says who is
+    #: right: responsibility, entitlement and outcome are never typed into an event.
+    EDITABLE_EVENT_FIELDS = ("title", "description", "category", "asset_type", "location", "work_type", "issue_nature")
+
+    @staticmethod
+    def _person(actor_id: Any, reason: Any, what: str) -> Tuple[str, str]:
+        text = str(reason or "").strip()
+        if not actor_id or len(text) < 10:
+            raise RegisterError(f"{what} is made by a named person, with a reason of at least 10 characters")
+        return str(actor_id), text
+
+    async def _active_event(self, key: Mapping[str, str], event_uuid: str) -> Dict[str, Any]:
+        row = await self.db[EVENTS].find_one({**key, "event_uuid": event_uuid})
+        if not row:
+            raise RegisterError("No such event in this project")
+        if row.get("state") != RecordState.ACTIVE.value:
+            raise RegisterConflict("The event is merged or no longer active")
+        return row
+
+    async def _repoint_placements(self, key: Mapping[str, str], assertion_ids: Iterable[Any], event_uuid: str) -> None:
+        """A later run reads where a statement was placed; a person's move is what it must find."""
+        wanted = [f"placement:{value}" for value in assertion_ids if value]
+        if wanted:
+            await self.db[COUNTERS].update_many({"_id": {"$in": wanted}, **key}, {"$set": {"event_uuid": event_uuid}})
+
+    async def edit_event(self, key: Mapping[str, str], *, event_uuid: str, changes: Mapping[str, Any],
+                         actor_id: str, reason: str, expected_revision: Optional[int] = None) -> Dict[str, Any]:
+        """Correct an event's description. The fields are marked as a person's, so no run overwrites them."""
+        actor, why = self._person(actor_id, reason, "A correction")
+        unknown = sorted(set(changes) - set(self.EDITABLE_EVENT_FIELDS))
+        if unknown:
+            raise RegisterError("These fields of an event cannot be typed in: " + ", ".join(unknown))
+        row = await self._active_event(key, event_uuid)
+        if expected_revision is not None and int(expected_revision) != int(row.get("revision") or 1):
+            raise RegisterConflict("The event changed since it was read; read it again")
+        change = {name: (str(value).strip() if value is not None else None) for name, value in changes.items()}
+        change = {name: value for name, value in change.items() if value != row.get(name)}
+        if "title" in change and not change["title"]:
+            raise RegisterError("An event needs a title")
+        if not change:
+            return row
+        assert_storable({**row, **change})
+        revision = int(row.get("revision") or 1) + 1
+        updated = await self.db[EVENTS].update_one(
+            {**key, "event_uuid": event_uuid, "revision": row.get("revision")},
+            {"$set": {**change, "revision": revision, "updated_at": _now()},
+             "$addToSet": {"human_edited_fields": {"$each": sorted(change)}}},
+        )
+        if not updated.modified_count:
+            raise RegisterConflict("The event changed while it was being corrected; read it again")
+        await self._revise(key, "event", event_uuid, revision, "corrected", actor_id=actor, origin=Origin.PERSON.value,
+                           reason=why, before={name: row.get(name) for name in change}, after=change)
+        return await self.db[EVENTS].find_one({**key, "event_uuid": event_uuid})
+
+    async def withdraw_development(self, key: Mapping[str, str], *, development_id: str, actor_id: str,
+                                   reason: str) -> Dict[str, Any]:
+        """Reject a development: it leaves every reading, and stays on record with who rejected it and why.
+
+        The statement it rested on is untouched: rejecting where a statement
+        was put says nothing about the statement.
+        """
+        actor, why = self._person(actor_id, reason, "A rejection")
+        row = await self.db[DEVELOPMENTS].find_one({**key, "development_id": development_id})
+        if not row:
+            raise RegisterError("No such development in this project")
+        if row.get("state") != RecordState.ACTIVE.value:
+            raise RegisterConflict("The development is no longer active")
+        now = _now()
+        change = {"state": RecordState.WITHDRAWN.value, "withdrawn_by": actor, "withdrawn_at": now, "withdrawal_reason": why}
+        updated = await self.db[DEVELOPMENTS].update_one(
+            {**key, "development_id": development_id, "state": RecordState.ACTIVE.value},
+            {"$set": {**change, "updated_at": now}},
+        )
+        if not updated.modified_count:
+            raise RegisterConflict("The development changed while it was being rejected; read it again")
+        revision = await self._next_revision(key, "development", development_id)
+        await self._revise(key, "development", development_id, revision, "rejected", actor_id=actor,
+                           origin=Origin.PERSON.value, reason=why, before={"state": row.get("state")}, after=change)
+        return await self.db[DEVELOPMENTS].find_one({**key, "development_id": development_id})
+
+    async def restore_development(self, key: Mapping[str, str], *, development_id: str, actor_id: str,
+                                  reason: str) -> Dict[str, Any]:
+        """Undo a rejection. The development returns unreviewed: the earlier review was of another state."""
+        actor, why = self._person(actor_id, reason, "A restoration")
+        row = await self.db[DEVELOPMENTS].find_one({**key, "development_id": development_id})
+        if not row:
+            raise RegisterError("No such development in this project")
+        if row.get("state") != RecordState.WITHDRAWN.value:
+            raise RegisterConflict("Only a rejected development is restored")
+        await self._active_event(key, str(row.get("event_uuid")))
+        now = _now()
+        change = {"state": RecordState.ACTIVE.value, "review_state": ReviewState.UNREVIEWED.value}
+        await self.db[DEVELOPMENTS].update_one(
+            {**key, "development_id": development_id, "state": RecordState.WITHDRAWN.value},
+            {"$set": {**change, "updated_at": now},
+             "$unset": {"reviewed_by": "", "reviewed_at": "", "verified_by": "", "verified_at": ""}},
+        )
+        revision = await self._next_revision(key, "development", development_id)
+        await self._revise(key, "development", development_id, revision, "restored", actor_id=actor,
+                           origin=Origin.PERSON.value, reason=why, before={"state": row.get("state")}, after=change)
+        return await self.db[DEVELOPMENTS].find_one({**key, "development_id": development_id})
+
+    async def _move(self, key: Mapping[str, str], rows: Sequence[Mapping[str, Any]], into_uuid: str, action: str,
+                    actor: str, why: str) -> None:
+        now = _now()
+        for row in rows:
+            change = {"event_uuid": into_uuid, "moved_from_event_uuid": row["event_uuid"]}
+            updated = await self.db[DEVELOPMENTS].update_one(
+                {**key, "development_id": row["development_id"], "event_uuid": row["event_uuid"],
+                 "state": RecordState.ACTIVE.value},
+                {"$set": {**change, "updated_at": now}, "$addToSet": {"human_edited_fields": "event_uuid"}},
+            )
+            if not updated.modified_count:
+                raise RegisterConflict("A development changed while it was being moved; read the event again")
+            revision = await self._next_revision(key, "development", row["development_id"])
+            await self._revise(key, "development", row["development_id"], revision, action, actor_id=actor,
+                               origin=Origin.PERSON.value, reason=why, before={"event_uuid": row["event_uuid"]},
+                               after=change)
+        await self._repoint_placements(key, [row.get("assertion_id") for row in rows], into_uuid)
+
+    async def _developments_of(self, key: Mapping[str, str], event_uuid: str,
+                               development_ids: Sequence[str]) -> List[Dict[str, Any]]:
+        wanted = [str(value) for value in dict.fromkeys(development_ids or [])]
+        if not wanted:
+            raise RegisterError("Name the developments")
+        rows = [row async for row in self.db[DEVELOPMENTS].find(
+            {**key, "event_uuid": event_uuid, "development_id": {"$in": wanted}, "state": RecordState.ACTIVE.value})]
+        if len(rows) != len(wanted):
+            raise RegisterError("Every development must be an active development of the event")
+        return rows
+
+    async def move_developments(self, key: Mapping[str, str], *, from_uuid: str, into_uuid: str,
+                                development_ids: Sequence[str], actor_id: str, reason: str) -> Dict[str, Any]:
+        """Move developments to another existing event. The statement goes with its development, nothing else does."""
+        actor, why = self._person(actor_id, reason, "A move")
+        if from_uuid == into_uuid:
+            raise RegisterError("The developments are already in that event")
+        await self._active_event(key, from_uuid)
+        await self._active_event(key, into_uuid)
+        rows = await self._developments_of(key, from_uuid, development_ids)
+        held = {row["assertion_id"] async for row in self.db[DEVELOPMENTS].find(
+            {**key, "event_uuid": into_uuid, "state": RecordState.ACTIVE.value, "assertion_id": {"$ne": None}})}
+        if any(row.get("assertion_id") in held for row in rows):
+            raise RegisterConflict("The other event already holds a development of the same statement")
+        await self._move(key, rows, into_uuid, "moved", actor, why)
+        return await self.db[EVENTS].find_one({**key, "event_uuid": into_uuid})
+
+    async def split_event(self, key: Mapping[str, str], *, event_uuid: str, development_ids: Sequence[str],
+                          title: str, actor_id: str, reason: str) -> Dict[str, Any]:
+        """Open a new event from some of an event's developments. The original keeps its Event ID and the rest."""
+        actor, why = self._person(actor_id, reason, "A split")
+        source = await self._active_event(key, event_uuid)
+        rows = await self._developments_of(key, event_uuid, development_ids)
+        remaining = await self.db[DEVELOPMENTS].count_documents(
+            {**key, "event_uuid": event_uuid, "state": RecordState.ACTIVE.value})
+        if remaining <= len(rows):
+            raise RegisterError("A split leaves at least one development in the original event")
+        created = await self.create_event(
+            key, title=title, origin=Origin.PERSON.value, actor_id=actor, category=source.get("category"),
+            split_from_event_uuid=event_uuid, human_edited_fields=["title"],
+        )
+        await self._move(key, rows, created["event_uuid"], "split", actor, why)
+        revision = int(source.get("revision") or 1) + 1
+        await self.db[EVENTS].update_one({**key, "event_uuid": event_uuid},
+                                         {"$set": {"revision": revision, "updated_at": _now()}})
+        await self._revise(key, "event", event_uuid, revision, "split", actor_id=actor, origin=Origin.PERSON.value,
+                           reason=why, after={"split_into_event_uuid": created["event_uuid"],
+                                              "split_into_event_code": created["event_code"],
+                                              "development_ids": [row["development_id"] for row in rows]})
+        return created
+
+    async def unmerge_event(self, key: Mapping[str, str], *, absorbed_uuid: str, actor_id: str,
+                            reason: str) -> Dict[str, Any]:
+        """Undo a merge. The absorbed event is active again under its own Event ID.
+
+        The developments it brought return to it, unless a person has since
+        moved them elsewhere; the ones set aside at the merge because the
+        other event held the same statement are active again. Statements
+        attached to the joined event after the merge stay where they are.
+        """
+        actor, why = self._person(actor_id, reason, "An unmerge")
+        absorbed = await self.db[EVENTS].find_one({**key, "event_uuid": absorbed_uuid})
+        if not absorbed:
+            raise RegisterError("No such event in this project")
+        into_uuid = absorbed.get("merged_into_event_uuid")
+        if absorbed.get("state") != RecordState.MERGED.value or not into_uuid:
+            raise RegisterConflict("The event is not merged")
+        now = _now()
+        revision = int(absorbed.get("revision") or 1) + 1
+        updated = await self.db[EVENTS].update_one(
+            {**key, "event_uuid": absorbed_uuid, "state": RecordState.MERGED.value},
+            {"$set": {"state": RecordState.ACTIVE.value, "merged_into_event_uuid": None,
+                      "revision": revision, "updated_at": now}},
+        )
+        if not updated.modified_count:
+            raise RegisterConflict("The event changed while it was being unmerged; read it again")
+        returning = [row async for row in self.db[DEVELOPMENTS].find(
+            {**key, "event_uuid": into_uuid, "merged_from_event_uuid": absorbed_uuid})]
+        await self.db[DEVELOPMENTS].update_many(
+            {**key, "event_uuid": into_uuid, "merged_from_event_uuid": absorbed_uuid},
+            {"$set": {"event_uuid": absorbed_uuid, "updated_at": now}, "$unset": {"merged_from_event_uuid": ""}},
+        )
+        restored = await self.db[DEVELOPMENTS].update_many(
+            {**key, "event_uuid": absorbed_uuid, "state": RecordState.SUPERSEDED.value,
+             "superseded_at": {"$ne": None}, "merged_from_event_uuid": {"$exists": False},
+             "set_aside_by_merge_into": into_uuid},
+            {"$set": {"state": RecordState.ACTIVE.value, "updated_at": now},
+             "$unset": {"superseded_at": "", "set_aside_by_merge_into": ""}},
+        )
+        await self._repoint_placements(key, [row.get("assertion_id") for row in returning], absorbed_uuid)
+        await self._revise(key, "event", absorbed_uuid, revision, "unmerged", actor_id=actor, origin=Origin.PERSON.value,
+                           reason=why, before={"merged_into_event_uuid": into_uuid},
+                           after={"state": RecordState.ACTIVE.value, "developments_returned": len(returning),
+                                  "developments_restored": restored.modified_count})
+        return await self.db[EVENTS].find_one({**key, "event_uuid": absorbed_uuid})

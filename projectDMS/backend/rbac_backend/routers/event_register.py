@@ -19,6 +19,7 @@ from ..core.config import settings
 from ..core.database import get_db
 from ..core.security import CurrentUser, get_current_user
 from ..core.tenant_context import ActiveScope
+from ..services.event_register.review_service import ReviewService
 from ..services.event_register.service import EventRegisterService, RegisterNotFound
 from ..services.event_register.statement_proposer import build_statement_service
 from ..services.event_register.statement_service import StatementService
@@ -409,6 +410,236 @@ async def set_party_role(
         return await service.set_party_role(current_user, **_scope(selection), party_key=party_key,
                                             party_label=body.party_label, party_role=body.party_role,
                                             aliases=body.aliases, reason=body.reason)
+    except (BaseDomainError, HTTPException):
+        raise
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
+# ---------------------------------------------------------------------- #
+# Review of events and developments (Phase 6)
+# ---------------------------------------------------------------------- #
+async def get_review_service(db=Depends(get_db)) -> ReviewService:
+    return ReviewService(db=db, policy_service=PolicyService(db=db))
+
+
+class EventCorrectionRequest(_Body):
+    """The descriptive fields of an event. There is no field here for responsibility, entitlement or outcome."""
+
+    reason: str = Field(..., min_length=10, max_length=2000)
+    expected_revision: Optional[int] = Field(None, ge=1)
+    title: Optional[str] = Field(None, min_length=1, max_length=300)
+    description: Optional[str] = Field(None, max_length=4000)
+    category: Optional[str] = Field(None, max_length=80)
+    asset_type: Optional[str] = Field(None, max_length=120)
+    location: Optional[str] = Field(None, max_length=300)
+    work_type: Optional[str] = Field(None, max_length=120)
+    issue_nature: Optional[str] = Field(None, max_length=120)
+
+
+class MergeRequest(_Body):
+    into: str = Field(..., min_length=3, max_length=64, description="Event ID or identifier of the event to join")
+    reason: str = Field(..., min_length=10, max_length=2000)
+
+
+class SplitRequest(_Body):
+    development_ids: List[str] = Field(..., min_length=1, max_length=200)
+    title: str = Field(..., min_length=1, max_length=300)
+    reason: str = Field(..., min_length=10, max_length=2000)
+
+
+class MoveRequest(_Body):
+    into: str = Field(..., min_length=3, max_length=64)
+    development_ids: List[str] = Field(..., min_length=1, max_length=200)
+    reason: str = Field(..., min_length=10, max_length=2000)
+
+
+@router.post("/event-register/events/{reference}/review", dependencies=[Depends(register_enabled)])
+async def review_event(
+    reference: str,
+    body: NoteRequest,
+    service: ReviewService = Depends(get_review_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Record that a person compared the event with its sources. This does not say what happened."""
+    try:
+        return await service.review_event(current_user, **_scope(selection), reference=reference, note=body.note)
+    except (BaseDomainError, HTTPException):
+        raise
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/event-register/events/{reference}/verify", dependencies=[Depends(register_enabled)])
+async def verify_event(
+    reference: str,
+    body: NoteRequest,
+    service: ReviewService = Depends(get_review_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """A second, different person confirms the event against its sources."""
+    try:
+        return await service.review_event(current_user, **_scope(selection), reference=reference, note=body.note, verify=True)
+    except (BaseDomainError, HTTPException):
+        raise
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/event-register/events/{reference}/correct", dependencies=[Depends(register_enabled)])
+async def correct_event(
+    reference: str,
+    body: EventCorrectionRequest,
+    service: ReviewService = Depends(get_review_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Correct how the event is described. The corrected fields are kept from later automatic runs."""
+    try:
+        return await service.correct_event(
+            current_user, **_scope(selection), reference=reference, reason=body.reason, expected_revision=body.expected_revision,
+            changes=body.model_dump(exclude_unset=True, exclude={"reason", "expected_revision"}),
+        )
+    except (BaseDomainError, HTTPException):
+        raise
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/event-register/events/{reference}/merge", dependencies=[Depends(register_enabled)])
+async def merge_event(
+    reference: str,
+    body: MergeRequest,
+    service: ReviewService = Depends(get_review_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Merge this event into another. Its Event ID keeps leading to the event it joined."""
+    try:
+        return await service.merge_event(current_user, **_scope(selection), reference=reference, into_reference=body.into, reason=body.reason)
+    except (BaseDomainError, HTTPException):
+        raise
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/event-register/events/{reference}/unmerge", dependencies=[Depends(register_enabled)])
+async def unmerge_event(
+    reference: str,
+    body: ReasonRequest,
+    service: ReviewService = Depends(get_review_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Undo a merge: the event is active again under its own Event ID."""
+    try:
+        return await service.unmerge_event(current_user, **_scope(selection), reference=reference, reason=body.reason)
+    except (BaseDomainError, HTTPException):
+        raise
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/event-register/events/{reference}/split", dependencies=[Depends(register_enabled)])
+async def split_event(
+    reference: str,
+    body: SplitRequest,
+    service: ReviewService = Depends(get_review_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Open a new event from some of this event's developments."""
+    try:
+        return await service.split_event(current_user, **_scope(selection), reference=reference, development_ids=body.development_ids,
+                                           title=body.title, reason=body.reason)
+    except (BaseDomainError, HTTPException):
+        raise
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/event-register/events/{reference}/move-developments", dependencies=[Depends(register_enabled)])
+async def move_developments(
+    reference: str,
+    body: MoveRequest,
+    service: ReviewService = Depends(get_review_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Move developments to another existing event."""
+    try:
+        return await service.move_developments(current_user, **_scope(selection), reference=reference, into_reference=body.into,
+                                                 development_ids=body.development_ids, reason=body.reason)
+    except (BaseDomainError, HTTPException):
+        raise
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/event-register/developments/{development_id}/review", dependencies=[Depends(register_enabled)])
+async def review_development(
+    development_id: str,
+    body: NoteRequest,
+    service: ReviewService = Depends(get_review_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Record that a person compared the development with its source."""
+    try:
+        return await service.review_development(current_user, **_scope(selection), development_id=development_id, note=body.note)
+    except (BaseDomainError, HTTPException):
+        raise
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/event-register/developments/{development_id}/verify", dependencies=[Depends(register_enabled)])
+async def verify_development(
+    development_id: str,
+    body: NoteRequest,
+    service: ReviewService = Depends(get_review_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """A second, different person confirms the development against its source."""
+    try:
+        return await service.review_development(current_user, **_scope(selection), development_id=development_id, note=body.note, verify=True)
+    except (BaseDomainError, HTTPException):
+        raise
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/event-register/developments/{development_id}/reject", dependencies=[Depends(register_enabled)])
+async def reject_development(
+    development_id: str,
+    body: ReasonRequest,
+    service: ReviewService = Depends(get_review_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Reject a development: it leaves every reading and stays on record."""
+    try:
+        return await service.reject_development(current_user, **_scope(selection), development_id=development_id, reason=body.reason)
+    except (BaseDomainError, HTTPException):
+        raise
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/event-register/developments/{development_id}/restore", dependencies=[Depends(register_enabled)])
+async def restore_development(
+    development_id: str,
+    body: ReasonRequest,
+    service: ReviewService = Depends(get_review_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """Undo a rejection. The development returns unreviewed."""
+    try:
+        return await service.restore_development(current_user, **_scope(selection), development_id=development_id, reason=body.reason)
     except (BaseDomainError, HTTPException):
         raise
     except _ERRORS as exc:
