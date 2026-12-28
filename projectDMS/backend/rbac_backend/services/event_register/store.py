@@ -38,6 +38,7 @@ __all__ = [
     "OBLIGATION_INSTANCES",
     "PARTY_ROLES",
     "POTENTIAL_CLAIMS",
+    "RECORD_LINKS",
     "PROVISION_ENTRIES",
     "REVISIONS",
     "RUNS",
@@ -62,10 +63,11 @@ REVISIONS = "register_revisions"
 RUNS = "register_runs"
 SNAPSHOTS = "register_snapshots"
 COUNTERS = "register_counters"
+RECORD_LINKS = "event_record_links"
 
 COLLECTIONS = (
     ASSERTIONS, PARTY_ROLES, DEVELOPMENTS, EVENTS, ISSUES, PROVISION_ENTRIES,
-    OBLIGATION_INSTANCES, POTENTIAL_CLAIMS, REVISIONS, RUNS, SNAPSHOTS, COUNTERS,
+    OBLIGATION_INSTANCES, POTENTIAL_CLAIMS, REVISIONS, RUNS, SNAPSHOTS, COUNTERS, RECORD_LINKS,
 )
 
 _SCOPE = [("organization_id", 1), ("project_id", 1)]
@@ -98,6 +100,9 @@ INDEXES: List[Dict[str, Any]] = [
     _index(OBLIGATION_INSTANCES, "reg_obligation_event", [*_SCOPE, ("event_uuid", 1)]),
     _index(POTENTIAL_CLAIMS, "reg_potential_claim_unique", [("potential_claim_uuid", 1)], True),
     _index(POTENTIAL_CLAIMS, "reg_potential_claim_scope", [*_SCOPE, ("state", 1), ("perspective", 1)]),
+    _index(RECORD_LINKS, "reg_record_link_unique", [("link_id", 1)], True),
+    _index(RECORD_LINKS, "reg_record_link_event", [*_SCOPE, ("event_uuid", 1), ("state", 1)]),
+    _index(RECORD_LINKS, "reg_record_link_target", [*_SCOPE, ("target_type", 1), ("target_id", 1), ("state", 1)]),
     _index(REVISIONS, "reg_revision_unique", [*_SCOPE, ("record_kind", 1), ("record_id", 1), ("revision", 1)], True),
     _index(RUNS, "reg_run_id_unique", [("run_id", 1)], True),
     _index(RUNS, "reg_run_status", [*_SCOPE, ("status", 1), ("lease_expires_at", 1)]),
@@ -336,6 +341,14 @@ class RegisterStore:
             {**key, "event_uuid": absorbed_uuid, "state": {"$ne": RecordState.SUPERSEDED.value}},
             {"$set": {"event_uuid": into_uuid, "merged_from_event_uuid": absorbed_uuid, "updated_at": now}},
         )
+        # Links to claims and variations follow the event; a link the joined event already has is set aside.
+        async for link in self.db[RECORD_LINKS].find({**key, "event_uuid": absorbed_uuid, "state": RecordState.ACTIVE.value}):
+            same = await self.db[RECORD_LINKS].find_one({
+                **key, "event_uuid": into_uuid, "state": RecordState.ACTIVE.value, "target_type": link["target_type"],
+                "target_id": link["target_id"], "relation": link["relation"]})
+            change = ({"state": RecordState.SUPERSEDED.value, "set_aside_by_merge_into": into_uuid} if same
+                      else {"event_uuid": into_uuid, "merged_from_event_uuid": absorbed_uuid})
+            await self.db[RECORD_LINKS].update_one({"link_id": link["link_id"]}, {"$set": {**change, "updated_at": now}})
         await self._revise(key, "event", absorbed_uuid, revision, "merged", actor_id=actor_id,
                            origin=Origin.PERSON.value, reason=reason, before=absorbed,
                            after={"merged_into_event_uuid": into_uuid, "merged_into_event_code": target["event_code"]})
@@ -943,6 +956,14 @@ class RegisterStore:
              "set_aside_by_merge_into": into_uuid},
             {"$set": {"state": RecordState.ACTIVE.value, "updated_at": now},
              "$unset": {"superseded_at": "", "set_aside_by_merge_into": ""}},
+        )
+        await self.db[RECORD_LINKS].update_many(
+            {**key, "event_uuid": into_uuid, "merged_from_event_uuid": absorbed_uuid},
+            {"$set": {"event_uuid": absorbed_uuid, "updated_at": now}, "$unset": {"merged_from_event_uuid": ""}},
+        )
+        await self.db[RECORD_LINKS].update_many(
+            {**key, "event_uuid": absorbed_uuid, "state": RecordState.SUPERSEDED.value, "set_aside_by_merge_into": into_uuid},
+            {"$set": {"state": RecordState.ACTIVE.value, "updated_at": now}, "$unset": {"set_aside_by_merge_into": ""}},
         )
         await self._repoint_placements(key, [row.get("assertion_id") for row in returning], absorbed_uuid)
         await self._revise(key, "event", absorbed_uuid, revision, "unmerged", actor_id=actor, origin=Origin.PERSON.value,

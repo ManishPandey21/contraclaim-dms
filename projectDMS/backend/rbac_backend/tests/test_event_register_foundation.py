@@ -289,8 +289,17 @@ def test_every_route_is_behind_the_switch_and_the_writes_are_the_listed_ones() -
         ("POST", "/event-register/developments/{development_id}/verify"),
         ("POST", "/event-register/developments/{development_id}/reject"),
         ("POST", "/event-register/developments/{development_id}/restore"),
+        ("POST", "/event-register/events/{reference}/record-links"),
+        ("POST", "/event-register/record-links/{link_id}/review"),
+        ("POST", "/event-register/record-links/{link_id}/verify"),
+        ("POST", "/event-register/record-links/{link_id}/withdraw"),
+        ("POST", "/event-register/potential-claims"),
+        ("POST", "/event-register/potential-claims/{potential_claim_uuid}/change"),
+        ("POST", "/event-register/potential-claims/{potential_claim_uuid}/review"),
+        ("POST", "/event-register/potential-claims/{potential_claim_uuid}/withdraw"),
+        ("POST", "/event-register/potential-claims/{potential_claim_uuid}/link-claim"),
     }
-    assert len(event_register.router.routes) == 30
+    assert len(event_register.router.routes) == 40
     found = set()
     for route in event_register.router.routes:
         if route.methods != {"GET"}:

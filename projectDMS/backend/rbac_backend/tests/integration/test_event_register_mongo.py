@@ -490,7 +490,7 @@ def test_potential_claims_stay_out_of_the_shared_reading(monkeypatch) -> None:
                 "title": "Possible extension of time for late handover", "event_uuids": [event["event_uuid"]],
                 "evidence_gaps": ["No joint record of the handover date"],
                 "recommended_actions": ["Give notice under the claims clause"], "origin": "ai_model",
-                "review_state": "unreviewed", "state": "active", "revision": 1, "created_at": now, "updated_at": now})
+                "review_state": "unreviewed", "state": "active", "revision": 1, "represented_party_revision": 1, "created_at": now, "updated_at": now})
             for path in ("/events", f"/events/{event['event_code']}", "/issues", "/provisions", "/obligations"):
                 text = (await env.get(path)).text
                 assert "Possible extension of time" not in text and "potential_claim_uuid" not in text, path
@@ -499,7 +499,7 @@ def test_potential_claims_stay_out_of_the_shared_reading(monkeypatch) -> None:
             # Before the project records whom the organisation represents there is nothing to show.
             before = (await env.get("/potential-claims")).json()
             assert before == {"represented_party_recorded": False, "items": [], "total": 0}
-            await env.db.project_engagements.insert_one({**KEY, "represented_party_name": "Contractor JV", "revision": 1})
+            await env.db.project_engagements.insert_one({**KEY, "represented_party": "contractor", "represented_party_name": "Contractor JV", "revision": 1})
             after = (await env.get("/potential-claims")).json()
             assert after["total"] == 1 and "not submitted" in after["notice"].lower()
             assert (await env.get("/potential-claims", project=SIBLING)).json()["total"] == 0

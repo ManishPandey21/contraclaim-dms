@@ -27,8 +27,8 @@ from .store import (
     EVENTS,
     ISSUES,
     OBLIGATION_INSTANCES,
-    POTENTIAL_CLAIMS,
     PROVISION_ENTRIES,
+    RECORD_LINKS,
     REVISIONS,
     RegisterError,
     RegisterStore,
@@ -38,7 +38,8 @@ from .store import (
 __all__ = ["EventRegisterService", "RegisterNotFound"]
 
 _REVISION_KINDS = frozenset(
-    {"assertion", "development", "event", "issue", "provision_entry", "obligation_instance", "potential_claim", "party_role"}
+    {"assertion", "development", "event", "issue", "provision_entry", "obligation_instance", "potential_claim", "party_role",
+     "record_link"}
 )
 
 
@@ -261,6 +262,20 @@ class EventRegisterService:
         by_event: Dict[str, List[Dict[str, Any]]] = {}
         for development in developments:
             by_event.setdefault(str(development.get("event_uuid")), []).append(development)
+        # Links to claims and variations, as far as this reading goes: every proposal in the live working
+        # reading, only what a person has checked in the reviewed one, only what two have in the evidence-grade one.
+        accepted = {views.LIVE_WORKING: None, views.REVIEWED: {"reviewed", "verified"}}.get(reading, {"verified"})
+        links_until = (datetime.combine(as_of_date, datetime.max.time(), tzinfo=timezone.utc)
+                      if as_of_date is not None else None)
+        record_links: Dict[str, List[Dict[str, Any]]] = {}
+        for link in await self._rows(RECORD_LINKS, {**key, "state": RecordState.ACTIVE.value}, limit=20000):
+            if accepted is not None and link.get("review_state") not in accepted:
+                continue
+            if links_until is not None and (_aware(link.get("created_at")) or links_until) > links_until:
+                continue
+            record_links.setdefault(str(link["event_uuid"]), []).append(_plain({
+                name: link.get(name) for name in ("link_id", "target_type", "target_id", "relation", "origin",
+                                                  "proposed_by", "review_state")}))
         shown_events: List[Dict[str, Any]] = []
         discovered: List[Dict[str, Any]] = []
         for event in events:
@@ -276,6 +291,7 @@ class EventRegisterService:
             later = [row for row in rows if row.get("subsequently_discovered")]
             rows = [row for row in rows if not row.get("subsequently_discovered")]
             base = _plain({k: v for k, v in event.items() if k != "_id"})
+            base["record_links"] = record_links.get(event["event_uuid"], [])
             if rows:
                 shown_events.append({**base, "developments": _plain(rows),
                                      "unreviewed_developments": sum(1 for r in rows if r["label"]["unreviewed"]),
@@ -320,33 +336,21 @@ class EventRegisterService:
         return out
 
     # ------------------------------------------------------------------ #
-    async def list_potential_claims(self, current_user: Any, *, org_id: str, project_id: str) -> Dict[str, Any]:
-        """The Potential Claims Register of the represented party.
-
-        Answered only once the project records whom the organisation
-        represents; before that there is no party to prepare an assessment for.
-        """
-        key = self.store.key(org_id, project_id)
-        await self._authorize(current_user, key)
-        engagement = await self.db.project_engagements.find_one(dict(key))
-        if not engagement:
-            return {"represented_party_recorded": False, "items": [], "total": 0}
-        rows = await self._rows(POTENTIAL_CLAIMS, {**key, "state": RecordState.ACTIVE.value}, sort=[("created_at", -1)])
-        return {
-            "represented_party_recorded": True,
-            "notice": "Assessments prepared for the represented party. Not submitted, determined or adjudicated claims.",
-            "items": _plain(rows),
-            "total": len(rows),
-        }
-
     async def revisions(self, current_user: Any, *, org_id: str, project_id: str, record_kind: str,
                         record_id: str) -> Dict[str, Any]:
         if record_kind not in _REVISION_KINDS:
             raise RegisterError("Unknown kind of record")
         key = self.store.key(org_id, project_id)
         await self._authorize(current_user, key)
-        if record_kind == "potential_claim" and not await self.db.project_engagements.find_one(dict(key)):
-            raise RegisterNotFound("No history for this record in this project")
+        if record_kind == "potential_claim":
+            # The history of a potential claim is read as the claim is: under the claims permission, and only
+            # while the project records whom the organisation represents.
+            if self.policy_service is not None:
+                await self.policy_service.authorize(
+                    current_user, Permissions.CLAIM_VIEW, resource_type="potential_claim",
+                    organization_id=key["organization_id"], project_id=key["project_id"])
+            if not await self.db.project_engagements.find_one(dict(key)):
+                raise RegisterNotFound("No history for this record in this project")
         rows = await self._rows(REVISIONS, {**key, "record_kind": record_kind, "record_id": str(record_id)},
                                 sort=[("revision", 1)])
         if not rows:
