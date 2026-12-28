@@ -107,6 +107,10 @@ ORIGIN_PERSON, ORIGIN_SYSTEM = "person", "system_proposal"
 
 CLAUSE, DOCUMENT, CLAIM = "contract_clause", "document", "claim"
 CHRONOLOGY_EVENT, PROJECT_EVENT, KEY_REPLY_POINT = "chronology_event", "project_event", "key_reply_point"
+# Records of the Master Contractual Event Register. A link says the decision refers to
+# the record; it gives the event, the development or the party's statement no standing.
+REGISTER_EVENT, EVENT_DEVELOPMENT, LETTER_STATEMENT = "register_event", "event_development", "letter_statement"
+_REGISTER_TARGETS = (REGISTER_EVENT, EVENT_DEVELOPMENT, LETTER_STATEMENT)
 LINK_TARGETS: Dict[str, str] = {
     CLAUSE: "Contractual provision",
     DOCUMENT: "Correspondence or document",
@@ -114,6 +118,9 @@ LINK_TARGETS: Dict[str, str] = {
     CHRONOLOGY_EVENT: "Chronology event",
     PROJECT_EVENT: "Project event",
     KEY_REPLY_POINT: "Key Reply Point",
+    REGISTER_EVENT: "Event of the register",
+    EVENT_DEVELOPMENT: "Development of an event",
+    LETTER_STATEMENT: "Statement of a letter",
 }
 
 
@@ -501,6 +508,8 @@ class DecisionFindingService:
             return None
 
         missing = DecisionNotFound(f"{LINK_TARGETS[target_type]} {wanted} is not held for this project")
+        if target_type in _REGISTER_TARGETS:
+            return await self._register_target(key, target_type, wanted, missing)
         if target_type == CLAUSE:
             row = await self.db.contract_clauses.find_one({"clause_uid": wanted})
             if not here(row, "org_id"):
@@ -541,7 +550,54 @@ class DecisionFindingService:
             raise DecisionError("Name the Key Reply Point by its position in the letter's list, from 0")
         return {"label": str(points[index])[:300], "index": int(index), "point_sha256": _digest(str(points[index]))}
 
+    @staticmethod
+    def _register_readable(key: Mapping[str, str]) -> bool:
+        from ..core.config import settings
+        from .event_register import scope
+
+        return bool(settings.EVENT_REGISTER_ENABLED) and scope.reading_allowed(key["organization_id"], key["project_id"])
+
+    async def _register_target(self, key: Mapping[str, str], target_type: str, wanted: str,
+                               missing: Exception) -> Dict[str, Any]:
+        """An event, a development or a statement of the register, current and of this project."""
+        from .event_register.store import ASSERTIONS, DEVELOPMENTS, EVENTS
+
+        # Switched off or not listed: the same answer as a record that is not there.
+        if not self._register_readable(key):
+            raise missing
+        if target_type == REGISTER_EVENT:
+            # By its identifier, or by its code as people write it.
+            row = await self.db[EVENTS].find_one({**key, "event_uuid": wanted}) or \
+                await self.db[EVENTS].find_one({**key, "event_code": wanted})
+            if not row:
+                raise missing
+            if row.get("state") != "active":
+                raise DecisionConflict(
+                    "This event was merged into another or withdrawn; link the event it now belongs to")
+            return {"target_id": str(row["event_uuid"]), "event_code": row.get("event_code"),
+                    "label": f"{row.get('event_code')} {row.get('title') or ''}".strip()[:300]}
+        if target_type == EVENT_DEVELOPMENT:
+            row = await self.db[DEVELOPMENTS].find_one({**key, "development_id": wanted})
+            if not row:
+                raise missing
+            if row.get("state") != "active":
+                raise DecisionConflict("This development was replaced or withdrawn; link the current one")
+            return {"label": str(row.get("summary") or wanted)[:300], "event_uuid": row.get("event_uuid")}
+        row = await self.db[ASSERTIONS].find_one({**key, "assertion_id": wanted})
+        if not row:
+            raise missing
+        if row.get("state") != "active":
+            raise DecisionConflict("This statement was replaced or its letter changed; link the current one")
+        party = row.get("asserted_by") or {}
+        # Named as the party's statement, so the link never reads as the decision's own words.
+        return {"label": str(row.get("proposition") or wanted)[:300],
+                "statement_of": party.get("party_label") or party.get("party_role") or "unidentified",
+                "document_id": (row.get("citation") or {}).get("document_id")}
+
     _TARGET_PERMISSIONS = {
+        REGISTER_EVENT: (Permissions.CHRONOLOGY_VIEW, "event_register"),
+        EVENT_DEVELOPMENT: (Permissions.CHRONOLOGY_VIEW, "event_register"),
+        LETTER_STATEMENT: (Permissions.CHRONOLOGY_VIEW, "event_register"),
         CLAUSE: (Permissions.CONTRACT_CLAUSE_READ, "contract_clause"),
         CLAIM: (Permissions.CLAIM_VIEW, "claim"),
         CHRONOLOGY_EVENT: (Permissions.CHRONOLOGY_VIEW, "matter_chronology"),
@@ -580,6 +636,26 @@ class DecisionFindingService:
             return {**scope, "$or": [{field: like} for field in fields]} if like else scope
 
         out: List[Dict[str, Any]] = []
+        if target_type in _REGISTER_TARGETS:
+            from .event_register.store import ASSERTIONS, DEVELOPMENTS, EVENTS
+
+            if not self._register_readable(key):
+                return out
+            current = {**key, "state": "active"}
+            if target_type == REGISTER_EVENT:
+                async for row in self.db[EVENTS].find(matching(current, ("event_code", "title"))).sort("event_code", -1).limit(size):
+                    out.append({"target_id": str(row["event_uuid"]), "label": str(row.get("event_code")),
+                                "detail": row.get("title")})
+            elif target_type == EVENT_DEVELOPMENT:
+                async for row in self.db[DEVELOPMENTS].find(matching(current, ("summary",))).sort("_id", -1).limit(size):
+                    out.append({"target_id": str(row["development_id"]), "label": str(row.get("summary") or "")[:300],
+                                "detail": _plain({"d": row.get("development_date")})["d"]})
+            else:
+                async for row in self.db[ASSERTIONS].find(matching(current, ("proposition",))).sort("_id", -1).limit(size):
+                    party = row.get("asserted_by") or {}
+                    out.append({"target_id": str(row["assertion_id"]), "label": str(row.get("proposition") or "")[:300],
+                                "detail": f"Statement of {party.get('party_label') or party.get('party_role') or 'an unidentified party'}"})
+            return out
         if target_type == CLAUSE:
             scope = {"org_id": key["organization_id"], "project_id": key["project_id"], "is_current": True,
                      "is_authorised_for_ai": True, "excluded_from_ai": {"$ne": True}}
@@ -646,7 +722,9 @@ class DecisionFindingService:
         target = await self._target(key, target_type, target_id, index)
         links = [dict(item) for item in record.get("links") or []]
         for item in links:
-            if (item["target_type"], item["target_id"], item.get("index")) == (target_type, str(target_id), target.get("index")):
+            # An event may be named by its code; the link is stored under its identifier.
+            if (item["target_type"], item["target_id"], item.get("index")) == \
+                    (target_type, str(target.get("target_id") or target_id), target.get("index")):
                 raise DecisionConflict("This link is already recorded")
         link = {
             "link_id": uuid4().hex,

@@ -13,8 +13,9 @@ MongoDB, which stay the authority:
   ``decision_findings.standing`` computes them at that moment;
 * ``FOUND_IN`` from a passage to its decision, ``AFFECTED_BY`` from a decision
   to the later decision that stayed, modified, challenged, superseded or
-  upheld it, and ``APPLIES`` from a passage to an authorised contract clause
-  it is linked to.
+  upheld it, ``APPLIES`` from a passage to an authorised contract clause it is
+  linked to, and ``REFERS_TO`` from a passage to an event of the register it
+  is linked to, when that event is published.
 
 Nothing else writes these labels. A party's letter cannot create a finding
 here, and this writer changes no node of another layer: ``APPLIES`` is attached
@@ -159,6 +160,9 @@ def plan_decision(
                 "linked_claim_ids": ids("claim"),
                 "linked_chronology_event_ids": ids("chronology_event"),
                 "linked_project_event_ids": ids("project_event"),
+                "linked_register_event_ids": ids("register_event"),
+                "linked_event_development_ids": ids("event_development"),
+                "linked_letter_statement_ids": ids("letter_statement"),
                 "linked_key_reply_points": [f"{item.get('target_id')}#{item.get('index')}" for item in links
                                             if item.get("target_type") == "key_reply_point"],
             }},
@@ -178,6 +182,18 @@ def plan_decision(
                     f"WHERE c.{LAYER_PROPERTY} = $contract_layer "
                     "MERGE (p)-[r:APPLIES]->(c) SET r = $props",
                     {"key": key, "clause": target, "contract_layer": GraphLayer.CONTRACT_AUTHORITY.value,
+                     "props": {LAYER_PROPERTY: _LAYER.value, "note": item.get("note"), "basis": item.get("basis")}},
+                ))
+            if item.get("target_type") == "register_event":
+                # The event is matched by its key and layer and only an edge is attached to it.
+                # While the register is not published to the graph there is no node and no edge;
+                # the link stays a record and a property of the passage.
+                statements.append((
+                    "MATCH (p:DecisionPassage {key: $key}) MATCH (e {key: $event}) "
+                    f"WHERE e.{LAYER_PROPERTY} = $register_layer "
+                    "MERGE (p)-[r:REFERS_TO]->(e) SET r = $props",
+                    {"key": key, "event": f"{scope}:event:{item.get('target_id')}",
+                     "register_layer": GraphLayer.EVENT_REGISTER.value,
                      "props": {LAYER_PROPERTY: _LAYER.value, "note": item.get("note"), "basis": item.get("basis")}},
                 ))
     return statements

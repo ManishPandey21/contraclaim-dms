@@ -23,7 +23,8 @@ router = APIRouter(tags=["decision-findings"])
 _NOTE = Field(..., min_length=10, max_length=2000)
 _KIND = "^(party_submission|observation|reasoning|finding|operative_decision)$"
 _OUTCOME = "^(allowed|partly_allowed|rejected|declared|directed|recorded_as_agreed|left_undecided|not_stated)$"
-_TARGET = "^(contract_clause|document|claim|chronology_event|project_event|key_reply_point)$"
+_TARGET = ("^(contract_clause|document|claim|chronology_event|project_event|key_reply_point"
+           "|register_event|event_development|letter_statement)$")
 
 
 async def get_decision_finding_service(
