@@ -77,7 +77,7 @@ def _nodes(falkor: _Falkor, label: str) -> List[Dict[str, Any]]:
 
 def test_the_layer_owns_its_own_labels_and_relationships_and_shares_none():
     assert LAYER_NODE_LABELS[LAYER] == {"Decision", "DecisionPassage"}
-    assert LAYER_RELATIONSHIPS[LAYER] == {"FOUND_IN", "AFFECTED_BY", "APPLIES"}
+    assert LAYER_RELATIONSHIPS[LAYER] == {"FOUND_IN", "AFFECTED_BY", "APPLIES", "REFERS_TO"}
     for other in (GraphLayer.CONTRACT_AUTHORITY, GraphLayer.CORRESPONDENCE):
         assert not LAYER_NODE_LABELS[LAYER] & LAYER_NODE_LABELS[other]
         assert not LAYER_RELATIONSHIPS[LAYER] & LAYER_RELATIONSHIPS[other]

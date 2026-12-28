@@ -82,6 +82,9 @@ export type LinkTargetType =
   | "claim"
   | "chronology_event"
   | "project_event"
+  | "register_event"
+  | "event_development"
+  | "letter_statement"
   | "key_reply_point";
 
 export interface PassageLink {
