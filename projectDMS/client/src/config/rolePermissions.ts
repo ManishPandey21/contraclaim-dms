@@ -291,6 +291,9 @@ export const ROUTE_PERMISSIONS: Record<string, string[]> = {
   "/contracts/appraisal": ["dms.contract.appraisal.view", "dms.document.view"],
   "/contracts/timeline": ["dms.contract.timeline.view", "dms.evidence_graph.view", "dms.document.view"],
   "/chronology": ["dms.chronology.view", "dms.document.view"],
+  // Statements read from letters and the project's party roles. Reading needs
+  // the chronology view permission; the server decides every step.
+  "/letter-statements": ["dms.chronology.view"],
   "/chronology/new": ["dms.chronology.create", "dms.chronology.view", "dms.document.view"],
   "/arbitration": ["dms.arbitration.view", "dms.document.view"],
   "/arbitration/cases": ["dms.arbitration.view", "dms.document.view"],
