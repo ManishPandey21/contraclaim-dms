@@ -507,3 +507,226 @@ class RegisterStore:
             {"$set": {"reassessment_required": True, "reassessment_reason": str(reason)[:1000], "updated_at": _now()}},
         )
         return int(result.modified_count)
+
+    # ------------------------------------------------------------------ #
+    # Placement of a statement (Phase 3)
+    # ------------------------------------------------------------------ #
+    async def claim_placement(self, key: Mapping[str, str], assertion_id: str, owner: str,
+                              *, abandoned_after_seconds: int = 600) -> Dict[str, Any]:
+        """Take the right to decide where one statement goes. One worker decides; the others read its answer.
+
+        Returns the placement row. ``event_uuid`` set: already decided, use it.
+        ``owner`` equal to the caller and no ``event_uuid``: the caller decides
+        and calls ``settle_placement``. Otherwise another worker is deciding
+        right now, which is a conflict the run retries.
+        """
+        from datetime import timedelta
+
+        from pymongo import ReturnDocument
+        from pymongo.errors import DuplicateKeyError
+
+        identifier = f"placement:{assertion_id}"
+        now = _now()
+        try:
+            row = {"_id": identifier, **key, "name": "placement", "assertion_id": assertion_id, "owner": owner,
+                   "event_uuid": None, "claimed_at": now}
+            await self.db[COUNTERS].insert_one(dict(row))
+            return row
+        except DuplicateKeyError:
+            pass
+        row = await self.db[COUNTERS].find_one({"_id": identifier, **key})
+        if row is None:
+            raise RegisterError("The statement is placed in another project")
+        if row.get("event_uuid") or row.get("owner") == owner:
+            return row
+        # The worker that took it never finished: take it over once it is clearly abandoned.
+        taken = await self.db[COUNTERS].find_one_and_update(
+            {"_id": identifier, "event_uuid": None,
+             "claimed_at": {"$lt": now - timedelta(seconds=abandoned_after_seconds)}},
+            {"$set": {"owner": owner, "claimed_at": now}}, return_document=ReturnDocument.AFTER,
+        )
+        if taken:
+            return taken
+        raise RegisterConflict("Another worker is placing this statement; the run will be tried again")
+
+    async def settle_placement(self, key: Mapping[str, str], assertion_id: str, owner: str, event_uuid: str) -> None:
+        await self.db[COUNTERS].update_one(
+            {"_id": f"placement:{assertion_id}", **key, "owner": owner, "event_uuid": None},
+            {"$set": {"event_uuid": event_uuid, "settled_at": _now()}},
+        )
+
+    # ------------------------------------------------------------------ #
+    # Changes a later run may make to an automatic development (Phase 3)
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _untouched_by_people(row: Mapping[str, Any]) -> bool:
+        return (
+            row.get("origin") != Origin.PERSON.value
+            and row.get("review_state") in (None, ReviewState.UNREVIEWED.value)
+            and not row.get("human_edited_fields")
+        )
+
+    async def correct_development_dates(self, key: Mapping[str, str], development: Mapping[str, Any],
+                                        dates: Mapping[str, Any], *, run_id: Optional[str]) -> str:
+        """Bring a development's dates into line with its corrected source.
+
+        ``"unchanged"``, ``"corrected"`` (an automatic, unreviewed development
+        is moved, with a revision) or ``"flagged"`` (a person has reviewed or
+        edited it: it is not overwritten, it is marked stale for another look).
+        """
+        wanted = _stored({k: dates.get(k) for k in ("development_date", "date_type", "document_date")})
+        current = {k: _stored(development.get(k)) for k in wanted}
+        if wanted == current:
+            return "unchanged"
+        identifier = development["development_id"]
+        now = _now()
+        revision = await self._next_revision(key, "development", identifier)
+        if self._untouched_by_people(development):
+            await self.db[DEVELOPMENTS].update_one(
+                {**key, "development_id": identifier, "review_state": development.get("review_state")},
+                {"$set": {**wanted, "updated_at": now, "run_id": run_id}},
+            )
+            await self._revise(key, "development", identifier, revision, "date_corrected", actor_id=None,
+                               origin=Origin.RULE.value, reason="The source's date was corrected",
+                               before=current, after=wanted)
+            return "corrected"
+        await self.db[DEVELOPMENTS].update_one(
+            {**key, "development_id": identifier},
+            {"$set": {"state": RecordState.STALE.value, "updated_at": now},
+             "$addToSet": {"review_flags": "source_metadata_changed"}},
+        )
+        await self._revise(key, "development", identifier, revision, "flagged_stale", actor_id=None,
+                           origin=Origin.RULE.value,
+                           reason="The source's date was corrected after a person reviewed this entry",
+                           before=current, after={"proposed": wanted})
+        return "flagged"
+
+    async def mark_source_changed(self, key: Mapping[str, str], assertion_id: str, *, run_id: Optional[str]) -> int:
+        """The page under a statement changed: the statement and its developments go stale. Nothing is deleted."""
+        now = _now()
+        await self.db[ASSERTIONS].update_one(
+            {**key, "assertion_id": assertion_id, "state": RecordState.ACTIVE.value},
+            {"$set": {"state": RecordState.STALE.value, "updated_at": now}},
+        )
+        changed = 0
+        async for development in self.db[DEVELOPMENTS].find(
+            {**key, "assertion_id": assertion_id, "state": RecordState.ACTIVE.value}
+        ):
+            identifier = development["development_id"]
+            await self.db[DEVELOPMENTS].update_one(
+                {**key, "development_id": identifier},
+                {"$set": {"state": RecordState.STALE.value, "updated_at": now, "run_id": run_id},
+                 "$addToSet": {"review_flags": "source_changed"}},
+            )
+            await self._revise(key, "development", identifier, await self._next_revision(key, "development", identifier),
+                               "flagged_stale", actor_id=None, origin=Origin.RULE.value,
+                               reason="The source page changed in a new revision",
+                               before={"state": development.get("state")}, after={"state": RecordState.STALE.value})
+            changed += 1
+        return changed
+
+    async def carry_forward(self, key: Mapping[str, str], *, earlier: Mapping[str, Any], later: Mapping[str, Any],
+                            run_id: Optional[str]) -> int:
+        """The same statement on an unchanged page of a new revision: its place and its review carry over."""
+        now = _now()
+        review = {k: earlier.get(k) for k in ("review_state", "reviewed_by", "reviewed_at", "verified_by", "verified_at")
+                  if earlier.get(k) is not None}
+        if later.get("review_state") in (None, ReviewState.UNREVIEWED.value) and review:
+            await self.db[ASSERTIONS].update_one(
+                {**key, "assertion_id": later["assertion_id"], "review_state": ReviewState.UNREVIEWED.value},
+                {"$set": {**review, "review_carried_from": earlier["assertion_id"], "updated_at": now}},
+            )
+        await self.db[ASSERTIONS].update_one(
+            {**key, "assertion_id": earlier["assertion_id"]},
+            {"$set": {"state": RecordState.SUPERSEDED.value, "superseded_by_assertion_id": later["assertion_id"],
+                      "updated_at": now}},
+        )
+        carried = 0
+        async for development in self.db[DEVELOPMENTS].find(
+            {**key, "assertion_id": earlier["assertion_id"], "state": RecordState.ACTIVE.value}
+        ):
+            event = await self.resolve_event(key, development["event_uuid"])
+            if not event or event.get("state") != RecordState.ACTIVE.value:
+                continue
+            keep = {k: development.get(k) for k in (
+                "development_date", "date_type", "document_date", "asserted_by", "stance", "match", "confidence",
+                "human_edited_fields", "review_flags") if development.get(k) is not None}
+            new = await self.append_development(
+                key, event_uuid=event["event_uuid"], assertion_id=later["assertion_id"], kind=development["kind"],
+                summary=development["summary"], origin=development["origin"], run_id=run_id,
+                carried_from_development_id=development["development_id"], **keep,
+            )
+            carried_review = {k: development.get(k) for k in (
+                "review_state", "reviewed_by", "reviewed_at", "verified_by", "verified_at") if development.get(k) is not None}
+            if new.get("review_state") == ReviewState.UNREVIEWED.value and carried_review.get("review_state") not in (
+                None, ReviewState.UNREVIEWED.value
+            ):
+                await self.db[DEVELOPMENTS].update_one(
+                    {**key, "development_id": new["development_id"], "review_state": ReviewState.UNREVIEWED.value},
+                    {"$set": {**carried_review, "updated_at": now}},
+                )
+                await self._revise(key, "development", new["development_id"],
+                                   await self._next_revision(key, "development", new["development_id"]),
+                                   "review_carried", actor_id=None, origin=Origin.RULE.value,
+                                   reason="Same statement on an unchanged page of a new revision",
+                                   after={**carried_review, "carried_from": development["development_id"]})
+            await self.db[DEVELOPMENTS].update_one(
+                {**key, "development_id": development["development_id"]},
+                {"$set": {"state": RecordState.SUPERSEDED.value, "superseded_at": now, "updated_at": now}},
+            )
+            await self.db[COUNTERS].update_one(
+                {"_id": f"placement:{later['assertion_id']}"},
+                {"$setOnInsert": {**key, "name": "placement", "assertion_id": later["assertion_id"],
+                                  "owner": "carry_forward", "claimed_at": now},
+                 "$set": {"event_uuid": event["event_uuid"], "settled_at": now}},
+                upsert=True,
+            )
+            carried += 1
+        return carried
+
+    # ------------------------------------------------------------------ #
+    # Occurrences of a contractual provision (Phase 3)
+    # ------------------------------------------------------------------ #
+    async def record_occurrence(self, key: Mapping[str, str], *, entry_id: str, event_uuid: str,
+                                trigger_development_id: str, trigger_date: Any, trigger_date_type: Optional[str],
+                                origin: str = Origin.RULE.value) -> bool:
+        """One occurrence of a provision entry per triggering development. ``False`` when already on record."""
+        identifier = identifiers.obligation_instance_id(entry_id, trigger_development_id)
+        now = _now()
+        row = {
+            **key, "instance_id": identifier, "entry_id": entry_id, "event_uuid": event_uuid,
+            "trigger_development_id": trigger_development_id, "trigger_date": _stored(trigger_date),
+            "trigger_date_type": trigger_date_type, "responding_development_id": None,
+            "responding_document_id": None, "response_date": None, "origin": _stored(origin),
+            "review_state": ReviewState.UNREVIEWED.value, "state": RecordState.ACTIVE.value,
+            "created_at": now, "updated_at": now,
+        }
+        assert_storable(row)
+        result = await self.db[OBLIGATION_INSTANCES].update_one(
+            {"instance_id": identifier}, {"$setOnInsert": row}, upsert=True
+        )
+        if result.upserted_id is None:
+            return False
+        await self._revise(key, "obligation_instance", identifier, 1, "recorded", actor_id=None,
+                           origin=row["origin"], after=row)
+        return True
+
+    async def record_response(self, key: Mapping[str, str], *, instance_id: str,
+                              development: Mapping[str, Any]) -> bool:
+        """Note the document that answers an occurrence. Only where none is noted and no person has reviewed it."""
+        change = {
+            "responding_development_id": development["development_id"],
+            "responding_document_id": (development.get("citation") or {}).get("document_id"),
+            "response_date": _stored(development.get("development_date")), "updated_at": _now(),
+        }
+        result = await self.db[OBLIGATION_INSTANCES].update_one(
+            {**key, "instance_id": instance_id, "responding_development_id": None,
+             "review_state": ReviewState.UNREVIEWED.value, "state": RecordState.ACTIVE.value},
+            {"$set": change},
+        )
+        if not result.modified_count:
+            return False
+        await self._revise(key, "obligation_instance", instance_id,
+                           await self._next_revision(key, "obligation_instance", instance_id), "response_noted",
+                           actor_id=None, origin=Origin.RULE.value, after=change)
+        return True
