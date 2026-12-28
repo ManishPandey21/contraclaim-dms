@@ -112,6 +112,9 @@ const LINK_TARGETS: Option[] = [
   { value: "claim", label: "Claim" },
   { value: "chronology_event", label: "Chronology event" },
   { value: "project_event", label: "Project event" },
+  { value: "register_event", label: "Event of the register" },
+  { value: "event_development", label: "Development of an event" },
+  { value: "letter_statement", label: "Statement of a letter" },
   { value: "key_reply_point", label: "Key Reply Point" },
 ];
 const STATUS_LABEL: Record<string, string> = {

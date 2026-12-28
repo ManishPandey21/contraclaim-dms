@@ -891,6 +891,37 @@ statement true, admitted or established, and its test asserts that. While the
 register is switched off it says so instead of showing an error. It is not in
 the sidebar yet, so that a switched-off production shows no dead entry.
 
+## Master Contractual Event Register: graph layer and finding links (Phase 8)
+
+Rules: `services/event_register/register_graph.py` and the layer fence in
+`services/graph_layers.py`. No route is added.
+
+- A fourth graph layer, `event_register`, owns the labels `ContractualEvent`,
+  `EventDevelopment` and `ContractualIssue` and the relationships `DEVELOPS`,
+  `CONCERNS` and `MERGED_INTO`. The fence at `FalkorGraphService._execute`
+  refuses a write of this layer that names anything of another layer, and the
+  reverse.
+- It is a projection. MongoDB stays the authority; `reconcile_events` makes one
+  event's part of the graph equal to its current records and never raises. A
+  withdrawn, superseded or stale development is not published. A merged event
+  keeps a node that points at the event it joined.
+- Publishing needs `EVENT_REGISTER_ENABLED`, the project on
+  `EVENT_REGISTER_SCOPES` and `EVENT_REGISTER_GRAPH` (off by default). There is
+  no backfill: only events named to `reconcile_events` are published.
+- A development node says whose statement it is (party and role under the
+  Contract), the stance, the page, the origin and whether a person checked it
+  against the page. No property or relationship says a statement is true,
+  proved, admitted or established, and publication stops if one appears.
+- A passage of a decision can be linked to an event of the register, a
+  development or a statement of a letter (`register_event`,
+  `event_development`, `letter_statement`), by the role that may link that
+  passage and with `dms.chronology.view`. Only current records of the same
+  project, and only while the register can be read for that project; otherwise
+  the answer is the same as for a record that is not there. The link says the
+  decision refers to the record. It changes nothing in it and gives a party's
+  statement no standing. In the graph the adjudication layer attaches its own
+  `REFERS_TO` edge from a verified passage to a published event.
+
 ## Removed / forbidden
 
 These were removed in the Week-1 consolidation and are blocked by a pre-commit hook

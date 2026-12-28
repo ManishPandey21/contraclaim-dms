@@ -321,3 +321,65 @@ def test_link_targets_offer_only_this_projects_records_of_a_kind_the_person_may_
             assert linked.status_code == 201, linked.text
 
     _run(scenario)
+
+
+def test_register_records_are_offered_and_linked_only_while_the_register_can_be_read(monkeypatch) -> None:
+    from rbac_backend.core.config import settings
+
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            here = {"organization_id": ORG, "project_id": PROJECT}
+            await env.db.contractual_events.insert_many([
+                {**here, "event_uuid": "e" * 32, "event_code": "EVT-KNP-000001", "title": "Late access to the Site",
+                 "state": "active"},
+                {**here, "event_uuid": "f" * 32, "event_code": "EVT-KNP-000002", "title": "Merged away", "state": "merged"},
+                {"organization_id": OTHER_ORG, "project_id": OTHER_PROJECT, "event_uuid": "x" * 32,
+                 "event_code": "EVT-OTH-000001", "title": "Late access elsewhere", "state": "active"},
+            ])
+            await env.db.event_developments.insert_one(
+                {**here, "development_id": "dev-0000000000000001", "event_uuid": "e" * 32, "summary": "Notice of delay",
+                 "state": "active"})
+            statement = {**here, "assertion_id": "a" * 16, "proposition": "Access was given late", "state": "active",
+                         "review_state": "unreviewed",
+                         "asserted_by": {"party_role": "contractor", "party_label": "Sample Builders Ltd"},
+                         "citation": {"document_id": ORDER_DOC, "page_number": 2}}
+            await env.db.chronology_assertions.insert_one(dict(statement))
+            award = await env.verified(AWARD)
+            made = await _recorded(env, award)
+            url = f"{FINDINGS}/{made['finding_id']}"
+
+            async def offered(kind: str, q: str = "") -> Any:
+                return await env.call("GET", f"{url}/link-targets", params={"target_type": kind, "q": q})
+
+            async def link(kind: str, target_id: str) -> Any:
+                return await env.call("POST", f"{url}/links", json={"target_type": kind, "target_id": target_id,
+                                                                     "note": REFERS})
+
+            # Switched off, then a pilot elsewhere: nothing of the register is offered or can be linked.
+            monkeypatch.setattr(settings, "EVENT_REGISTER_ENABLED", False)
+            assert (await offered("register_event")).json() == []
+            assert (await link("register_event", "e" * 32)).status_code == 404
+            monkeypatch.setattr(settings, "EVENT_REGISTER_ENABLED", True)
+            monkeypatch.setattr(settings, "EVENT_REGISTER_SCOPES", f"{OTHER_ORG}:{OTHER_PROJECT}")
+            assert (await offered("register_event")).json() == []
+            assert (await link("register_event", "e" * 32)).status_code == 404
+
+            monkeypatch.setattr(settings, "EVENT_REGISTER_SCOPES", f"{ORG}:{PROJECT}")
+            events = (await offered("register_event", "late access")).json()
+            assert [(e["target_id"], e["label"]) for e in events] == [("e" * 32, "EVT-KNP-000001")]  # not merged, not elsewhere
+            statements = (await offered("letter_statement")).json()
+            assert statements == [{"target_id": "a" * 16, "label": "Access was given late",
+                                   "detail": "Statement of Sample Builders Ltd"}]
+            assert (await link("register_event", "x" * 32)).status_code == 404
+            assert (await link("register_event", "f" * 32)).status_code == 409
+            assert (await link("register_event", "EVT-KNP-000001")).status_code == 201
+            assert (await link("event_development", "dev-0000000000000001")).status_code == 201
+            linked = await link("letter_statement", "a" * 16)
+            assert linked.status_code == 201, linked.text
+            said = linked.json()["links"][-1]
+            assert said["statement_of"] == "Sample Builders Ltd" and said["basis"] == "decision_text"
+            # The party's statement is as it was: a decision referring to it gives it no standing.
+            stored = await env.db.chronology_assertions.find_one({"assertion_id": "a" * 16}, {"_id": 0})
+            assert stored == statement
+
+    _run(scenario)

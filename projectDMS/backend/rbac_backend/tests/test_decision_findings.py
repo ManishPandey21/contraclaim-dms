@@ -76,7 +76,7 @@ def test_the_five_kinds_of_passage_and_which_of_them_are_findings():
     assert set(PASSAGE_KINDS) == {"party_submission", "observation", "reasoning", "finding", "operative_decision"}
     assert FINDING_PASSAGES == {"finding", "operative_decision"}
     assert set(LINK_TARGETS) == {"contract_clause", "document", "claim", "chronology_event", "project_event",
-                                 "key_reply_point"}
+                                 "key_reply_point", "register_event", "event_development", "letter_statement"}
 
 
 async def test_passages_are_recorded_only_from_a_source_verified_decision():
@@ -334,3 +334,63 @@ def test_the_routes_are_mounted_and_the_real_factory_builds_the_service():
             "/api/decision-findings/{finding_id}/links/{link_id}/remove"} <= paths
     service = asyncio.run(get_decision_finding_service(DecisionDocumentService(db=_db())))
     assert isinstance(service, DecisionFindingService) and service.db is service.decisions.db
+
+
+async def test_a_finding_is_linked_to_register_records_only_while_the_register_can_be_read(monkeypatch):
+    from rbac_backend.core.config import settings
+
+    db = _db()
+    here = {"organization_id": "org-A", "project_id": "proj-A"}
+    db["contractual_events"].rows = [
+        {**here, "event_uuid": "e" * 32, "event_code": "EVT-KNP-000001", "title": "Late access to the Site", "state": "active"},
+        {**here, "event_uuid": "f" * 32, "event_code": "EVT-KNP-000002", "title": "Merged away", "state": "merged",
+         "merged_into_event_uuid": "e" * 32},
+        {"organization_id": "org-B", "project_id": "proj-B", "event_uuid": "x" * 32, "event_code": "EVT-OTH-000001",
+         "title": "Elsewhere", "state": "active"},
+    ]
+    db["event_developments"].rows = [
+        {**here, "development_id": "dev-0000000000000001", "event_uuid": "e" * 32, "summary": "Notice of delay",
+         "state": "active"},
+        {**here, "development_id": "dev-0000000000000002", "event_uuid": "e" * 32, "summary": "Old", "state": "superseded"},
+    ]
+    statement = {**here, "assertion_id": "a" * 16, "proposition": "Access was given late", "state": "active",
+                 "asserted_by": {"party_role": "contractor", "party_label": "Sample Builders Ltd"},
+                 "citation": {"document_id": "doc-letter", "page_number": 2}}
+    db["chronology_assertions"].rows = [dict(statement)]
+    db, _, svc, decision = await _setup(db)
+    fid = (await _verified_finding(svc, decision))["finding_id"]
+    note = "Paragraph 212 refers to it expressly"
+
+    # Switched off: the register's records are not there to link, the same answer as an absent record.
+    monkeypatch.setattr(settings, "EVENT_REGISTER_ENABLED", False)
+    with pytest.raises(DecisionNotFound):
+        await svc.add_link(ADMIN_1, **SCOPE, finding_id=fid, target_type="register_event", target_id="e" * 32, note=note)
+
+    monkeypatch.setattr(settings, "EVENT_REGISTER_ENABLED", True)
+    monkeypatch.setattr(settings, "EVENT_REGISTER_SCOPES", "org-B:proj-B")  # a pilot elsewhere
+    with pytest.raises(DecisionNotFound):
+        await svc.add_link(ADMIN_1, **SCOPE, finding_id=fid, target_type="register_event", target_id="e" * 32, note=note)
+
+    monkeypatch.setattr(settings, "EVENT_REGISTER_SCOPES", "org-A:proj-A")
+    for target_type, target_id in (("register_event", "x" * 32), ("event_development", "no-such"),
+                                   ("letter_statement", "b" * 16)):
+        with pytest.raises(DecisionNotFound):
+            await svc.add_link(ADMIN_1, **SCOPE, finding_id=fid, target_type=target_type, target_id=target_id, note=note)
+    for target_type, target_id in (("register_event", "f" * 32), ("event_development", "dev-0000000000000002")):
+        with pytest.raises(DecisionConflict):  # merged away or replaced: link the current record
+            await svc.add_link(ADMIN_1, **SCOPE, finding_id=fid, target_type=target_type, target_id=target_id, note=note)
+
+    # An event may be named by its code; the link is stored under its identifier.
+    await svc.add_link(ADMIN_1, **SCOPE, finding_id=fid, target_type="register_event", target_id="EVT-KNP-000001", note=note)
+    with pytest.raises(DecisionConflict):
+        await svc.add_link(ADMIN_1, **SCOPE, finding_id=fid, target_type="register_event", target_id="e" * 32, note=note)
+    await svc.add_link(ADMIN_1, **SCOPE, finding_id=fid, target_type="event_development",
+                       target_id="dev-0000000000000001", note=note)
+    linked = await svc.add_link(ADMIN_1, **SCOPE, finding_id=fid, target_type="letter_statement", target_id="a" * 16,
+                                note=note)
+    event, development, said = linked["links"]
+    assert (event["target_id"], event["label"]) == ("e" * 32, "EVT-KNP-000001 Late access to the Site")
+    assert development["event_uuid"] == "e" * 32
+    # The statement stays the party's: named as theirs on the link and unchanged in the register.
+    assert said["statement_of"] == "Sample Builders Ltd" and said["basis"] == "decision_text"
+    assert db["chronology_assertions"].rows == [statement]

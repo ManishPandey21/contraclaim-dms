@@ -1,4 +1,4 @@
-"""The two layers of the knowledge graph, and the rule that keeps them apart.
+"""The layers of the knowledge graph, and the rule that keeps them apart.
 
 One FalkorDB graph holds two kinds of statement about a project:
 
@@ -9,6 +9,11 @@ One FalkorDB graph holds two kinds of statement about a project:
   volumes.
 * the **correspondence layer** - what the parties said. Letter nodes and the
   reply and citation edges between them, written from Document Upload.
+
+Two further layers were added later and follow the same rule: the
+**adjudication layer** (decisions and their verified passages) and the **event
+register layer** (events, the developments read from statements, and issues).
+Each owns its labels and relationship types below.
 
 A letter may quote, interpret or dispute a clause. That is an assertion by its
 author and never a change to the clause, so a statement issued for one layer
@@ -52,6 +57,12 @@ class GraphLayer(str, Enum):
     # (services/adjudication_graph.py). Written only from source-verified
     # decision documents; no person and no letter writes here.
     ADJUDICATION = "adjudication"
+    # The Master Contractual Event Register as a projection
+    # (services/event_register/register_graph.py): events, the developments
+    # read from statements, and issues. Published only from the register's
+    # records in MongoDB; a development says whose statement it is and never
+    # that the statement is true.
+    EVENT_REGISTER = "event_register"
 
 
 #: Node labels each layer owns. A label belongs to exactly one layer.
@@ -72,6 +83,7 @@ LAYER_NODE_LABELS: Dict[GraphLayer, FrozenSet[str]] = {
     ),
     GraphLayer.CORRESPONDENCE: frozenset({"Letter"}),
     GraphLayer.ADJUDICATION: frozenset({"Decision", "DecisionPassage"}),
+    GraphLayer.EVENT_REGISTER: frozenset({"ContractualEvent", "EventDevelopment", "ContractualIssue"}),
 }
 
 #: Relationship types each layer owns. A type belongs to exactly one layer.
@@ -89,7 +101,11 @@ LAYER_RELATIONSHIPS: Dict[GraphLayer, FrozenSet[str]] = {
         }
     ),
     GraphLayer.CORRESPONDENCE: frozenset({"REPLIES_TO", "CITES"}),
-    GraphLayer.ADJUDICATION: frozenset({"FOUND_IN", "AFFECTED_BY", "APPLIES"}),
+    # REFERS_TO: a verified passage of a decision refers to an event of the
+    # register. Owned here; it is attached to an event node that already
+    # exists and changes nothing in it.
+    GraphLayer.ADJUDICATION: frozenset({"FOUND_IN", "AFFECTED_BY", "APPLIES", "REFERS_TO"}),
+    GraphLayer.EVENT_REGISTER: frozenset({"DEVELOPS", "CONCERNS", "MERGED_INTO"}),
 }
 
 
