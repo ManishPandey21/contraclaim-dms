@@ -804,6 +804,52 @@ matches the document; neither changes whose statement it is. No model has a
 field for established, proven, breach, time-barred or entitled, and
 `assert_storable` refuses a document that carries one.
 
+## Master Contractual Event Register: statements and party roles (Phase 2)
+
+Rules: `services/event_register/statements.py` (what is taken from a page) and
+`services/event_register/statement_service.py` (who may do what). Behind the
+same switch as Phase 1. Every route is held to the organisation and project
+selected in the navbar and authorised by `PolicyService.authorize`.
+
+| Route | Permission | What it does |
+|---|---|---|
+| `POST /event-register/documents/{document_id}/statements` | `dms.chronology.create`, and `dms.document.view` on that letter | Takes the statements of one letter from its canonical page text. Idempotent per revision. A contract source is refused with 409; a letter with no published page text yields nothing. |
+| `GET /event-register/statements?document_id=&review_state=&include_replaced=` | `dms.chronology.view` | Statements with party, page, revision and review state. |
+| `GET /event-register/statements/{id}` | `dms.chronology.view`, and `dms.document.view` on the letter | One statement with the cited words read from the page, or why they cannot be shown. |
+| `POST /event-register/statements/{id}/review` | `dms.chronology.edit` | One person records that the statement matches the page. |
+| `POST /event-register/statements/{id}/verify` | `dms.chronology.verify` | A second, different person confirms it. The reviewer is refused. |
+| `POST /event-register/statements/{id}/reject` | `dms.chronology.edit` | Records, with a reason, that it was not read correctly. The record is kept. |
+| `POST /event-register/statements/{id}/correct` | `dms.chronology.edit` | Writes a new statement by the named person at the same place and keeps the old one as superseded. |
+| `GET /event-register/party-roles` | `dms.chronology.view` | The project's party role map. |
+| `POST /event-register/party-roles/propose` | `dms.chronology.create` | Lists senders and recipients of the project's letters as parties with no role. Contract uploads are not read. |
+| `PUT /event-register/party-roles/{party_key}` | `dms.chronology.admin` | Sets the name, role and aliases of a party, with a reason. |
+
+What these routes cannot do, by construction:
+
+- A statement taken from a letter is the position of the party who wrote it.
+  The only `record` taken from a letter is that the letter was issued, cited to
+  where its number is written. A correction accepts `kind` only as `position`.
+- No request body has a field for standing, truth, breach or entitlement;
+  unknown fields are refused (422), and `assert_storable` guards the write.
+- A review or verification says the record matches the page. The response
+  repeats whose statement it is.
+- A party's role is read only from the role map. An unknown or ambiguous sender
+  stays `unidentified` and flagged; nothing is inferred from a name, a
+  designation or the upload type. The role under the Contract is not the
+  represented party and grants no access.
+- Setting a role updates statements nobody has checked and only flags
+  (`party_role_changed`) those a person reviewed or wrote.
+- When a letter is read again, the same words on the same page keep their
+  review; changed words make the old statement `stale`. Nothing is deleted.
+- A queued run has no user: `StatementService.extract_for_run(key, document, run)`
+  takes the same statements under the same refusals, with the scope read from
+  the document row and checked against the scope the run was queued for. It is
+  not reachable from any route.
+- A model's proposal is kept only when its quote is found on the page it
+  cites, and is always an unreviewed position of the writer. No model is called
+  by default: `StatementService(proposer=...)` is the only entry and nothing
+  wires it in this phase.
+
 ## Removed / forbidden
 
 These were removed in the Week-1 consolidation and are blocked by a pre-commit hook
