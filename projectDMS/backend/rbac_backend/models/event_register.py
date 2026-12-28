@@ -356,6 +356,14 @@ class EventDevelopment(_Record):
     human_edited_fields: List[str] = Field(default_factory=list)
     #: The development of an earlier revision this one continues (same statement, unchanged page).
     carried_from_development_id: Optional[str] = None
+    #: Set when a person rejects the development: it leaves every reading and stays on record.
+    withdrawn_by: Optional[str] = None
+    withdrawn_at: Optional[datetime] = None
+    withdrawal_reason: Optional[str] = Field(default=None, max_length=2000)
+    #: The event a person moved it from (move or split), and the one it came from at a merge.
+    moved_from_event_uuid: Optional[str] = None
+    merged_from_event_uuid: Optional[str] = None
+    set_aside_by_merge_into: Optional[str] = None
     run_id: Optional[str] = None
     recorded_at: datetime
     updated_at: datetime
@@ -395,6 +403,8 @@ class ContractualEvent(_Record):
     seed_assertion_id: Optional[str] = None
     state: RecordState = RecordState.ACTIVE
     merged_into_event_uuid: Optional[str] = None
+    #: The event this one was opened from by a person's split.
+    split_from_event_uuid: Optional[str] = None
     revision: int = Field(default=1, ge=1)
     created_by: Optional[str] = None
     created_at: datetime
