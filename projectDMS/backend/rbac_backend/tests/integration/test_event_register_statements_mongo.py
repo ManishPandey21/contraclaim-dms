@@ -428,3 +428,45 @@ def test_a_queued_run_takes_the_same_statements_without_a_user(monkeypatch) -> N
             assert await env.db.chronology_assertions.count_documents({"citation.document_id": str(CONTRACT_ID)}) == 0
 
     _run(scenario)
+
+
+def test_model_proposals_are_gated_and_a_failed_model_leaves_the_rules_result(monkeypatch) -> None:
+    async def scenario() -> None:
+        from rbac_backend.services.event_register.statement_proposer import PROMPT_VERSION, ModelProposer
+        from rbac_backend.services.event_register.statement_service import StatementService
+
+        async with _env(monkeypatch) as env:
+            await _seed_letters(env)
+            document = await env.db.documents.find_one({"_id": LETTER_ID})
+            run = {"document_id": str(LETTER_ID)}
+
+            async def broken(prompt: str) -> str:
+                return "Answer unavailable: the language model could not generate a grounded response."
+
+            failed = await StatementService(env.db, proposer=ModelProposer(broken)).extract_for_run(KEY, document, run)
+            assert failed["recorded"] == 6
+            assert failed["model_proposals"]["kept"] == 0 and "list" in failed["model_proposals"]["failed"]
+            assert await env.db.chronology_assertions.count_documents({"origin": "ai_model"}) == 0
+
+            async def answering(prompt: str) -> str:
+                if "Page: 1\n" not in prompt:
+                    return "[]"
+                return ('[{"quote": "You have stated that the delay is due to slow progress by us.", "stance": "disputes"},'
+                        ' {"quote": "The Engineer has admitted liability for the delay.", "stance": "admits"},'
+                        ' {"quote": "This contention is denied.", "stance": "denies"}]')
+
+            service = StatementService(env.db, proposer=ModelProposer(answering, model="model-x"), model_name="model-x",
+                                       prompt_version=PROMPT_VERSION)
+            taken = await service.extract_for_run(KEY, document, run)
+            assert taken["model_proposals"] == {"kept": 1, "failed": None, "dropped": {
+                "quote_not_on_cited_page": 1, "already_taken_by_rule": 1}}
+            assert taken["recorded"] == 1 and taken["already_recorded"] == 6
+            (row,) = [item async for item in env.db.chronology_assertions.find({"origin": "ai_model"})]
+            assert row["kind"] == "position" and row["stance"] == "disputes" and row["review_state"] == "unreviewed"
+            assert row["extraction"]["method"] == "llm" and row["extraction"]["model"] == "model-x"
+            assert row["extraction"]["prompt_version"] == PROMPT_VERSION
+            # Through the route it is listed like any other statement, as an unreviewed AI proposal.
+            listed = await _listed(env)
+            assert [item["origin"] for item in listed].count("ai_model") == 1
+
+    _run(scenario)

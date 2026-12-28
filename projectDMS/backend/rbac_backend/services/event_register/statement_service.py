@@ -28,9 +28,11 @@ status by selecting it):
 
 from __future__ import annotations
 
+import inspect
+import logging
 import re
 from datetime import date, datetime, timezone
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Union
 
 from ...core.permissions import Permissions
 from ...models.event_register import (
@@ -48,14 +50,20 @@ from .store import ASSERTIONS, PARTY_ROLES, RegisterConflict, RegisterError, Reg
 
 __all__ = ["StatementService"]
 
+logger = logging.getLogger(__name__)
+
 _CHECKED = (ReviewState.REVIEWED.value, ReviewState.VERIFIED.value)
 _PARTY_FLAGS = ("unidentified_party", "ambiguous_party", "party_role_unreviewed")
 _CORRECTABLE = frozenset({"stance", "event_type", "dates", "proposition", "party_key", "kind"})
 _SLUG = re.compile(r"[^a-z0-9]+")
 
 #: ``proposer(document, pages) -> iterable of {page_number, quote, stance, event_type?}``.
-#: None is wired by default: model proposals are accepted only through this hook.
-Proposer = Callable[[Mapping[str, Any], Sequence[statements.PageText]], Iterable[Mapping[str, Any]]]
+#: None is wired unless ``EVENT_REGISTER_MODEL_PROPOSALS`` is set: see ``statement_proposer``.
+#: It may be a plain function or a coroutine function (``statement_proposer.ModelProposer``).
+Proposer = Callable[
+    [Mapping[str, Any], Sequence[statements.PageText]],
+    Union[Iterable[Mapping[str, Any]], Awaitable[Iterable[Mapping[str, Any]]]],
+]
 
 
 def _now() -> datetime:
@@ -77,13 +85,16 @@ def _iso_date(value: Any) -> Optional[str]:
 
 class StatementService:
     def __init__(self, db: Any, policy_service: Any = None, proposer: Optional[Proposer] = None,
-                 model_name: Optional[str] = None, prompt_version: Optional[str] = None) -> None:
+                 model_name: Optional[str] = None, prompt_version: Optional[str] = None,
+                 model_unavailable: bool = False) -> None:
         self.db = db
         self.policy_service = policy_service
         self.store = RegisterStore(db)
         self.proposer = proposer
         self.model_name = model_name
         self.prompt_version = prompt_version
+        #: The model step is switched on but no model is configured: said in every result.
+        self.model_unavailable = model_unavailable
 
     async def _authorize(self, current_user: Any, key: Mapping[str, str], permission: str) -> None:
         if self.policy_service is None:
@@ -175,12 +186,24 @@ class StatementService:
         result = statements.extract_statements(source, pages, roles)
         rows = list(result["statements"])
         if self.proposer is not None:
-            accepted = statements.accept_model_proposals(
-                source, pages, self.proposer(source, pages), roles, model=self.model_name,
-                prompt_version=self.prompt_version, already=rows,
-            )
-            rows.extend(accepted["statements"])
-            out["model_proposals"] = {"kept": len(accepted["statements"]), "dropped": accepted["dropped"]}
+            # A failed model step never stops the letter: the rules' statements are recorded and the
+            # result says the model step failed.
+            try:
+                proposed = self.proposer(source, pages)
+                if inspect.isawaitable(proposed):
+                    proposed = await proposed
+                accepted = statements.accept_model_proposals(
+                    source, pages, list(proposed), roles, model=self.model_name,
+                    prompt_version=self.prompt_version, already=rows,
+                )
+                rows.extend(accepted["statements"])
+                out["model_proposals"] = {"kept": len(accepted["statements"]), "dropped": accepted["dropped"],
+                                          "failed": None}
+            except Exception as exc:  # noqa: BLE001 - any provider or parsing failure degrades to rules only
+                logger.warning("[event_register] model proposals failed for document %s: %s", evidence.document_id, exc)
+                out["model_proposals"] = {"kept": 0, "dropped": {}, "failed": str(exc)[:300] or type(exc).__name__}
+        elif self.model_unavailable:
+            out["model_proposals"] = {"kept": 0, "dropped": {}, "failed": "no model is configured"}
         await self._resolve_references(key, evidence.document_id, rows)
         out["truncated"] = result["truncated"]
         out["sender"] = result["sender"]
