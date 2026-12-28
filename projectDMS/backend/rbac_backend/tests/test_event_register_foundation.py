@@ -279,7 +279,7 @@ def test_every_route_is_behind_the_switch_and_the_writes_are_the_listed_ones() -
         ("POST", "/event-register/party-roles/propose"),
         ("PUT", "/event-register/party-roles/{party_key}"),
     }
-    assert len(event_register.router.routes) == 17
+    assert len(event_register.router.routes) == 19
     found = set()
     for route in event_register.router.routes:
         if route.methods != {"GET"}:
