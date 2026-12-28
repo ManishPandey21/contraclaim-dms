@@ -58,7 +58,7 @@ MEMBER_ROLE = ObjectId()
 LETTER, CONTRACT = "letter-0417", "contract-vol2"
 BASE = "/event-register"
 ROUTES = ("/events", "/events/EVT-KNPCC05-000001", "/issues", "/provisions", "/obligations", "/potential-claims",
-          "/revisions/event/x")
+          "/revisions/event/x", "/views", "/views/master")
 
 
 def _uri() -> str:

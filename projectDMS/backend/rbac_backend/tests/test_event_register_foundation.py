@@ -268,7 +268,7 @@ def test_every_route_is_a_read_behind_the_switch() -> None:
     from rbac_backend.routers import event_register
 
     assert settings.EVENT_REGISTER_ENABLED is False
-    assert len(event_register.router.routes) == 7
+    assert len(event_register.router.routes) == 9
     for route in event_register.router.routes:
         assert route.methods == {"GET"}, route.path
         assert route.path.startswith("/event-register/")

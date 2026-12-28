@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from ...core.permissions import Permissions
 from ...models.event_register import RecordState
 from ..decision_documents import DECISIONS, reliance_eligible
-from . import lifecycle, scope, views
+from . import lifecycle, register_views, scope, views
 from .identifiers import graph_key
 from .store import (
     ASSERTIONS,
@@ -210,6 +210,114 @@ class EventRegisterService:
                           if entry else None})
         items.sort(key=lambda row: (row["computed"]["due_date"] is None, row["computed"]["due_date"] or ""))
         return {"as_of": day.isoformat(), "items": items, "total": len(items)}
+
+    # ------------------------------------------------------------------ #
+    # The thirteen views and the chronology as of a date (Phase 4)
+    # ------------------------------------------------------------------ #
+    async def _read_events(self, key: Mapping[str, str], reading: str, as_of_date: Optional[date],
+                           day: date) -> Dict[str, List[Dict[str, Any]]]:
+        """Every active event through one reading, each development with what the views group by."""
+        events = await self._rows(EVENTS, {**key, "state": RecordState.ACTIVE.value}, sort=[("event_code", 1)])
+        developments = await self._rows(DEVELOPMENTS, dict(key), limit=20000)
+        if as_of_date is not None:
+            history: Dict[str, List[Dict[str, Any]]] = {}
+            for revision in await self._rows(REVISIONS, {**key, "record_kind": "development"}, limit=100000):
+                history.setdefault(str(revision["record_id"]), []).append(revision)
+            recorded = [_aware(d.get("recorded_at")) for d in developments]
+            started = min((r for r in recorded if r is not None), default=None)
+            stood = (register_views.as_it_stood(d, history.get(str(d["development_id"]), []), as_of_date,
+                                                started.date() if started else None)
+                     for d in developments)
+            developments = [d for d in stood if d is not None]
+        wanted = sorted({str(d["assertion_id"]) for d in developments if d.get("assertion_id")})
+        assertions = {
+            row["assertion_id"]: row
+            for row in (await self._rows(ASSERTIONS, {**key, "assertion_id": {"$in": wanted}}, limit=20000) if wanted else [])
+        }
+        if as_of_date is not None:
+            end_of_day = datetime.combine(as_of_date, datetime.max.time(), tzinfo=timezone.utc)
+            for assertion in assertions.values():
+                # The statement as it stood: current then, and reviewed only if a person had reviewed it by then.
+                assertion["state"] = RecordState.ACTIVE.value
+                if (_aware(assertion.get("reviewed_at")) or end_of_day) > end_of_day or not assertion.get("reviewed_at"):
+                    assertion["review_state"] = "unreviewed"
+        decision_ids = sorted({str(d["decision_id"]) for d in developments if d.get("decision_id")})
+        reliable = {
+            row["decision_id"]
+            for row in (await self._rows(DECISIONS, {**key, "decision_id": {"$in": decision_ids}}) if decision_ids else [])
+            if reliance_eligible(row)
+        }
+        entries = {row["entry_id"]: row for row in await self._entries(key)}
+        obligations: Dict[str, List[Dict[str, Any]]] = {}
+        for instance in await self._rows(OBLIGATION_INSTANCES, {**key, "state": RecordState.ACTIVE.value}):
+            entry = entries.get(str(instance.get("entry_id")))
+            obligations.setdefault(str(instance.get("event_uuid")), []).append({
+                **_plain(instance),
+                "computed": lifecycle.obligation_state(
+                    instance, entry, as_of=day, entry_reliable=bool(entry and entry["readable_for_reliance"])),
+                "provision": _plain({k: entry.get(k) for k in ("entry_id", "kind", "clause_no", "required_action",
+                                                               "responsible_party")}) if entry else None,
+            })
+        by_event: Dict[str, List[Dict[str, Any]]] = {}
+        for development in developments:
+            by_event.setdefault(str(development.get("event_uuid")), []).append(development)
+        shown_events: List[Dict[str, Any]] = []
+        discovered: List[Dict[str, Any]] = []
+        for event in events:
+            rows = views.select(reading, by_event.get(event["event_uuid"], []), assertions)
+            for row in rows:
+                assertion = assertions.get(str(row.get("assertion_id") or "")) or {}
+                row["issue_codes"] = list(assertion.get("issue_codes") or [])
+                row["links"] = [
+                    {"target_type": ref.get("target_type"), "target_id": ref.get("target_id")}
+                    for ref in assertion.get("references") or [] if ref.get("target_type") and ref.get("target_id")
+                ]
+                row["decision_reliable"] = bool(row.get("decision_id") and row["decision_id"] in reliable)
+            later = [row for row in rows if row.get("subsequently_discovered")]
+            rows = [row for row in rows if not row.get("subsequently_discovered")]
+            base = _plain({k: v for k, v in event.items() if k != "_id"})
+            if rows:
+                shown_events.append({**base, "developments": _plain(rows),
+                                     "unreviewed_developments": sum(1 for r in rows if r["label"]["unreviewed"]),
+                                     "obligations": obligations.get(event["event_uuid"], []) if as_of_date is None else []})
+            if later:
+                discovered.append({**base, "developments": _plain(later)})
+        return {"events": shown_events, "subsequently_discovered": discovered}
+
+    async def list_views(self, current_user: Any, *, org_id: str, project_id: str) -> Dict[str, Any]:
+        key = self.store.key(org_id, project_id)
+        await self._authorize(current_user, key)
+        return {"items": register_views.catalogue(), "readings": sorted(views.VIEWS)}
+
+    async def read_view(self, current_user: Any, *, org_id: str, project_id: str, view_key: str,
+                        reading: str = views.LIVE_WORKING, as_of_date: Optional[date] = None,
+                        reference: Optional[str] = None, group: Optional[str] = None) -> Dict[str, Any]:
+        """One of the thirteen views, through one reading, today or as the chronology stood on a day."""
+        if view_key not in register_views.VIEW_KEYS:
+            raise RegisterNotFound("No such view")
+        if reading not in views.VIEWS:
+            raise RegisterError("The reading is one of: live_working, reviewed, evidence_grade")
+        key = self.store.key(org_id, project_id)
+        await self._authorize(current_user, key)
+        today = datetime.now(timezone.utc).date()
+        if as_of_date is not None and as_of_date > today:
+            raise RegisterError("The date is in the future")
+        if view_key == "event" and reference:
+            resolved = await self.store.resolve_event(key, reference)
+            reference = resolved["event_code"] if resolved else reference
+        read = await self._read_events(key, reading, as_of_date, as_of_date or today)
+        groups = register_views.arrange(view_key, read["events"], reference=reference, group=group)
+        out: Dict[str, Any] = {
+            "view": view_key, "reading": reading, "as_of_date": as_of_date.isoformat() if as_of_date else None,
+            "groups": groups, "total": sum(int(g.get("total") or 0) for g in groups),
+        }
+        if as_of_date is not None:
+            # Dated on or before the day, but not in the system until later: shown apart.
+            out["subsequently_discovered"] = register_views.arrange(
+                "correspondence", read["subsequently_discovered"])[0]["developments"]
+            out["note"] = ("Developments whose documents are dated on or before this day, with the review they had "
+                           "by the end of it. Deadlines are not computed for a past day in this view.")
+        return out
 
     # ------------------------------------------------------------------ #
     async def list_potential_claims(self, current_user: Any, *, org_id: str, project_id: str) -> Dict[str, Any]:

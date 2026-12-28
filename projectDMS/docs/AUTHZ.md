@@ -805,6 +805,8 @@ phase writes.
 | `GET /event-register/obligations?as_of=` | Occurrences of provisions with due date, basis and computed state. |
 | `GET /event-register/potential-claims` | The Potential Claims Register. Empty until the project records its represented party; never included in any other route. |
 | `GET /event-register/revisions/{kind}/{id}` | History of one record. |
+| `GET /event-register/views` | The thirteen views of the register (Phase 4). Same permission and scope as the other routes. |
+| `GET /event-register/views/{view_key}?reading=&as_of_date=&reference=&group=` | One view through one reading (`live_working`, `reviewed`, `evidence_grade`), today or as the chronology stood on a day. A view selects and groups the same records and has no data of its own; potential claims are in none of them. |
 
 What is computed at read and never stored: the label of a development (who
 made it, whether one person reviewed it and a second verified it), the

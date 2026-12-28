@@ -83,6 +83,38 @@ async def get_event(
         raise _http_error(exc) from exc
 
 
+@router.get("/event-register/views", dependencies=[Depends(register_enabled)])
+async def list_views(
+    service: EventRegisterService = Depends(get_event_register_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """The thirteen views of the register. Each is a selection and grouping of the same records."""
+    try:
+        return await service.list_views(current_user, **_scope(selection))
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/event-register/views/{view_key}", dependencies=[Depends(register_enabled)])
+async def read_view(
+    view_key: str,
+    reading: str = Query("live_working", pattern=_VIEW),
+    as_of_date: Optional[date] = Query(None, description="Show the chronology as it stood on this day"),
+    reference: Optional[str] = Query(None, max_length=64, description="For the event view: an Event ID"),
+    group: Optional[str] = Query(None, pattern="^(location|asset)$"),
+    service: EventRegisterService = Depends(get_event_register_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """One view through one reading, today or as of a day. Unreviewed entries appear only in the Live Working reading."""
+    try:
+        return await service.read_view(current_user, **_scope(selection), view_key=view_key, reading=reading,
+                                       as_of_date=as_of_date, reference=reference, group=group)
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+
+
 @router.get("/event-register/issues", dependencies=[Depends(register_enabled)])
 async def list_issues(
     service: EventRegisterService = Depends(get_event_register_service),
