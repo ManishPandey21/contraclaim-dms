@@ -388,6 +388,11 @@ async def startup_event() -> None:
         await start_document_extraction_workers()
     if settings.START_CONTRACT_QUEUE_WORKERS:
         await start_contract_ingest_queue()
+    if settings.START_EVENT_REGISTER_WORKERS:
+        from .core.database import get_database
+        from .services.event_register.runtime import start_event_register_worker
+
+        await start_event_register_worker(await get_database(), settings)
 
     # H2: cron jobs run via a gated, leader-locked scheduler so they fire once
     # across replicas (see services.scheduler). Disabled when RUN_SCHEDULER=false.
@@ -396,6 +401,10 @@ async def startup_event() -> None:
 
 @app.on_event("shutdown")
 async def shutdown_event() -> None:
+    if settings.START_EVENT_REGISTER_WORKERS:
+        from .services.event_register.runtime import stop_event_register_worker
+
+        await stop_event_register_worker()
     if settings.START_CONTRACT_QUEUE_WORKERS:
         await stop_contract_ingest_queue()
     if settings.START_DOCUMENT_EXTRACTION_WORKERS:

@@ -44,7 +44,7 @@ from ...models.event_register import (
     Stance,
     assert_storable,
 )
-from . import identifiers, statements
+from . import identifiers, scope, statements
 from .service import RegisterNotFound, _plain
 from .store import ASSERTIONS, PARTY_ROLES, RegisterConflict, RegisterError, RegisterStore
 
@@ -97,12 +97,21 @@ class StatementService:
         self.model_unavailable = model_unavailable
 
     async def _authorize(self, current_user: Any, key: Mapping[str, str], permission: str) -> None:
-        if self.policy_service is None:
-            return
-        await self.policy_service.authorize(
-            current_user, permission, resource_type="event_register",
-            organization_id=key["organization_id"], project_id=key["project_id"],
-        )
+        if self.policy_service is not None:
+            await self.policy_service.authorize(
+                current_user, permission, resource_type="event_register",
+                organization_id=key["organization_id"], project_id=key["project_id"],
+            )
+        # After authorisation, so that the answer tells an unauthorised caller nothing.
+        # While a pilot list is set, a project outside it has no statements to read or review.
+        if not scope.reading_allowed(key["organization_id"], key["project_id"]):
+            raise RegisterNotFound("The event register is not switched on for this project")
+
+    @staticmethod
+    def _must_be_processed(key: Mapping[str, str]) -> None:
+        """Statements are taken only for a project the register processes: switched on and on the pilot list."""
+        if not scope.processing_allowed(key["organization_id"], key["project_id"]):
+            raise RegisterNotFound("The event register is not switched on for this project")
 
     async def _party_roles(self, key: Mapping[str, str]) -> List[Dict[str, Any]]:
         return [row async for row in self.db[PARTY_ROLES].find(dict(key)).sort([("party_label", 1)])]
@@ -117,6 +126,7 @@ class StatementService:
 
         key = self.store.key(org_id, project_id)
         await self._authorize(current_user, key, Permissions.CHRONOLOGY_CREATE)
+        self._must_be_processed(key)
         # Authorises the caller for this document and binds it to the navbar selection.
         evidence = await get_document_canonical_evidence(
             self.db, str(document_id), current_user=current_user, selection=selection, policy=self.policy_service
@@ -138,6 +148,7 @@ class StatementService:
         from ..canonical_evidence_service import _read_canonical_evidence
 
         key = self.store.key(key.get("organization_id"), key.get("project_id"))
+        self._must_be_processed(key)
         organization = str(document.get("organization_id") or document.get("organizationId") or "")
         project = str(document.get("project_id") or document.get("projectId") or "")
         if (organization, project) != (key["organization_id"], key["project_id"]):

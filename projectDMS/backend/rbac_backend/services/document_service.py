@@ -325,6 +325,14 @@ class DocumentService:
             logger.warning(
                 "[document_pipeline] Determination proposal skipped for %s", document_id, exc_info=True
             )
+
+        # Master Contractual Event Register: queue a run for this revision.
+        # Does nothing unless the register is switched on for the project, and
+        # only queues; the work is done by the register worker.
+        if proposal_payload is not None:
+            from .event_register.triggers import queue_run_for_document
+
+            await queue_run_for_document(await self._get_db(), str(document_id), trigger="upload")
         return True
 
     async def _sync_current_document_to_falkor(
@@ -3410,6 +3418,12 @@ class DocumentService:
                 logger.info(f"Document not modified (no changes): {document_id}")
             else:
                 logger.info(f"Updated document: {document_id}")
+                # A corrected letter date reaches the event register as a
+                # queued run (no-op unless the register is on for the project).
+                if "date" in update_dict:
+                    from .event_register.triggers import queue_run_for_document
+
+                    await queue_run_for_document(db, str(document_id), trigger="metadata_correction")
 
             # Return the updated document
             return await self.get_document(document_id)

@@ -3422,6 +3422,13 @@ async def update_document_summary_metadata(
         project_id=existing.project_id,
         metadata={"updated_fields": sorted(update_fields.keys())},
     )
+    # The correction reaches the event register as a queued run; a no-op
+    # unless the register is switched on for this project.
+    from ..services.event_register.triggers import queue_run_for_document
+
+    await queue_run_for_document(
+        await controller.document_service._get_db(), id, trigger="metadata_correction"
+    )
     await _set_document_revision_headers(response, controller, id)
     return await controller.document_service.enrich_document(updated_document)
 

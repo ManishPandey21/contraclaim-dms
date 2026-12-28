@@ -37,9 +37,17 @@ from bson import ObjectId
 
 from rbac_backend.tests.integration import test_event_register_mongo as register_env
 from rbac_backend.tests.integration.test_event_register_mongo import (
-    BASE, KEY, ORG, OTHER_ORG, OTHER_PROJECT, PROJECT, _env, _run, _token,
+    BASE, KEY, ORG, OTHER_ORG, OTHER_PROJECT, PROJECT, _run, _token,
 )
 from rbac_backend.tests.integration.test_extraction_review_mongo import _page, _publish_evidence
+
+
+def _env(monkeypatch, enabled: bool = True, scopes: str = "*"):
+    """The Phase 1 environment with the pilot list set: statements are taken only for a listed project."""
+    from rbac_backend.core.config import settings
+
+    monkeypatch.setattr(settings, "EVENT_REGISTER_SCOPES", scopes)
+    return register_env._env(monkeypatch, enabled=enabled)
 
 pytestmark = pytest.mark.integration
 
@@ -428,6 +436,30 @@ def test_a_queued_run_takes_the_same_statements_without_a_user(monkeypatch) -> N
             assert await env.db.chronology_assertions.count_documents({"citation.document_id": str(CONTRACT_ID)}) == 0
 
     _run(scenario)
+
+
+def test_statements_are_taken_and_read_only_for_a_project_on_the_pilot_list(monkeypatch) -> None:
+    from rbac_backend.core.config import settings
+    from rbac_backend.services.event_register.service import RegisterNotFound
+    from rbac_backend.services.event_register.statement_service import StatementService
+
+    async def scenario() -> None:
+        async with _env(monkeypatch, scopes="") as env:
+            await _seed_letters(env)
+            # Switched on, nothing listed: nothing is processed, for a person or for a run.
+            taken = await call(env, "POST", f"/documents/{LETTER_ID}/statements")
+            assert taken.status_code == 404, taken.text
+            document = await env.db.documents.find_one({"_id": LETTER_ID})
+            with pytest.raises(RegisterNotFound):
+                await StatementService(env.db).extract_for_run(KEY, document, {"canonical_revision": 1})
+            assert await env.db.chronology_assertions.count_documents({}) == 0
+            # Another project listed: this one is closed to reading as well.
+            monkeypatch.setattr(settings, "EVENT_REGISTER_SCOPES", f"{ORG}:{OTHER_PROJECT}")
+            assert (await call(env, "GET", "/statements")).status_code == 404
+            # Listed: taken and readable.
+            monkeypatch.setattr(settings, "EVENT_REGISTER_SCOPES", f"{ORG}:{PROJECT}")
+            assert (await call(env, "POST", f"/documents/{LETTER_ID}/statements")).status_code == 200
+            assert (await call(env, "GET", "/statements")).status_code == 200
 
 
 def test_model_proposals_are_gated_and_a_failed_model_leaves_the_rules_result(monkeypatch) -> None:
