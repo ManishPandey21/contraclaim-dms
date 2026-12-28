@@ -36,10 +36,10 @@ Gate 3's execution plan; it is not a licence to ship a page with no error state.
 ## Counts
 
 - Source: `client/src/routes.tsx`
-- Routes: **101**
-- Authenticated routes: **94**
-- Routes owing an empty state: **65**
-- Routes owing a loading state: **94**
+- Routes: **102**
+- Authenticated routes: **95**
+- Routes owing an empty state: **66**
+- Routes owing a loading state: **95**
 
 ## The inventory
 
@@ -107,6 +107,7 @@ Gate 3's execution plan; it is not a licence to ship a page with no error state.
 | `/key-dates/:id` | GET | yes | `KeyDateDetailPage` | no | yes | `client/src/pages/__tests__/KeyDateDetailPage.achievement-evidence.test.tsx` |
 | `/legal-words` | GET | yes | `LegalWordsPage` | yes | yes | MISSING - no fault-injection coverage yet |
 | `/letter-quality` | GET | yes | `LetterQualityDashboardPage` | yes | yes | MISSING - no fault-injection coverage yet |
+| `/letter-statements` | GET | yes | `LetterStatementsPage` | yes | yes | `client/src/pages/__tests__/LetterStatementsPage.test.tsx` |
 | `/letter-templates` | GET | yes | `LetterTemplatePage` | yes | yes | MISSING - no fault-injection coverage yet |
 | `/letter-templates/:id/edit` | GET | yes | `LetterTemplateEditorPage` | no | yes | MISSING - no fault-injection coverage yet |
 | `/letters` | GET | yes | `LetterWorkflowPage` | yes | yes | `client/src/pages/__tests__/LetterWorkflowPage.integration.test.tsx` |
