@@ -68,7 +68,7 @@ def test_every_review_route_is_closed_without_the_switch_a_login_the_permission_
             body = {"reason": REASON, "note": None}
             for path in real:
                 payload = {"reason": REASON} if not path.endswith(("review", "verify")) else {}
-                if path.endswith("merge"):
+                if path.endswith("/merge"):
                     payload["into"] = code
                 if path.endswith("split"):
                     payload.update(development_ids=[development_id], title="Other matter")
@@ -172,7 +172,7 @@ def test_merge_keeps_both_event_ids_and_unmerge_gives_each_event_its_own_back(mo
             assert merged.json()["event_code"] == kept["event_code"]
             # The absorbed Event ID leads to the event it joined, which now holds both developments.
             through_old = (await env.get(f"/events/{absorbed['event_code']}")).json()
-            assert through_old["event"]["event_code"] == kept["event_code"] and len(through_old["developments"]) == 2
+            assert through_old["event_code"] == kept["event_code"] and through_old["reached_through_merge"] and len(through_old["developments"]) == 2
             assert (await env.get("/events")).json()["total"] == 1
             # A statement that arrives after the merge stays with the joined event at an unmerge.
             later = await env.statement(4, 10, "The Contractor records the continuing delay")
