@@ -875,6 +875,9 @@ class DraftRun(BaseModel):
     incoming_analysis: Optional[IncomingLetterAnalysis] = None
     probing_questions: List[ProbingQuestion] = Field(default_factory=list)
     user_directions: List[UserDirectionAnswer] = Field(default_factory=list)
+    # Answers given on an earlier run to the same questions. Offered for the
+    # drafter to confirm on a run that is waiting; never counted as answers.
+    earlier_directions: List[UserDirectionAnswer] = Field(default_factory=list)
     planning_sheet: Optional[PlanningSheet] = None
     reply_matrix: List[ReplyMatrixRow] = Field(default_factory=list)
     context_bundle: DraftContextBundle = Field(default_factory=DraftContextBundle)
