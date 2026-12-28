@@ -24,7 +24,7 @@ from __future__ import annotations
 from typing import Any, Dict, Mapping, Optional, Sequence
 
 from ...core.permissions import Permissions
-from . import scope
+from . import register_graph, scope
 from .service import RegisterNotFound, _plain
 from .store import DEVELOPMENTS, EVENTS, RegisterStore
 
@@ -75,34 +75,42 @@ class ReviewService:
         key = self.store.key(org_id, project_id)
         await self._authorize(current_user, key, Permissions.CHRONOLOGY_VERIFY if verify else Permissions.CHRONOLOGY_EDIT)
         event = await self._event(key, reference)
-        return _plain(await self.store.record_review(
+        result = await self.store.record_review(
             key, collection=EVENTS, id_field="event_uuid", record_id=event["event_uuid"], kind="event",
-            actor_id=_actor(current_user), verify=verify, note=note))
+            actor_id=_actor(current_user), verify=verify, note=note)
+        await register_graph.after_change(self.db, key, [event["event_uuid"]])
+        return _plain(result)
 
     async def review_development(self, current_user: Any, *, org_id: str, project_id: str, development_id: str,
                                  note: Optional[str] = None, verify: bool = False) -> Dict[str, Any]:
         key = self.store.key(org_id, project_id)
         await self._authorize(current_user, key, Permissions.CHRONOLOGY_VERIFY if verify else Permissions.CHRONOLOGY_EDIT)
         row = await self._development(key, development_id)
-        return _plain(await self.store.record_review(
+        result = await self.store.record_review(
             key, collection=DEVELOPMENTS, id_field="development_id", record_id=row["development_id"],
-            kind="development", actor_id=_actor(current_user), verify=verify, note=note))
+            kind="development", actor_id=_actor(current_user), verify=verify, note=note)
+        await register_graph.after_change(self.db, key, [row.get("event_uuid")])
+        return _plain(result)
 
     async def reject_development(self, current_user: Any, *, org_id: str, project_id: str, development_id: str,
                                  reason: str) -> Dict[str, Any]:
         key = self.store.key(org_id, project_id)
         await self._authorize(current_user, key, Permissions.CHRONOLOGY_EDIT)
         row = await self._development(key, development_id)
-        return _plain(await self.store.withdraw_development(
-            key, development_id=row["development_id"], actor_id=_actor(current_user), reason=reason))
+        result = await self.store.withdraw_development(
+            key, development_id=row["development_id"], actor_id=_actor(current_user), reason=reason)
+        await register_graph.after_change(self.db, key, [row.get("event_uuid")])
+        return _plain(result)
 
     async def restore_development(self, current_user: Any, *, org_id: str, project_id: str, development_id: str,
                                   reason: str) -> Dict[str, Any]:
         key = self.store.key(org_id, project_id)
         await self._authorize(current_user, key, Permissions.CHRONOLOGY_EDIT)
         row = await self._development(key, development_id)
-        return _plain(await self.store.restore_development(
-            key, development_id=row["development_id"], actor_id=_actor(current_user), reason=reason))
+        result = await self.store.restore_development(
+            key, development_id=row["development_id"], actor_id=_actor(current_user), reason=reason)
+        await register_graph.after_change(self.db, key, [row.get("event_uuid")])
+        return _plain(result)
 
     # ------------------------------------------------------------------ #
     # Correcting and rearranging
@@ -113,9 +121,11 @@ class ReviewService:
         key = self.store.key(org_id, project_id)
         await self._authorize(current_user, key, Permissions.CHRONOLOGY_EDIT)
         event = await self._event(key, reference)
-        return _plain(await self.store.edit_event(
+        result = await self.store.edit_event(
             key, event_uuid=event["event_uuid"], changes=changes, actor_id=_actor(current_user), reason=reason,
-            expected_revision=expected_revision))
+            expected_revision=expected_revision)
+        await register_graph.after_change(self.db, key, [event["event_uuid"]])
+        return _plain(result)
 
     async def merge_event(self, current_user: Any, *, org_id: str, project_id: str, reference: str,
                           into_reference: str, reason: str) -> Dict[str, Any]:
@@ -123,26 +133,32 @@ class ReviewService:
         await self._authorize(current_user, key, Permissions.CHRONOLOGY_EDIT)
         absorbed = await self._event(key, reference)
         target = await self._event(key, into_reference)
-        return _plain(await self.store.merge_events(
+        result = await self.store.merge_events(
             key, absorbed_uuid=absorbed["event_uuid"], into_uuid=target["event_uuid"],
-            actor_id=_actor(current_user), reason=reason))
+            actor_id=_actor(current_user), reason=reason)
+        await register_graph.after_change(self.db, key, [absorbed["event_uuid"], target["event_uuid"]])
+        return _plain(result)
 
     async def unmerge_event(self, current_user: Any, *, org_id: str, project_id: str, reference: str,
                             reason: str) -> Dict[str, Any]:
         key = self.store.key(org_id, project_id)
         await self._authorize(current_user, key, Permissions.CHRONOLOGY_EDIT)
         absorbed = await self._event(key, reference, follow_merges=False)
-        return _plain(await self.store.unmerge_event(
-            key, absorbed_uuid=absorbed["event_uuid"], actor_id=_actor(current_user), reason=reason))
+        result = await self.store.unmerge_event(
+            key, absorbed_uuid=absorbed["event_uuid"], actor_id=_actor(current_user), reason=reason)
+        await register_graph.after_change(self.db, key, [absorbed["event_uuid"], absorbed.get("merged_into_event_uuid")])
+        return _plain(result)
 
     async def split_event(self, current_user: Any, *, org_id: str, project_id: str, reference: str,
                           development_ids: Sequence[str], title: str, reason: str) -> Dict[str, Any]:
         key = self.store.key(org_id, project_id)
         await self._authorize(current_user, key, Permissions.CHRONOLOGY_EDIT)
         event = await self._event(key, reference)
-        return _plain(await self.store.split_event(
+        result = await self.store.split_event(
             key, event_uuid=event["event_uuid"], development_ids=development_ids, title=title,
-            actor_id=_actor(current_user), reason=reason))
+            actor_id=_actor(current_user), reason=reason)
+        await register_graph.after_change(self.db, key, [event["event_uuid"], result.get("event_uuid")])
+        return _plain(result)
 
     async def move_developments(self, current_user: Any, *, org_id: str, project_id: str, reference: str,
                                 into_reference: str, development_ids: Sequence[str], reason: str) -> Dict[str, Any]:
@@ -150,6 +166,8 @@ class ReviewService:
         await self._authorize(current_user, key, Permissions.CHRONOLOGY_EDIT)
         source = await self._event(key, reference)
         target = await self._event(key, into_reference)
-        return _plain(await self.store.move_developments(
+        result = await self.store.move_developments(
             key, from_uuid=source["event_uuid"], into_uuid=target["event_uuid"], development_ids=development_ids,
-            actor_id=_actor(current_user), reason=reason))
+            actor_id=_actor(current_user), reason=reason)
+        await register_graph.after_change(self.db, key, [source["event_uuid"], target["event_uuid"]])
+        return _plain(result)

@@ -250,6 +250,15 @@ class RegisterStore:
             "before": clean(before), "after": clean(after), "at": _now(),
         })
 
+    async def _following(self, key: Mapping[str, str], kind: str, record_id: str, row: Mapping[str, Any]) -> int:
+        """The revision a change to this record takes: after the record's own and after its history's.
+
+        A review is written to the history without changing the record's own
+        number, so the two can differ; a change must follow both, or its
+        history row would collide with the review's and be lost.
+        """
+        return max(int(row.get("revision") or 1) + 1, await self._next_revision(key, kind, record_id))
+
     async def _next_revision(self, key: Mapping[str, str], kind: str, record_id: str) -> int:
         latest = await self.db[REVISIONS].find_one(
             {**key, "record_kind": kind, "record_id": record_id}, sort=[("revision", -1)]
@@ -316,7 +325,7 @@ class RegisterStore:
         if absorbed.get("state") == RecordState.MERGED.value or target.get("state") != RecordState.ACTIVE.value:
             raise RegisterConflict("One of the events is already merged or no longer active")
         now = _now()
-        revision = int(absorbed.get("revision") or 1) + 1
+        revision = await self._following(key, "event", absorbed_uuid, absorbed)
         updated = await self.db[EVENTS].update_one(
             {**key, "event_uuid": absorbed_uuid, "state": absorbed.get("state")},
             {"$set": {"state": RecordState.MERGED.value, "merged_into_event_uuid": into_uuid,
@@ -790,7 +799,7 @@ class RegisterStore:
         if not change:
             return row
         assert_storable({**row, **change})
-        revision = int(row.get("revision") or 1) + 1
+        revision = await self._following(key, "event", event_uuid, row)
         updated = await self.db[EVENTS].update_one(
             {**key, "event_uuid": event_uuid, "revision": row.get("revision")},
             {"$set": {**change, "revision": revision, "updated_at": _now()},
@@ -910,7 +919,7 @@ class RegisterStore:
             split_from_event_uuid=event_uuid, human_edited_fields=["title"],
         )
         await self._move(key, rows, created["event_uuid"], "split", actor, why)
-        revision = int(source.get("revision") or 1) + 1
+        revision = await self._following(key, "event", event_uuid, source)
         await self.db[EVENTS].update_one({**key, "event_uuid": event_uuid},
                                          {"$set": {"revision": revision, "updated_at": _now()}})
         await self._revise(key, "event", event_uuid, revision, "split", actor_id=actor, origin=Origin.PERSON.value,
@@ -936,7 +945,7 @@ class RegisterStore:
         if absorbed.get("state") != RecordState.MERGED.value or not into_uuid:
             raise RegisterConflict("The event is not merged")
         now = _now()
-        revision = int(absorbed.get("revision") or 1) + 1
+        revision = await self._following(key, "event", absorbed_uuid, absorbed)
         updated = await self.db[EVENTS].update_one(
             {**key, "event_uuid": absorbed_uuid, "state": RecordState.MERGED.value},
             {"$set": {"state": RecordState.ACTIVE.value, "merged_into_event_uuid": None,

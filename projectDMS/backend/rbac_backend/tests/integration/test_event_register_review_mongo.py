@@ -235,3 +235,37 @@ def test_split_and_move_take_only_the_named_developments_and_later_runs_respect_
             assert all(row["actor_id"] == "user-orgadmin" for row in history[1:])
 
     _run(scenario)
+
+
+def test_a_change_made_after_a_review_keeps_its_own_history_row(monkeypatch) -> None:
+    """A review is written to the history without changing the event's own number. A correction, a merge, an
+    unmerge and a split that follow one must each still get a history row of their own."""
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await _second_person(env)
+            seeded = await _two_events(env)
+            kept, other = seeded["first"]["event"], seeded["second"]
+            for event in (kept, other):
+                assert (await post(env, f"/events/{event['event_code']}/review")).status_code == 200
+                assert (await post(env, f"/events/{event['event_code']}/verify", name="second")).status_code == 200
+            steps = (
+                (f"/events/{kept['event_code']}/correct", {"title": "Late handover of the Station 4 area", "reason": REASON}),
+                (f"/events/{other['event_code']}/merge", {"into": kept["event_code"], "reason": REASON}),
+                (f"/events/{other['event_code']}/unmerge", {"reason": REASON}),
+                (f"/events/{kept['event_code']}/correct", {"location": "Station 4", "reason": REASON}),
+            )
+            for path, body in steps:
+                answer = await post(env, path, body)
+                assert answer.status_code == 200, (path, answer.text)
+            history = {}
+            async for row in env.db.register_revisions.find({**KEY, "record_kind": "event"}).sort([("revision", 1)]):
+                history.setdefault(row["record_id"], []).append((row["revision"], row["action"]))
+            kept_actions = [action for _, action in history[kept["event_uuid"]]]
+            other_actions = [action for _, action in history[other["event_uuid"]]]
+            assert kept_actions[-4:] == ["reviewed", "verified", "corrected", "corrected"], kept_actions
+            assert other_actions[-4:] == ["reviewed", "verified", "merged", "unmerged"], other_actions
+            for rows in history.values():
+                numbers = [number for number, _ in rows]
+                assert numbers == sorted(set(numbers))
+
+    _run(scenario)
