@@ -7,6 +7,7 @@ import { LettersTable } from '@/components/letter-workflow/LettersTable';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ReplyToLetterDialog } from '@/components/letter-bench/ReplyToLetterDialog';
 import { useBenchAvailability } from '@/hooks/useLetterBench';
+import { SelectOrganizationNotice } from '@/components/letter-bench/BenchRoutes';
 import {
   mapLettersToUi,
   UILetter,
@@ -430,6 +431,7 @@ const LetterWorkflowPage = () => {
 
   return (
     <div className="container mx-auto p-6 space-y-6">
+      {bench.needsOrganization && <SelectOrganizationNotice />}
       {bench.enabled && (
         <section
           aria-label="Reply to a letter"

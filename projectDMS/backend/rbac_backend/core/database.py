@@ -946,6 +946,18 @@ async def ensure_indexes(db):
         [("letter_id", 1), ("drafting_request_id", 1), ("status", 1)],
         background=True,
     )
+    # Represented party per organisation and project; conflict-of-interest reviews.
+    await db.project_engagements.create_index(
+        [("organization_id", 1), ("project_id", 1)],
+        unique=True,
+        background=True,
+    )
+    await db.conflict_reviews.create_index(
+        [("expert_user_id", 1), ("state", 1)],
+        background=True,
+    )
+    await db.conflict_reviews.create_index([("allocation_id", 1), ("state", 1)], background=True)
+    await db.real_project_links.create_index([("pair_key", 1), ("status", 1)], background=True)
     await db.plans.create_index("code", unique=True, background=True)
     await db.subscriptions.create_index(
         [("organization_id", 1), ("project_id", 1), ("package_id", 1), ("status", 1)],

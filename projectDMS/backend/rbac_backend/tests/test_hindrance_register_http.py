@@ -1257,7 +1257,7 @@ async def test_timeline_mapping_is_deterministic_and_updates_in_place() -> None:
     assert events[delay["id"]]["metadata"]["delay_responsibility"] == "employer"
     assert events[hindrance["id"]]["metadata"]["register_event_type"] == "hindrance"
     relations = {row["target_id"]: row["relation_type"] for row in db.event_links.docs}
-    assert relations[delay["id"]] == "causes_delay"
+    assert relations[delay["id"]] == "indicates_potential_cause_of_delay"
     assert relations[hindrance["id"]] == "affects"
     assert relations[constraint["id"]] == "affects"
 

@@ -274,6 +274,9 @@ export const ROUTE_PERMISSIONS: Record<string, string[]> = {
   // Release 1.1.1: the queue is readable with view; deciding a page needs
   // dms.document.review_extraction, which the server enforces per request.
   "/extraction-reviews": ["dms.document.view"],
+  // Reading needs view; every step is decided by the server from the role
+  // that may classify that kind of decision.
+  "/decision-documents": ["dms.document.view"],
   "/reference": ["dms.document.view"],
   "/share": ["dms.document.share"],
   // C3: canonical backend permission is `drafting.request.view` (default_roles.py,
@@ -288,6 +291,12 @@ export const ROUTE_PERMISSIONS: Record<string, string[]> = {
   "/contracts/appraisal": ["dms.contract.appraisal.view", "dms.document.view"],
   "/contracts/timeline": ["dms.contract.timeline.view", "dms.evidence_graph.view", "dms.document.view"],
   "/chronology": ["dms.chronology.view", "dms.document.view"],
+  // Statements read from letters and the project's party roles. Reading needs
+  // the chronology view permission; the server decides every step.
+  "/letter-statements": ["dms.chronology.view"],
+  "/event-register": ["dms.chronology.view"],
+  // The represented party's own assessments: the claims permission, not the chronology one.
+  "/potential-claims": ["dms.claim.view"],
   "/chronology/new": ["dms.chronology.create", "dms.chronology.view", "dms.document.view"],
   "/arbitration": ["dms.arbitration.view", "dms.document.view"],
   "/arbitration/cases": ["dms.arbitration.view", "dms.document.view"],

@@ -12,6 +12,7 @@ from ..core.permissions import Permissions
 from ..core.security import CurrentUser, build_scope_query, get_current_user
 from ..models.evidence_graph import (
     EventLink,
+    EventLinkView,
     EventLinkCreate,
     EventLinkDecision,
     ProjectEvent,
@@ -111,7 +112,7 @@ async def get_project_event(
     return ProjectEvent(**event)
 
 
-@router.get("/event-links", response_model=List[EventLink])
+@router.get("/event-links", response_model=List[EventLinkView])
 async def list_event_links(
     organization_id: Optional[str] = Query(None),
     project_id: Optional[str] = Query(None),
@@ -147,10 +148,12 @@ async def list_event_links(
         skip=skip,
         limit=limit,
     )
-    return [EventLink(**row) for row in rows]
+    if latest_only:
+        rows = await EvidenceGraphService(db).attach_standing(rows)
+    return [EventLinkView(**row) for row in rows]
 
 
-@router.get("/evidence-graph/downstream-links", response_model=List[EventLink])
+@router.get("/evidence-graph/downstream-links", response_model=List[EventLinkView])
 async def downstream_event_links(
     organization_id: Optional[str] = Query(None),
     project_id: Optional[str] = Query(None),
@@ -184,7 +187,7 @@ async def downstream_event_links(
         skip=skip,
         limit=limit,
     )
-    return [EventLink(**row) for row in rows]
+    return [EventLinkView(**row) for row in rows]
 
 
 @router.post("/evidence-graph/backfill/dry-run")

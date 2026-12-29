@@ -1,6 +1,6 @@
 """In-memory Mongo stand-in for skill-registry and Letter Bench tests.
 
-Supports what those services use: equality, ``$in``, dotted keys, ``$set`` /
+Supports what those services use: equality, ``$in``, ``$exists``, dotted keys, ``$set`` /
 ``$setOnInsert`` / ``$push``, upsert and sort. Not a general Mongo emulator.
 """
 
@@ -22,6 +22,9 @@ class _Result:
 def _get(doc: Dict[str, Any], dotted: str) -> Any:
     value: Any = doc
     for part in dotted.split("."):
+        if isinstance(value, list) and part.isdigit():
+            value = value[int(part)] if int(part) < len(value) else None
+            continue
         if not isinstance(value, dict):
             return None
         value = value.get(part)
@@ -35,6 +38,8 @@ def _match(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
             if "$in" in expected and actual not in expected["$in"]:
                 return False
             if "$ne" in expected and actual == expected["$ne"]:
+                return False
+            if "$exists" in expected and (actual is not None) != expected["$exists"]:
                 return False
         elif actual != expected:
             return False

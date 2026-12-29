@@ -351,13 +351,89 @@ service roles `approver`, `contract_expert` and `contract_manager` imply no
 permission: an allocation in one of them grants only what it names (the older
 `drafter` / `reviewer` / `senior_reviewer` / `drafting_manager` keep their implied
 reading only for a row with an empty permission list, which this writer no
-longer creates). The listing's `state` (`active`, `scheduled`, `suspended`,
+longer creates). The listing's `state` (`active`, `held`, `scheduled`, `suspended`,
 `expired`, `revoked`) describes a row to a person; `ScopeService` alone decides
 access. Each write emits an `expert_allocation.*` audit event with the row before
 and after, and the history route reads those events back.
 
 Separation of drafter, reviewer and approver is enforced per letter by the
 approval chain (`test_letter_bench_approval_sod_mongo.py`), not by the allocation.
+
+### Represented party of a project
+
+`project_engagements` holds one record per organisation and project record: the
+contractual party that organisation's work on the project is done for
+(`contractor`, `employer`, `engineer`, `subcontractor`, `other`), its name, whether
+the organisation is that party or advises it, the capacity in which it acts, and
+the usual author and recipient of its correspondence. It is stated by a person.
+Nothing derives it from a job title, an organisation's name or a role, and an
+unset record reads `state: "not_set"` with every field null. An allocation of
+ContraClaim Staff has no record of its own: staff working in a project's records
+work for the party that project's record names.
+
+**It is not authorization.** No gate, scope query or allocation reads it, and it
+is kept outside both knowledge graphs. `EngagementService.context` assembles it,
+for an account the route has already authorised, for analysis and drafting to read.
+
+| Route (`/api/engagements…`) | Gate |
+|---|---|
+| `GET /represented-party`, `GET /context`, `GET /represented-party/history` | `dms.document.view` for the organisation and project: whoever may view the project's documents (a member, or staff whose live allocation names that permission) |
+| `PUT /represented-party` | role `orgadmin` or Super Admin (`engagement_service.SETTER_ROLE_KEYS`), then `dms.project.manage` for the organisation and project. A change to a set record needs a reason and is refused against a stale revision |
+
+Each setting and change emits `engagement.represented_party_set` /
+`engagement.represented_party_changed` with the record before and after.
+
+### Conflict-of-interest hold on allocations
+
+`ConflictOfInterestService` looks, before an allocation is stored as live and
+again when a suspended one is resumed, for another standing allocation of the
+same person on a record of the **same real project** whose represented party
+**may oppose**. If it finds one the allocation is stored with
+`conflict_review.state = "held"`; `ScopeService.active_expert_allocations` (the
+one reader behind every staff access decision) excludes a held row, so it gives
+no access, appears in no navbar scope and reads `state: "held"` on the screen.
+Suspending and resuming it does not lift the hold.
+
+* *Same real project.* A project record belongs to one organisation, so two
+  clients on one real project hold two records with different ids; a check on
+  project id alone can find nothing. Records are the same real project when a
+  Super Admin has linked them (`real_project_links`, relation
+  `same_real_project`, links chain), or when they carry an identical contract
+  code (`contract_master.contract_code`) or project code (`projects.projectCode`),
+  compared on letters and digits only and ignored under four characters. A code
+  match is a reason to look: a `not_the_same_project` link silences it for that pair.
+* *May oppose.* The represented parties differ, or either is not set.
+* *Organisation-wide allocations* are compared on every active project of the
+  organisation, at the time of the check.
+* *Already live.* A conflict that appears later (a link is made, a party is set
+  or changed, `POST /conflict-of-interest/reassess`) on an allocation already
+  at work holds it as well: the newer of the two allocations loses its access
+  until the review, and the older keeps working
+  (`HOLD_ALLOCATIONS_ALREADY_LIVE = True`; `False` would only flag it). Nothing
+  runs at deployment: existing allocations are looked at only on one of those
+  three events.
+
+The review belongs to a Super Admin (`REVIEWER_ROLE_KEYS`), never the person
+concerned. Both decisions need a written reason; approval also needs the
+confidentiality safeguards and the clients' consent. Approval releases the hold
+for those two records and those parties only, and is stored with the notice that
+it overrides no confidentiality obligation and gives no access to another
+client's information. Rejection revokes the allocation. Revoking a held
+allocation withdraws its review.
+
+**Confidentiality of the hold itself.** A conflict names two clients to each
+other. Its basis is stored in `conflict_reviews`, not on the allocation; the
+allocation routes return only `conflict_review: {state, raised_at, decided_at}`;
+`conflict_of_interest.*` audit events carry no organisation, and the
+`expert_allocation.revoked` event of a rejection says only that the review was
+not approved. Setting a represented party reports nothing about any review.
+
+| Route (`/api/conflict-of-interest…`) | Gate |
+|---|---|
+| `GET /reviews`, `GET /reviews/{id}`, `GET /project-links` | Super Admin |
+| `POST /reviews/{id}/decision`, `POST /project-links`, `POST /project-links/{id}/remove`, `POST /reassess` | Super Admin, then step-up `conflict_of_interest.review` |
+
+`tests/integration/test_letter_bench_staff_allocation_mongo.py` pins both sections.
 An allocation that names more than one stage-signing permission is accepted and
 reported (`stage_signing_conflict`) so the administrator sees it. The Letter
 Bench rollout settings (canary organisation, project and users) are untouched: an
@@ -443,6 +519,112 @@ navbar selection.
 | `POST /contract-structure/items/verify` | `dms.contract.clause.create` **and** a Super Admin, reason | Confirms or corrects what one Special Conditions item does to a General Conditions clause. An item whose effect the document does not state cannot be verified until a person states it. Audit `contract_structure.item_verified`. |
 | `GET /contract-structure/precedence-profile` | `dms.contract.clause.read` | The selected project's order of priority and discipline rules. |
 | `PUT /contract-structure/precedence-profile` | `dms.contract.master.manage` **and** a Super Admin, reason | Records the order of priority as the project's contract states it (the contract's own markers, gaps kept) and which part of the Special Conditions each discipline reads. Refused with 409 once the order is confirmed: an order in force is changed only through a proposal (below). Audit `contract_structure.precedence_profile_saved`. |
+
+
+#### Decision documents (awards, judgments, orders, settlements, determinations)
+
+`routers/decision_documents.py`, `services/decision_documents.py`. No screen yet.
+Owner's decisions of 26 December 2026. Recording that a held document is a
+decision establishes nothing: its source is verified by a different person
+before anything read from it may be relied on, and nobody, the Super Admin
+included, can turn a party's assertion into a finding.
+
+Every route needs the navbar's organisation and a named project, and
+`dms.document.view` for that project. On top of that the role decides:
+
+| Kind | May classify, verify the source, withdraw, record a later order |
+|---|---|
+| Arbitral Award, Court Judgment, Court Order, Binding Settlement | Super Admin; Organisation Admin of that organisation |
+| Engineer's Determination | Super Admin; Organisation Admin of that organisation; Project Admin |
+
+A ContraClaim Staff allocation is not one of these roles.
+
+| Route | Beyond the role | Effect |
+|---|---|---|
+| `GET /decision-documents` | none | The project's decision documents. |
+| `GET /decision-documents/{id}` | none | One record with its history. |
+| `POST /decision-documents` | issuing authority, case reference, two or more parties, decision date, reason | Records the classification as `classified_unverified`. 404 for a document not held for the project. 409 for the same document, the same file content, or the same kind, authority, reference and date. Audit `decision_document.classified`. |
+| `POST /decision-documents/{id}/verify-source` | a different person from the classifier; method and note | `source_verified`. 409 when the stored file changed since classification. Audit `decision_document.source_verified`. |
+| `POST /decision-documents/{id}/withdraw` | reason | `withdrawn`; the record and history are kept. Audit `decision_document.withdrawn`. |
+| `POST /decision-documents/{id}/character` | `finality` (interim, final, not_stated), `binding` (binding, non_binding, not_stated), reason | Records what the document itself states. Both may also be given at classification, at upload (`decisionFinality`, `decisionBinding`) and when a proposal is confirmed. 409 when nothing changes or the record is withdrawn. Audit `decision_document.character_recorded`. |
+| `POST /decision-documents/{id}/subsequent` | a later, source-verified decision of the same project; effect and note | Records a stay, modification, challenge, setting aside, supersession, upholding or lifting of a stay and sets the legal status (`in_force`, `stayed`, `modified`, `under_challenge`, `set_aside`, `superseded`). A stayed, set-aside or superseded decision is not eligible for reliance. Audit `decision_document.subsequent_<effect>`. |
+
+**Proposed by the system.** While a document is processed, a letter whose
+wording issues a determination is recorded as a proposal
+(`services/decision_proposals.py`, collection `decision_document_proposals`,
+audit `decision_document.proposed` with no actor). A proposal has no standing:
+it classifies nothing and nothing reads it as evidence or for AI reliance. One
+per document; a dismissed one is not raised again. Nothing is proposed for a
+contract upload or for a document already classified.
+
+| Route | Who | Effect |
+|---|---|---|
+| `GET /decision-documents/proposals` | `dms.document.view` for the project | Open proposals with the wording that raised each; `include_decided` adds the rest. |
+| `POST /decision-documents/proposals/{id}/confirm` | a role that may classify an Engineer's Determination; the same particulars as a classification | Classifies the document as `classified_unverified` by the confirmer; the proposal becomes `confirmed`. 409 once decided. Audit `decision_document.proposal_confirmed`. |
+| `POST /decision-documents/proposals/{id}/dismiss` | the same roles; reason | `dismissed`, kept with the reason. Audit `decision_document.proposal_dismissed`. |
+
+**Declared at upload.** `POST /documents` (the ordinary upload, `dms.document.upload`)
+takes optional `decisionKind`, `decisionAuthority`, `decisionReference`,
+`decisionParties` (repeated, or one field with a party per line or separated by
+semicolons), `decisionDate` and `decisionReason`. With a kind, the same role
+table applies to the uploader and the particulars and the duplicate of kind,
+authority, reference and date are checked before the file is stored: 403, 422
+or 409 and nothing is kept. An accepted declaration is recorded as
+`classified_unverified` by the uploader, who therefore cannot verify its
+source. The upload type stays `incoming` or `outgoing`; the document carries
+`decision_declaration` (kind, status, decision id, reason), which says
+`not_classified` with the reason if the file itself was refused. Particulars
+without a kind are refused, not dropped. No screen offers these fields yet.
+
+#### Passages and findings of a decision document
+
+`routers/decision_findings.py`, `services/decision_findings.py`. A finding
+exists only as a verified passage of a source-verified decision; nobody marks a
+party's assertion as established. Each passage is one of `party_submission`,
+`observation`, `reasoning`, `finding`, `operative_decision`; only the last two
+are findings, and a recited submission stays the party's position. Standing
+and `ai_reliance` are computed when a passage is read, never stored and never
+set: reliance needs the decision's source verified, the decision not stayed,
+set aside or superseded, and the passage itself verified.
+
+Every route needs the navbar's organisation and a named project and
+`dms.document.view`. Reading needs nothing more. Every write needs the role
+that may classify that kind of decision (the table above).
+
+| Route | Beyond the role | Effect |
+|---|---|---|
+| `GET /decision-documents/{id}/findings`, `GET /decision-findings`, `GET /decision-findings/{id}` | none | Passages with their standing; `target_type` + `target_id` lists those linked to one record. |
+| `GET /decision-documents/{id}/finding-candidates` | the role, the decision's source verified, and the caller's own access to the document | Passages picked out of the document's page text by written rules (`services/decision_passage_proposals.py`, `decision_passages.v1`). Nothing is stored and a candidate has no standing; a paragraph reciting a party is offered only as that party's submission. A passage recorded from one carries `origin: system_proposal` and is verified by a different person like any other. |
+| `POST /decision-documents/{id}/findings` | the decision's source is verified; kind, wording, page | `recorded_unverified`. 409 for the same wording twice. Audit `decision_finding.recorded`. |
+| `POST /decision-findings/{id}/verify` | a different person from the one who recorded or last corrected it; note | `verified`. Audit `decision_finding.verified`. |
+| `POST /decision-findings/{id}/correct` | reason | A new revision, `recorded_unverified` again; before and after kept. Audit `decision_finding.corrected`. |
+| `POST /decision-findings/{id}/reject`, `/withdraw` | reason | Kept with its history, never relied on. |
+| `GET /decision-findings/{id}/link-targets` | the role that may link this passage, and the view permission of the kind asked for (`dms.contract.clause.read`, `dms.claim.view`, `dms.chronology.view`, `dms.evidence_graph.view`; documents and Key Reply Points need `dms.document.view`) | Up to 50 records of the same project to choose from, matched on the words typed (as written, not as a pattern). Clauses only while current and authorised. Used by the screen so nobody types an identifier. |
+| `POST /decision-findings/{id}/links` | target in the same project; a clause must be current and authorised; note | A reference to a contract clause, document, claim, chronology event, project event or Key Reply Point. Changes nothing in the record linked to. 404 for a target not held for the project. Audit `decision_finding.link_added`. |
+| `POST /decision-findings/{id}/links/{link_id}/remove` | reason | The history keeps the link. Audit `decision_finding.link_removed`. |
+
+Screen: "Decision Documents" (`client/src/pages/DecisionDocumentsPage.tsx`,
+`/decision-documents`, offered with `dms.document.view`). It offers every step
+and shows the server's answer; it has no control that sets a standing, and it
+shows `standing` and `ai_reliance` exactly as the server computed them. The
+upload screen (`UploadPage.tsx`, `components/decisions/`) offers the decision
+declaration `POST /documents` accepts, one file per declaration.
+
+**The adjudication layer of the graph** (`services/adjudication_graph.py`,
+layer `adjudication` in `services/graph_layers.py`). No route writes it. After
+every change above, and after a decision's source is verified, its character
+or a later decision is recorded, or it is withdrawn, the decision's part of
+the graph is replaced from the records: a `Decision` node only while the
+source is verified and the classification stands, a `DecisionPassage` node
+only for a verified passage (with its kind, standing, `is_finding` and
+`ai_reliance` as computed then), `FOUND_IN`, `AFFECTED_BY` (stay, challenge,
+modification, superseding, upholding) and `APPLIES` to a clause the authority
+graph publishes. The layer fence refuses this writer any label or relationship
+of the contract or correspondence layers, and refuses theirs to it; `APPLIES`
+only attaches an edge to an existing clause node. Links to documents, claims,
+events and Key Reply Points are carried as properties. A graph that is off or
+failing never stops the record (the outcome is logged). Existing records are
+not published retrospectively: there is no backfill.
 
 #### Governing the order of priority once it is recorded
 
@@ -590,6 +772,225 @@ Rules the code keeps, each pinned by `test_contract_clause_correction_mongo.py`:
 - Not covered: the page-chunk evidence projection of Contract Master
   (`document_vectors`) is built from stored page text and does not take up a
   clause correction.
+
+## Master Contractual Event Register: read routes (Phase 1)
+
+Records and rules: `models/event_register.py`, `services/event_register/`. The
+register is off unless `EVENT_REGISTER_ENABLED` is set; while it is off every
+route below answers 404 before anything else is checked.
+
+**Pilot list (Phase 3).** `EVENT_REGISTER_SCOPES` names the projects the register
+works for, as `organisation_id:project_id` separated by commas (`*` for every
+project). While it is empty no document of any project is processed. Once it
+names projects, only their documents are processed and only their registers can
+be read: every route answers 404 for a project that is not listed. The list is
+consulted after the permission check, so an account without
+`dms.chronology.view` still gets 403 and learns nothing about the list. Runs are
+queued by the upload and metadata-correction paths and carried out by a worker
+that starts only where `START_EVENT_REGISTER_WORKERS` is set (in production, offered to `contract-worker` only); neither does
+anything for a project that is not listed. The statement routes of Phase 2 follow the same list: a project outside it has no statements to read or review, and statements are taken, by a person or by a queued run, only for a project that is switched on and listed.
+
+Every route is a read, is held to the organisation and project selected in the
+navbar, and is authorised by `PolicyService.authorize` with
+`dms.chronology.view` (entitlement `feature.dms.chronology`). A record of
+another project or organisation is answered as not found. No route in this
+phase writes.
+
+| Route | Returns |
+|---|---|
+| `GET /event-register/events?view=&as_of=` | Events with their developments in one view: `live_working` (default; unreviewed suggestions included and labelled), `reviewed`, `evidence_grade`. `as_of` shows the register as it stood. |
+| `GET /event-register/events/{reference}` | One event by Event ID or identifier; the identifier of a merged event leads to the event it joined. |
+| `GET /event-register/issues` | Contractual issues. |
+| `GET /event-register/provisions` | Obligations, rights, notice requirements and time limits, each derived from one authorised clause, with whether it may be relied on. |
+| `GET /event-register/obligations?as_of=` | Occurrences of provisions with due date, basis and computed state. |
+| `GET /event-register/potential-claims?include_earlier=` | `dms.claim.view`, not the chronology permission. The Potential Claims Register. Empty until the project records its represented party; never included in any other route. Assessments prepared under an earlier record of the represented party are kept and shown only on request. |
+| `POST /event-register/potential-claims`, `/{id}/change`, `/{id}/review`, `/{id}/withdraw`, `/{id}/link-claim` | `dms.claim.assess`. Refused until the project records whom the organisation represents; the perspective follows that record (Contractor or Employer) and cannot be typed in. Review is by a different person from the author. `link-claim` points at a claim of the same project and does not change the claim. |
+| `GET /event-register/record-links`, `POST /event-register/events/{reference}/record-links` | `dms.chronology.view` to read, `dms.chronology.edit` to link an event to a claim or variation of the same project. Relations are neutral (`relates_to`, `supports_claim`, `rebuts_claim`, `indicates_potential_...`); a link does not establish entitlement, causation or responsibility and is not written to `event_links`. |
+| `POST /event-register/record-links/{link_id}/review`, `/verify`, `/withdraw` | `dms.chronology.edit`, verify `dms.chronology.verify` by a second, different person. A link reaches the reviewed reading once reviewed and the evidence-grade reading once verified. |
+| `GET /event-register/revisions/{kind}/{id}` | History of one record. The history of a potential claim also needs `dms.claim.view`. |
+| `GET /event-register/export?format=&reading=&as_of_date=` | `dms.chronology.export`, on top of `dms.chronology.view`, same organisation, project and pilot list (Phase 7). The register as an Excel workbook of nine sheets, a Word document or a PDF, made from ONE reading that the file names; only a file from the evidence-grade reading says so. Every row says whose statement it is, its page, its review and its computed standing; time and cost stay in separate claimed, assessed and established columns. The Potential Claims Register is in no export. A document of another project, or a deleted one, is neither named nor linked; a link to a page is written only for an address in `CORS_ORIGINS`. Wording that begins like a formula is written as text. Each export is recorded in `audit_events` (`event_register.exported`) with the reading, the day and a digest of the contents. |
+| `GET /event-register/views` | The thirteen views of the register (Phase 4). Same permission and scope as the other routes. |
+| `GET /event-register/views/{view_key}?reading=&as_of_date=&reference=&group=` | One view through one reading (`live_working`, `reviewed`, `evidence_grade`), today or as the chronology stood on a day. A view selects and groups the same records and has no data of its own; potential claims are in none of them. |
+| `POST /event-register/events/{reference}/review`, `/developments/{development_id}/review` | `dms.chronology.edit`. One named person records that the entry was compared with its source. Says nothing about whether the statement behind it is true. |
+| `POST /event-register/events/{reference}/verify`, `/developments/{development_id}/verify` | `dms.chronology.verify`. A second, different person confirms. Refused for the person who reviewed or proposed the entry. |
+| `POST /event-register/events/{reference}/correct` | `dms.chronology.edit`. Title, description, category, asset type, location, work type and nature only, with a reason. No field for responsibility, entitlement or outcome exists; corrected fields are kept from later runs. |
+| `POST /event-register/developments/{development_id}/reject`, `/restore` | `dms.chronology.edit`, with a reason. A rejected development leaves every reading and stays on record; restoring returns it unreviewed. |
+| `POST /event-register/events/{reference}/merge`, `/unmerge`, `/split`, `/move-developments` | `dms.chronology.edit`, with a reason. Only a person rearranges events. Event IDs are never reused; a merged ID keeps leading to the event it joined and returns with an unmerge. Every record touched gets a history entry. |
+
+**Pilot tooling (Phase 10).** `python -m rbac_backend.scripts.event_register_pilot survey|queue|status|withdraw|restore`
+is an operator command run inside the backend container; it has no route and no screen. It works only for a
+project on the pilot list (`EVENT_REGISTER_SCOPES`), switches nothing on and starts no worker. `survey` and
+`status` read only. `queue` takes at most 500 letters into one named batch, either the oldest or the ones named by document id (refused whole if one cannot be processed), by a named person with a reason, and
+queues dry runs unless `--write` is given. `withdraw` reports what it would do unless `--confirm` is given; it
+closes the batch's open runs and takes its developments, and the events left empty, out of every reading. It
+deletes nothing, leaves what a person reviewed unless `--include-reviewed` is given, and never touches another
+batch or project; `restore` reverses it. Queueing, withdrawing and restoring are each recorded in `audit_events`
+(`event_register.pilot_batch_queued`, `_withdrawn`, `_restored`). Running it against production is a production
+change and needs the owner's approval each time.
+
+What is computed at read and never stored: the label of a development (who
+made it, whether one person reviewed it and a second verified it), the
+lifecycle of an event, the state of an obligation, and whether a provision
+entry may be relied on (verified by a person other than its proposer, and its
+clause still current and authorised). "Reviewed" and "verified" mean the record
+matches the document; neither changes whose statement it is. No model has a
+field for established, proven, breach, time-barred or entitled, and
+`assert_storable` refuses a document that carries one.
+
+## Master Contractual Event Register: statements and party roles (Phase 2)
+
+Rules: `services/event_register/statements.py` (what is taken from a page) and
+`services/event_register/statement_service.py` (who may do what). Behind the
+same switch as Phase 1. Every route is held to the organisation and project
+selected in the navbar and authorised by `PolicyService.authorize`.
+
+| Route | Permission | What it does |
+|---|---|---|
+| `POST /event-register/documents/{document_id}/statements` | `dms.chronology.create`, and `dms.document.view` on that letter | Takes the statements of one letter from its canonical page text. Idempotent per revision. A contract source is refused with 409; a letter with no published page text yields nothing. |
+| `GET /event-register/statements?document_id=&review_state=&include_replaced=` | `dms.chronology.view` | Statements with party, page, revision and review state. |
+| `GET /event-register/statements/{id}` | `dms.chronology.view`, and `dms.document.view` on the letter | One statement with the cited words read from the page, or why they cannot be shown. |
+| `POST /event-register/statements/{id}/review` | `dms.chronology.edit` | One person records that the statement matches the page. |
+| `POST /event-register/statements/{id}/verify` | `dms.chronology.verify` | A second, different person confirms it. The reviewer is refused. |
+| `POST /event-register/statements/{id}/reject` | `dms.chronology.edit` | Records, with a reason, that it was not read correctly. The record is kept. |
+| `POST /event-register/statements/{id}/correct` | `dms.chronology.edit` | Writes a new statement by the named person at the same place and keeps the old one as superseded. |
+| `GET /event-register/party-roles` | `dms.chronology.view` | The project's party role map. |
+| `POST /event-register/party-roles/propose` | `dms.chronology.create` | Lists senders and recipients of the project's letters as parties with no role. Contract uploads are not read. |
+| `PUT /event-register/party-roles/{party_key}` | `dms.chronology.admin` | Sets the name, role and aliases of a party, with a reason. |
+
+What these routes cannot do, by construction:
+
+- A statement taken from a letter is the position of the party who wrote it.
+  The only `record` taken from a letter is that the letter was issued, cited to
+  where its number is written. A correction accepts `kind` only as `position`.
+- No request body has a field for standing, truth, breach or entitlement;
+  unknown fields are refused (422), and `assert_storable` guards the write.
+- A review or verification says the record matches the page. The response
+  repeats whose statement it is.
+- A party's role is read only from the role map. An unknown or ambiguous sender
+  stays `unidentified` and flagged; nothing is inferred from a name, a
+  designation or the upload type. The role under the Contract is not the
+  represented party and grants no access.
+- Setting a role updates statements nobody has checked and only flags
+  (`party_role_changed`) those a person reviewed or wrote.
+- When a letter is read again, the same words on the same page keep their
+  review; changed words make the old statement `stale`. Nothing is deleted.
+- A queued run has no user: `StatementService.extract_for_run(key, document, run)`
+  takes the same statements under the same refusals, with the scope read from
+  the document row and checked against the scope the run was queued for. It is
+  not reachable from any route.
+- A model's proposal is kept only when its quote is found on the page it
+  cites, and is always an unreviewed position of the writer. The model is asked
+  only for exact quotes and a stance, page by page
+  (`services/event_register/statement_proposer.py`, prompt version recorded on
+  each statement); any other field it returns is dropped before the gate. The
+  page text is passed as delimited data. No model is called unless
+  `EVENT_REGISTER_MODEL_PROPOSALS` is set (off by default); turning it on
+  sends the page text of letters to the configured model provider. When the
+  model is not configured or its answer cannot be read, the letter is taken by
+  the rules alone and the result reports `model_proposals.failed`.
+  `build_statement_service` is the one place the switch is read, for routes
+  and for queued runs.
+
+### The screen
+
+`client/src/pages/LetterStatementsPage.tsx` at `/letter-statements`, shown to a
+person with `dms.chronology.view`. It lists the party roles and the statements,
+filtered by letter and by check, and offers each step: read the statements of a
+letter, first check, second check, reject, correct, list senders and recipients,
+set a role. The screen decides nothing: every step is sent to the routes above
+and the server's refusal is shown as given. It has no control that marks a
+statement true, admitted or established, and its test asserts that. While the
+register is switched off it says so instead of showing an error. It is not in
+the sidebar yet, so that a switched-off production shows no dead entry.
+
+## Master Contractual Event Register: graph layer and finding links (Phase 8)
+
+Rules: `services/event_register/register_graph.py` and the layer fence in
+`services/graph_layers.py`. No route is added.
+
+- A fourth graph layer, `event_register`, owns the labels `ContractualEvent`,
+  `EventDevelopment`, `ContractualIssue` and `LinkedRecord` and the
+  relationships `DEVELOPS`, `CONCERNS`, `MERGED_INTO` and `LINKED_TO`. The fence at `FalkorGraphService._execute`
+  refuses a write of this layer that names anything of another layer, and the
+  reverse.
+- It is a projection. MongoDB stays the authority; `reconcile_events` makes one
+  event's part of the graph equal to its current records and never raises. A
+  withdrawn, superseded or stale development is not published. A merged event
+  keeps a node that points at the event it joined.
+- A claim or variation an event is linked to (`event_record_links`) is a
+  `LinkedRecord` reference node with a `LINKED_TO` edge from the event, one
+  edge per active link. The edge carries the link's relation in the register's
+  neutral vocabulary, its origin and review state, and `nature: assessment`.
+  A withdrawn or superseded link is no edge; the record's name is read from
+  the claim or variation of the same project when published.
+- Publishing needs `EVENT_REGISTER_ENABLED`, the project on
+  `EVENT_REGISTER_SCOPES` and `EVENT_REGISTER_GRAPH` (off by default). There is
+  no backfill: only events named to `reconcile_events` are published.
+- Every writer of the register calls `register_graph.after_change` once its
+  own write and history row exist, naming only the events it changed: a run
+  (also when it loses its lease part of the way; a dry run names none), a
+  review, a verification, a correction, a rejection, a restoration, a move, a
+  split (both events), a merge (absorbed and surviving), an unmerge, and a link
+  to a claim or variation being made, reviewed, verified or withdrawn. The
+  outcome never reaches the caller: with the graph off no graph client is
+  constructed, and a failing graph leaves the register and its history as
+  written and the route answering 200
+  (`tests/integration/test_event_register_integration_mongo.py`).
+- A development node says whose statement it is (party and role under the
+  Contract), the stance, the page, the origin and whether a person checked it
+  against the page. No property or relationship says a statement is true,
+  proved, admitted or established, and publication stops if one appears.
+- A passage of a decision can be linked to an event of the register, a
+  development or a statement of a letter (`register_event`,
+  `event_development`, `letter_statement`), by the role that may link that
+  passage and with `dms.chronology.view`. Only current records of the same
+  project, and only while the register can be read for that project; otherwise
+  the answer is the same as for a record that is not there. The link says the
+  decision refers to the record. It changes nothing in it and gives a party's
+  statement no standing. In the graph the adjudication layer attaches its own
+  `REFERS_TO` edge from a verified passage to a published event.
+
+## Master Contractual Event Register: what drafting reads (Phase 9)
+
+Rules: `services/event_register/reading.py`. One route,
+`routers/event_register_reading.py`.
+
+- Letter drafting, claim assessment and the pleadings (Statement of Claim,
+  Statement of Defence, rejoinder) take register entries from
+  `RegisterReadingService.read` and from nowhere else. It is read only when
+  `EVENT_REGISTER_ENABLED` and `EVENT_REGISTER_DRAFTING` (off by default) are
+  both on and the project is named in `EVENT_REGISTER_SCOPES`. For any other
+  project drafting is unchanged.
+- The read goes through `EventRegisterService` with the drafter's own user:
+  `dms.chronology.view`, the organisation, the project and the pilot list, as
+  on the register's routes. A reading for a claim or a variation, and the
+  purposes `claim_preparation` and `claim_assessment`, also need
+  `dms.claim.view`. A drafter without the permission gets a draft without
+  register entries and a warning that says so; the draft is not refused.
+- Only the evidence-grade reading is handed over: entries a second, different
+  person verified against the cited page. What is not verified is counted and
+  not described.
+- Every entry is worded as the statement of the party that made it. A party's
+  position is that party's case: a pleading may use it for the chronology and
+  not as a source for a fact (`permitted_uses` is `["chronology"]`), and a
+  letter receives it as history only. No entry is marked as an established
+  fact. A determination is handed over as such only through a verified
+  decision document.
+- An entry is withheld when its cited document has lost publication authority.
+  In a pleading the source ledger resolves that again from the document
+  (`register_development` in `publication_policy.DERIVED_SOURCE_COLLECTIONS`).
+- Potential claims are not read. A link to a claim or variation travels only
+  once verified, with the sentence that it does not establish entitlement,
+  causation or responsibility.
+
+| Route | Rule |
+|---|---|
+| `GET /event-register/drafting-reading?purpose=&event=&claim_id=&variation_id=&limit=` | `dms.chronology.view` on the selected project; `dms.claim.view` as well for a claim or variation reading. 404 until both switches are on and the project is in the pilot list. |
+
+`CHRONOLOGY_LEGACY_EXTRACTOR_RETIRED` (off by default) retires the Chronology
+Builder's one-entry-per-document extraction: `POST /chronologies/{id}/extract`
+answers 409 for a project the register processes. Other projects keep it, and
+existing chronologies and their entries stay readable and editable.
 
 ## Removed / forbidden
 

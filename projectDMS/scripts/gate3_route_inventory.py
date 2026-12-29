@@ -149,6 +149,18 @@ PAGE_STATES: Dict[str, PageStates] = {
     "ExtractionReviewQueuePage": _fetching(
         error="client/src/pages/__tests__/ExtractionReviewQueuePage.test.tsx"
     ),
+    "DecisionDocumentsPage": _fetching(
+        error="client/src/pages/__tests__/DecisionDocumentsPage.test.tsx"
+    ),
+    "LetterStatementsPage": _fetching(
+        error="client/src/pages/__tests__/LetterStatementsPage.test.tsx"
+    ),
+    "EventRegisterPage": _fetching(
+        error="client/src/pages/__tests__/EventRegisterPage.test.tsx"
+    ),
+    "PotentialClaimsPage": _fetching(
+        error="client/src/pages/__tests__/PotentialClaimsPage.test.tsx"
+    ),
     "TagsPage": _fetching(),
     "ProfilePage": _fetching(empty=False),
     "UsersPage": _fetching(),
