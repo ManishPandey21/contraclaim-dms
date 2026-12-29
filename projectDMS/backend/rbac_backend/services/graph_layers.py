@@ -83,7 +83,9 @@ LAYER_NODE_LABELS: Dict[GraphLayer, FrozenSet[str]] = {
     ),
     GraphLayer.CORRESPONDENCE: frozenset({"Letter"}),
     GraphLayer.ADJUDICATION: frozenset({"Decision", "DecisionPassage"}),
-    GraphLayer.EVENT_REGISTER: frozenset({"ContractualEvent", "EventDevelopment", "ContractualIssue"}),
+    # LinkedRecord: a claim or a variation an event is linked to. Claims and
+    # variations have no node of their own, so the register keeps a reference.
+    GraphLayer.EVENT_REGISTER: frozenset({"ContractualEvent", "EventDevelopment", "ContractualIssue", "LinkedRecord"}),
 }
 
 #: Relationship types each layer owns. A type belongs to exactly one layer.
@@ -105,7 +107,7 @@ LAYER_RELATIONSHIPS: Dict[GraphLayer, FrozenSet[str]] = {
     # register. Owned here; it is attached to an event node that already
     # exists and changes nothing in it.
     GraphLayer.ADJUDICATION: frozenset({"FOUND_IN", "AFFECTED_BY", "APPLIES", "REFERS_TO"}),
-    GraphLayer.EVENT_REGISTER: frozenset({"DEVELOPS", "CONCERNS", "MERGED_INTO"}),
+    GraphLayer.EVENT_REGISTER: frozenset({"DEVELOPS", "CONCERNS", "MERGED_INTO", "LINKED_TO"}),
 }
 
 

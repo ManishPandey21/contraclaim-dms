@@ -233,6 +233,8 @@ jobs:
             backend/rbac_backend/tests/integration/test_event_register_review_mongo.py
             backend/rbac_backend/tests/integration/test_event_register_claims_mongo.py
             backend/rbac_backend/tests/integration/test_event_register_integration_mongo.py
+            backend/rbac_backend/tests/integration/test_event_register_export_mongo.py
+            backend/rbac_backend/tests/integration/test_event_register_pilot_mongo.py
             backend/rbac_backend/tests/integration/test_event_register_reading_mongo.py
             backend/rbac_backend/tests/integration/test_event_register_benchmark_mongo.py
             backend/rbac_backend/tests/integration/test_event_register_statements_mongo.py

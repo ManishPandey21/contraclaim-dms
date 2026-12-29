@@ -808,6 +808,7 @@ phase writes.
 | `GET /event-register/record-links`, `POST /event-register/events/{reference}/record-links` | `dms.chronology.view` to read, `dms.chronology.edit` to link an event to a claim or variation of the same project. Relations are neutral (`relates_to`, `supports_claim`, `rebuts_claim`, `indicates_potential_...`); a link does not establish entitlement, causation or responsibility and is not written to `event_links`. |
 | `POST /event-register/record-links/{link_id}/review`, `/verify`, `/withdraw` | `dms.chronology.edit`, verify `dms.chronology.verify` by a second, different person. A link reaches the reviewed reading once reviewed and the evidence-grade reading once verified. |
 | `GET /event-register/revisions/{kind}/{id}` | History of one record. The history of a potential claim also needs `dms.claim.view`. |
+| `GET /event-register/export?format=&reading=&as_of_date=` | `dms.chronology.export`, on top of `dms.chronology.view`, same organisation, project and pilot list (Phase 7). The register as an Excel workbook of nine sheets, a Word document or a PDF, made from ONE reading that the file names; only a file from the evidence-grade reading says so. Every row says whose statement it is, its page, its review and its computed standing; time and cost stay in separate claimed, assessed and established columns. The Potential Claims Register is in no export. A document of another project, or a deleted one, is neither named nor linked; a link to a page is written only for an address in `CORS_ORIGINS`. Wording that begins like a formula is written as text. Each export is recorded in `audit_events` (`event_register.exported`) with the reading, the day and a digest of the contents. |
 | `GET /event-register/views` | The thirteen views of the register (Phase 4). Same permission and scope as the other routes. |
 | `GET /event-register/views/{view_key}?reading=&as_of_date=&reference=&group=` | One view through one reading (`live_working`, `reviewed`, `evidence_grade`), today or as the chronology stood on a day. A view selects and groups the same records and has no data of its own; potential claims are in none of them. |
 | `POST /event-register/events/{reference}/review`, `/developments/{development_id}/review` | `dms.chronology.edit`. One named person records that the entry was compared with its source. Says nothing about whether the statement behind it is true. |
@@ -815,6 +816,17 @@ phase writes.
 | `POST /event-register/events/{reference}/correct` | `dms.chronology.edit`. Title, description, category, asset type, location, work type and nature only, with a reason. No field for responsibility, entitlement or outcome exists; corrected fields are kept from later runs. |
 | `POST /event-register/developments/{development_id}/reject`, `/restore` | `dms.chronology.edit`, with a reason. A rejected development leaves every reading and stays on record; restoring returns it unreviewed. |
 | `POST /event-register/events/{reference}/merge`, `/unmerge`, `/split`, `/move-developments` | `dms.chronology.edit`, with a reason. Only a person rearranges events. Event IDs are never reused; a merged ID keeps leading to the event it joined and returns with an unmerge. Every record touched gets a history entry. |
+
+**Pilot tooling (Phase 10).** `python -m rbac_backend.scripts.event_register_pilot survey|queue|status|withdraw|restore`
+is an operator command run inside the backend container; it has no route and no screen. It works only for a
+project on the pilot list (`EVENT_REGISTER_SCOPES`), switches nothing on and starts no worker. `survey` and
+`status` read only. `queue` takes at most 500 letters into one named batch, by a named person with a reason, and
+queues dry runs unless `--write` is given. `withdraw` reports what it would do unless `--confirm` is given; it
+closes the batch's open runs and takes its developments, and the events left empty, out of every reading. It
+deletes nothing, leaves what a person reviewed unless `--include-reviewed` is given, and never touches another
+batch or project; `restore` reverses it. Queueing, withdrawing and restoring are each recorded in `audit_events`
+(`event_register.pilot_batch_queued`, `_withdrawn`, `_restored`). Running it against production is a production
+change and needs the owner's approval each time.
 
 What is computed at read and never stored: the label of a development (who
 made it, whether one person reviewed it and a second verified it), the
@@ -897,14 +909,20 @@ Rules: `services/event_register/register_graph.py` and the layer fence in
 `services/graph_layers.py`. No route is added.
 
 - A fourth graph layer, `event_register`, owns the labels `ContractualEvent`,
-  `EventDevelopment` and `ContractualIssue` and the relationships `DEVELOPS`,
-  `CONCERNS` and `MERGED_INTO`. The fence at `FalkorGraphService._execute`
+  `EventDevelopment`, `ContractualIssue` and `LinkedRecord` and the
+  relationships `DEVELOPS`, `CONCERNS`, `MERGED_INTO` and `LINKED_TO`. The fence at `FalkorGraphService._execute`
   refuses a write of this layer that names anything of another layer, and the
   reverse.
 - It is a projection. MongoDB stays the authority; `reconcile_events` makes one
   event's part of the graph equal to its current records and never raises. A
   withdrawn, superseded or stale development is not published. A merged event
   keeps a node that points at the event it joined.
+- A claim or variation an event is linked to (`event_record_links`) is a
+  `LinkedRecord` reference node with a `LINKED_TO` edge from the event, one
+  edge per active link. The edge carries the link's relation in the register's
+  neutral vocabulary, its origin and review state, and `nature: assessment`.
+  A withdrawn or superseded link is no edge; the record's name is read from
+  the claim or variation of the same project when published.
 - Publishing needs `EVENT_REGISTER_ENABLED`, the project on
   `EVENT_REGISTER_SCOPES` and `EVENT_REGISTER_GRAPH` (off by default). There is
   no backfill: only events named to `reconcile_events` are published.

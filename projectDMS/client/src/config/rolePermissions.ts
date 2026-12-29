@@ -294,6 +294,9 @@ export const ROUTE_PERMISSIONS: Record<string, string[]> = {
   // Statements read from letters and the project's party roles. Reading needs
   // the chronology view permission; the server decides every step.
   "/letter-statements": ["dms.chronology.view"],
+  "/event-register": ["dms.chronology.view"],
+  // The represented party's own assessments: the claims permission, not the chronology one.
+  "/potential-claims": ["dms.claim.view"],
   "/chronology/new": ["dms.chronology.create", "dms.chronology.view", "dms.document.view"],
   "/arbitration": ["dms.arbitration.view", "dms.document.view"],
   "/arbitration/cases": ["dms.arbitration.view", "dms.document.view"],

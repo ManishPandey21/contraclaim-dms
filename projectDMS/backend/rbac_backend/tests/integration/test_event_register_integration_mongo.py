@@ -171,9 +171,13 @@ def test_every_writer_names_the_events_it_changed_and_a_dry_run_names_none(monke
             await did(f"/developments/{development_b}/restore", {"reason": REASON})
             assert seen == [[b]]
 
+            _Graph.calls = []
             link = await did(f"/events/{code_b}/record-links",
                              {"target_type": "claim", "target_id": "claim-1", "relation": "relates_to"})
             assert seen == [[b]]
+            # The link reaches the graph as one edge that carries the link's own identifier.
+            edges = [params for cypher, params, _ in _Graph.calls if "LINKED_TO {link_id: $link}" in cypher]
+            assert [params["link"] for params in edges] == [link["link_id"]]
             await did(f"/record-links/{link['link_id']}/review", {})
             assert seen == [[b]]
             await did(f"/record-links/{link['link_id']}/verify", {}, name="second")
@@ -183,8 +187,11 @@ def test_every_writer_names_the_events_it_changed_and_a_dry_run_names_none(monke
             assert seen == [[b, a]]
             await did(f"/events/{code_b}/unmerge", {"reason": REASON})
             assert seen == [[b, a]]
+            _Graph.calls = []
             await did(f"/record-links/{link['link_id']}/withdraw", {"reason": REASON})
             assert seen == [[b]]
+            # Withdrawn: the event's edges are cleared and none is written for the link again.
+            assert _Graph.calls and not [c for c, _, _ in _Graph.calls if "LINKED_TO {link_id: $link}" in c]
 
             await did(f"/events/{code_b}/move-developments", {"into": code_a, "development_ids": [development_b], "reason": REASON})
             assert seen == [[b, a]]
