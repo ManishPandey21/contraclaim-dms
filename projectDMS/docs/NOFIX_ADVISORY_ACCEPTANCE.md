@@ -420,6 +420,7 @@ the reference search only.
 | 2026-12-29 | 250 | `pillow 13.0.0 CVE-2026-137940`, one finding |
 | 2026-12-29 | 251 | `pillow 13.0.0 CVE-2026-137940`, one finding |
 | 2026-12-29 | 249 | `pillow 13.0.0 CVE-2026-137940`, one finding |
+| 2026-12-29 | 253 | `pillow 13.0.0 CVE-2026-137940`, one finding |
 
 ### Ends when
 
