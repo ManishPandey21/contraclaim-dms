@@ -423,6 +423,7 @@ the reference search only.
 | 2026-12-29 | 252 | `pillow 13.0.0 CVE-2026-137940`, one finding |
 | 2026-12-29 | 254 | `pillow 13.0.0 CVE-2026-137940`, one finding |
 | 2026-12-29 | 253 | `pillow 13.0.0 CVE-2026-137940`, one finding |
+| 2026-12-29 | 256 | `pillow 13.0.0 CVE-2026-137940`, one finding |
 
 ### Ends when
 
