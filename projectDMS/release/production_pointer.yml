@@ -9,11 +9,11 @@
 # closed. Hashes come from the server's release manifests; no credential or
 # server access is needed to verify them in CI.
 current:
-  release_tag: prod-bench-approval-2026-12-25
-  release_sha: 54ed871049b5f04bf43700acbbfe4d7dedb6ad62
-  manifest_sha256: 026c184b95e9b9bb6a95cd86156f45539db06566006ba8c0c3747c2020a08af1
-  receipt_sha256: 26e22ed5862045f14c6588827f985f695553b611698aed3dfedfdc5b89c3f0fe
-  promoted_at: "2026-12-25T02:18:40+05:30"
+  release_tag: prod-login-keydates-library-2026-12-25
+  release_sha: 3d2ae2667635ab7482be16c36c0ccebf9c22b5ca
+  manifest_sha256: aa032b6aaaad4e46a1ce73a48d40ddcf6a976a0d0a960d13f17dcb8820c407ec
+  receipt_sha256: 8c80d47ee249f9cebf93eb9acf09f8f605ecb02b46c43fbf32f50ee09fbc4130
+  promoted_at: "2026-12-25T20:25:24+05:30"
 history:
   - event: promote
     release_tag: prod-letterbench-2026-11-29
@@ -87,3 +87,7 @@ history:
     release_tag: prod-bench-approval-2026-12-25
     release_sha: 54ed871049b5f04bf43700acbbfe4d7dedb6ad62
     at: "2026-12-25T02:18:40+05:30"
+  - event: promote
+    release_tag: prod-login-keydates-library-2026-12-25
+    release_sha: 3d2ae2667635ab7482be16c36c0ccebf9c22b5ca
+    at: "2026-12-25T20:25:24+05:30"
