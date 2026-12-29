@@ -192,13 +192,7 @@ def test_potential_claims_other_projects_documents_and_unserved_addresses_stay_o
             elsewhere = _book(await export(env, origin="https://evil.example.test"))
             assert not [cell for row in elsewhere["Detailed chronology"].iter_rows() for cell in row if cell.hyperlink]
 
-            import importlib.util
-
-            for file_format in ("pdf", "docx"):
-                if file_format == "docx" and importlib.util.find_spec("docx") is None:
-                    # No skip: a skipped real-database suite fails the build. Where the Word library is not
-                    # installed the route refuses, which the audit test below pins; the file is checked where it is.
-                    continue
+            for file_format in ("pdf", "docx"):  # the Word library is a pinned requirement of the backend
                 answer = await export(env, format=file_format)
                 assert answer.status_code == 200 and len(answer.content) > 1000, file_format
                 assert answer.headers["content-disposition"].endswith(f'.{file_format}"')
