@@ -299,7 +299,7 @@ def test_every_route_is_behind_the_switch_and_the_writes_are_the_listed_ones() -
         ("POST", "/event-register/potential-claims/{potential_claim_uuid}/withdraw"),
         ("POST", "/event-register/potential-claims/{potential_claim_uuid}/link-claim"),
     }
-    assert len(event_register.router.routes) == 40
+    assert len(event_register.router.routes) == 41  # the export of Phase 7 is a GET and writes no register record
     found = set()
     for route in event_register.router.routes:
         if route.methods != {"GET"}:
