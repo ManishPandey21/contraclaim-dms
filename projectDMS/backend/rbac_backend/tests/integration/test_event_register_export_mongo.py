@@ -192,7 +192,7 @@ def test_potential_claims_other_projects_documents_and_unserved_addresses_stay_o
             elsewhere = _book(await export(env, origin="https://evil.example.test"))
             assert not [cell for row in elsewhere["Detailed chronology"].iter_rows() for cell in row if cell.hyperlink]
 
-            for file_format in ("docx", "pdf"):
+            for file_format in ("pdf", "docx"):  # Word last: where its library is absent the rest has run
                 if file_format == "docx":
                     pytest.importorskip("docx")
                 answer = await export(env, format=file_format)
