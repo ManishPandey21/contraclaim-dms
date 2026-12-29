@@ -859,6 +859,52 @@ class RegisterStore:
                            origin=Origin.PERSON.value, reason=why, before={"state": row.get("state")}, after=change)
         return await self.db[DEVELOPMENTS].find_one({**key, "development_id": development_id})
 
+    async def withdraw_empty_event(self, key: Mapping[str, str], *, event_uuid: str, actor_id: str,
+                                   reason: str) -> Dict[str, Any]:
+        """Take an event that holds no development out of every reading. It stays on record, with its number.
+
+        Only an event left empty: one that still holds a development, active or
+        stale, is not withdrawn here, because that would hide what it holds.
+        """
+        actor, why = self._person(actor_id, reason, "A withdrawal")
+        row = await self._active_event(key, event_uuid)
+        if await self.db[DEVELOPMENTS].count_documents(
+                {**key, "event_uuid": event_uuid, "state": {"$in": [RecordState.ACTIVE.value, RecordState.STALE.value]}}):
+            raise RegisterConflict("The event still holds developments; it is not withdrawn")
+        now = _now()
+        revision = await self._following(key, "event", event_uuid, row)
+        change = {"state": RecordState.WITHDRAWN.value, "withdrawn_by": actor, "withdrawn_at": now, "withdrawal_reason": why}
+        updated = await self.db[EVENTS].update_one(
+            {**key, "event_uuid": event_uuid, "state": RecordState.ACTIVE.value},
+            {"$set": {**change, "revision": revision, "updated_at": now}},
+        )
+        if not updated.modified_count:
+            raise RegisterConflict("The event changed while it was being withdrawn; read it again")
+        await self._revise(key, "event", event_uuid, revision, "withdrawn", actor_id=actor, origin=Origin.PERSON.value,
+                           reason=why, before={"state": row.get("state")}, after=change)
+        return await self.db[EVENTS].find_one({**key, "event_uuid": event_uuid})
+
+    async def restore_event(self, key: Mapping[str, str], *, event_uuid: str, actor_id: str,
+                            reason: str) -> Dict[str, Any]:
+        """Undo the withdrawal of an event. It returns unreviewed."""
+        actor, why = self._person(actor_id, reason, "A restoration")
+        row = await self.db[EVENTS].find_one({**key, "event_uuid": event_uuid})
+        if not row:
+            raise RegisterError("No such event in this project")
+        if row.get("state") != RecordState.WITHDRAWN.value:
+            raise RegisterConflict("Only a withdrawn event is restored")
+        now = _now()
+        revision = await self._following(key, "event", event_uuid, row)
+        change = {"state": RecordState.ACTIVE.value, "review_state": ReviewState.UNREVIEWED.value}
+        await self.db[EVENTS].update_one(
+            {**key, "event_uuid": event_uuid, "state": RecordState.WITHDRAWN.value},
+            {"$set": {**change, "revision": revision, "updated_at": now},
+             "$unset": {"reviewed_by": "", "reviewed_at": "", "verified_by": "", "verified_at": ""}},
+        )
+        await self._revise(key, "event", event_uuid, revision, "restored", actor_id=actor, origin=Origin.PERSON.value,
+                           reason=why, before={"state": row.get("state")}, after=change)
+        return await self.db[EVENTS].find_one({**key, "event_uuid": event_uuid})
+
     async def _move(self, key: Mapping[str, str], rows: Sequence[Mapping[str, Any]], into_uuid: str, action: str,
                     actor: str, why: str) -> None:
         now = _now()
