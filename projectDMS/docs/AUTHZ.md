@@ -817,6 +817,17 @@ phase writes.
 | `POST /event-register/developments/{development_id}/reject`, `/restore` | `dms.chronology.edit`, with a reason. A rejected development leaves every reading and stays on record; restoring returns it unreviewed. |
 | `POST /event-register/events/{reference}/merge`, `/unmerge`, `/split`, `/move-developments` | `dms.chronology.edit`, with a reason. Only a person rearranges events. Event IDs are never reused; a merged ID keeps leading to the event it joined and returns with an unmerge. Every record touched gets a history entry. |
 
+**Pilot tooling (Phase 10).** `python -m rbac_backend.scripts.event_register_pilot survey|queue|status|withdraw|restore`
+is an operator command run inside the backend container; it has no route and no screen. It works only for a
+project on the pilot list (`EVENT_REGISTER_SCOPES`), switches nothing on and starts no worker. `survey` and
+`status` read only. `queue` takes at most 500 letters into one named batch, by a named person with a reason, and
+queues dry runs unless `--write` is given. `withdraw` reports what it would do unless `--confirm` is given; it
+closes the batch's open runs and takes its developments, and the events left empty, out of every reading. It
+deletes nothing, leaves what a person reviewed unless `--include-reviewed` is given, and never touches another
+batch or project; `restore` reverses it. Queueing, withdrawing and restoring are each recorded in `audit_events`
+(`event_register.pilot_batch_queued`, `_withdrawn`, `_restored`). Running it against production is a production
+change and needs the owner's approval each time.
+
 What is computed at read and never stored: the label of a development (who
 made it, whether one person reviewed it and a second verified it), the
 lifecycle of an event, the state of an obligation, and whether a provision
