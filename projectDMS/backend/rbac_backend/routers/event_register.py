@@ -12,7 +12,7 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..core.config import settings
@@ -20,6 +20,7 @@ from ..core.database import get_db
 from ..core.security import CurrentUser, get_current_user
 from ..core.tenant_context import ActiveScope
 from ..services.event_register.claim_service import ClaimService
+from ..services.event_register.exports import ExportService
 from ..services.event_register.review_service import ReviewService
 from ..services.event_register.service import EventRegisterService, RegisterNotFound
 from ..services.event_register.statement_proposer import build_statement_service
@@ -886,3 +887,41 @@ async def link_potential_claim_to_claim(
         raise
     except _ERRORS as exc:
         raise _http_error(exc) from exc
+
+
+# --------------------------------------------------------------------------- #
+# Exports (Phase 7)
+# --------------------------------------------------------------------------- #
+async def get_export_service(db=Depends(get_db)) -> ExportService:
+    return ExportService(db, PolicyService(db))
+
+
+def _link_base(request: Request) -> Optional[str]:
+    """The address of the application the person is using, taken only when it is one this server serves."""
+    origin = (request.headers.get("origin") or "").rstrip("/")
+    allowed = {str(item).rstrip("/") for item in (settings.CORS_ORIGINS or [])}
+    return origin if origin and origin in allowed else None
+
+
+@router.get("/event-register/export", dependencies=[Depends(register_enabled)])
+async def export_register(
+    request: Request,
+    file_format: str = Query("xlsx", alias="format", pattern="^(xlsx|docx|pdf)$"),
+    reading: str = Query("live_working", pattern=_VIEW),
+    as_of_date: Optional[date] = Query(None, description="Export the chronology as it stood on this day"),
+    service: ExportService = Depends(get_export_service),
+    current_user: CurrentUser = Depends(get_current_user),
+    selection: ActiveScope = Depends(active_scope),
+):
+    """The register as a file, from one reading. The file names its reading; the export is written to the audit trail."""
+    try:
+        made = await service.export(current_user, **_scope(selection), file_format=file_format, reading=reading,
+                                    as_of_date=as_of_date, link_base=_link_base(request))
+    except (BaseDomainError, HTTPException):
+        raise
+    except _ERRORS as exc:
+        raise _http_error(exc) from exc
+    return Response(content=made["content"], media_type=made["media_type"], headers={
+        "Content-Disposition": f'attachment; filename="{made["filename"]}"',
+        "X-Register-Reading": reading, "X-Register-Digest": made["digest"], "Cache-Control": "no-store",
+    })
