@@ -15,7 +15,14 @@ part of the graph equal to them.
 * a ``ContractualIssue`` node for each issue the event is filed under;
 * ``DEVELOPS`` from a development to its event, ``CONCERNS`` from an event to
   an issue, and ``MERGED_INTO`` from an event a person merged away to the
-  event it joined.
+  event it joined;
+* a ``LinkedRecord`` node for a claim or a variation an event is linked to,
+  and ``LINKED_TO`` from the event to it, one edge per active link of the
+  register (``event_record_links``). The edge carries the link's relation in
+  the register's own neutral words (relates to, supports claim, indicates
+  potential breach and so on), who or what proposed it and how far it has
+  been reviewed. It is an assessment and is marked as one; a withdrawn or
+  superseded link is no edge.
 
 What is deliberately absent: there is no property and no relationship that
 says a statement is true, proved, admitted or established. A development of
@@ -42,7 +49,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from ...models.event_register import RecordState
 from ..graph_layers import LAYER_PROPERTY, GraphLayer, assert_layer_write
 from . import scope
-from .store import DEVELOPMENTS, EVENTS, ISSUES
+from .store import DEVELOPMENTS, EVENTS, ISSUES, RECORD_LINKS
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +59,7 @@ __all__ = [
     "development_key",
     "event_key",
     "issue_key",
+    "linked_record_key",
     "plan_event",
     "publishing_allowed",
     "reconcile_events",
@@ -81,6 +89,14 @@ def issue_key(organization_id: Any, project_id: Any, issue_uuid: Any) -> str:
     return f"{_scope(organization_id, project_id)}:issue:{issue_uuid}"
 
 
+def linked_record_key(organization_id: Any, project_id: Any, target_type: Any, target_id: Any) -> str:
+    return f"{_scope(organization_id, project_id)}:record:{target_type}:{target_id}"
+
+
+#: Where the label of a linked record is read from, and which of its fields names it.
+_RECORD_SOURCES = {"claim": ("claims", ("claim_ref", "title")), "variation": ("variations", ("variation_number", "description"))}
+
+
 def _iso(value: Any) -> Optional[str]:
     return value.isoformat() if hasattr(value, "isoformat") else (str(value) if value else None)
 
@@ -106,6 +122,8 @@ def plan_event(
     project_id: str,
     event_uuid: str,
     merged_into_exists: bool = False,
+    record_links: Sequence[Mapping[str, Any]] = (),
+    record_labels: Optional[Mapping[str, str]] = None,
 ) -> List[Statement]:
     """The statements that make one event's part of the graph equal to its records.
 
@@ -118,9 +136,16 @@ def plan_event(
         ("MATCH (d:EventDevelopment) WHERE d.event_key = $key DETACH DELETE d", {"key": own}),
         ("MATCH (e:ContractualEvent {key: $key})-[r:CONCERNS]->(:ContractualIssue) DELETE r", {"key": own}),
         ("MATCH (e:ContractualEvent {key: $key})-[r:MERGED_INTO]->(:ContractualEvent) DELETE r", {"key": own}),
+        ("MATCH (e:ContractualEvent {key: $key})-[r:LINKED_TO]->(:LinkedRecord) DELETE r", {"key": own}),
     ]
+    # A reference no event links to any more is removed; one another event still links to stays.
+    sweep: Statement = (
+        "MATCH (n:LinkedRecord) WHERE n.scope = $scope AND NOT (n)<-[:LINKED_TO]-(:ContractualEvent) DELETE n",
+        {"scope": _scope(organization_id, project_id)},
+    )
     state = (event or {}).get("state")
     if event is None or state not in {RecordState.ACTIVE.value, RecordState.MERGED.value}:
+        statements.append(sweep)
         statements.append(("MATCH (e:ContractualEvent {key: $key}) DETACH DELETE e", {"key": own}))
         return statements
     originator = _party(event.get("originating_party"))
@@ -157,6 +182,7 @@ def plan_event(
                 {"key": own, "target": event_key(organization_id, project_id, target),
                  "props": {LAYER_PROPERTY: _LAYER.value}},
             ))
+        statements.append(sweep)
         return statements
     known = {str(issue.get("issue_uuid")): issue for issue in issues if issue.get("state") == RecordState.ACTIVE.value}
     for issue_uuid in event.get("issue_uuids") or []:
@@ -221,6 +247,37 @@ def plan_event(
                 "review_state": development.get("review_state") or "unreviewed",
             }},
         ))
+    for link in record_links:
+        if link.get("state") != RecordState.ACTIVE.value or str(link.get("event_uuid")) != str(event_uuid):
+            continue
+        target_type, target_id = str(link.get("target_type")), str(link.get("target_id"))
+        rkey = linked_record_key(organization_id, project_id, target_type, target_id)
+        statements.append((
+            "MERGE (n:LinkedRecord {key: $key}) SET n = $props",
+            {"key": rkey, "props": {
+                "key": rkey, LAYER_PROPERTY: _LAYER.value, "scope": _scope(organization_id, project_id),
+                "organization_id": str(organization_id), "project_id": str(project_id),
+                "target_type": target_type, "target_id": target_id,
+                # Read from the claim or variation when published, not from the link.
+                "label": (record_labels or {}).get(f"{target_type}:{target_id}"),
+            }},
+        ))
+        statements.append((
+            "MATCH (e:ContractualEvent {key: $key}) MATCH (n:LinkedRecord {key: $record}) "
+            "MERGE (e)-[r:LINKED_TO {link_id: $link}]->(n) SET r = $props",
+            {"key": own, "record": rkey, "link": str(link.get("link_id")), "props": {
+                LAYER_PROPERTY: _LAYER.value,
+                "link_id": str(link.get("link_id")),
+                "relation": link.get("relation"),
+                # A link is somebody's assessment of how the event bears on the record, never a finding.
+                "nature": "assessment",
+                "origin": link.get("origin"),
+                "proposed_by": link.get("proposed_by"),
+                "review_state": link.get("review_state") or "unreviewed",
+                "basis_development_ids": [str(item) for item in link.get("basis_development_ids") or []],
+            }},
+        ))
+    statements.append(sweep)
     return statements
 
 
@@ -256,9 +313,36 @@ class RegisterGraphService:
         issues = [row async for row in self.db[ISSUES].find({**key, "issue_uuid": {"$in": wanted}})] if wanted else []
         target = (event or {}).get("merged_into_event_uuid")
         joined = await self.db[EVENTS].find_one({**key, "event_uuid": str(target)}) if target else None
+        links = [row async for row in self.db[RECORD_LINKS].find(
+            {**key, "event_uuid": str(event_uuid), "state": RecordState.ACTIVE.value})]
         return plan_event(event, developments, issues, organization_id=key["organization_id"],
                           project_id=key["project_id"], event_uuid=str(event_uuid),
-                          merged_into_exists=joined is not None)
+                          merged_into_exists=joined is not None, record_links=links,
+                          record_labels=await self._record_labels(key, links))
+
+    async def _record_labels(self, key: Mapping[str, str], links: Sequence[Mapping[str, Any]]) -> Dict[str, str]:
+        """The name of each linked claim or variation, read from that record in this project only."""
+        from bson import ObjectId
+        from bson.errors import InvalidId
+
+        labels: Dict[str, str] = {}
+        for link in links:
+            target_type, target_id = str(link.get("target_type")), str(link.get("target_id"))
+            source = _RECORD_SOURCES.get(target_type)
+            if not source or f"{target_type}:{target_id}" in labels:
+                continue
+            ids: List[Any] = [target_id]
+            try:
+                ids.append(ObjectId(target_id))
+            except (InvalidId, TypeError):
+                pass
+            row = await self.db[source[0]].find_one({"_id": {"$in": ids}})
+            if row and str(row.get("organization_id") or "") == key["organization_id"] \
+                    and str(row.get("project_id") or "") == key["project_id"]:
+                name = next((row.get(field) for field in source[1] if row.get(field)), None)
+                if name:
+                    labels[f"{target_type}:{target_id}"] = str(name)[:300]
+        return labels
 
     async def reconcile_event(self, organization_id: str, project_id: str, event_uuid: str) -> str:
         """``published``, ``removed``, ``disabled`` or ``failed``."""
@@ -272,7 +356,8 @@ class RegisterGraphService:
                 if leaked:
                     raise ValueError(f"The event register layer does not carry {sorted(leaked)}")
             await asyncio.to_thread(self._run, statements)
-            return "removed" if statements[-1][0].startswith("MATCH (e:ContractualEvent {key: $key}) DETACH") else "published"
+            removed = any(cypher.startswith("MATCH (e:ContractualEvent {key: $key}) DETACH") for cypher, _ in statements)
+            return "removed" if removed else "published"
         except Exception as exc:
             logger.warning("event register graph not reconciled for %s: %s", event_uuid, exc)
             return "failed"
