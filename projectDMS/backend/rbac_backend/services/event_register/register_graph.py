@@ -48,6 +48,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "RegisterGraphService",
+    "after_change",
     "development_key",
     "event_key",
     "issue_key",
@@ -326,5 +327,23 @@ async def reconcile_events(db: Any, organization_id: Any, project_id: Any, event
             return "failed"
         return "published" if "published" in outcomes else ("removed" if outcomes else "nothing_to_do")
     except Exception as exc:
+        logger.warning("event register graph not reconciled: %s", exc)
+        return "failed"
+
+
+async def after_change(db: Any, key: Mapping[str, Any], event_uuids: Iterable[Any]) -> str:
+    """What every writer of the register calls once its own write is complete.
+
+    The register in MongoDB is the record; the graph is a copy made from it.
+    So this runs after the write and its history row exist, is told only which
+    events changed, and its outcome never reaches the caller's answer: a graph
+    that is off, unreachable or failing leaves the register exactly as written.
+    """
+    wanted = [item for item in dict.fromkeys(str(value) for value in event_uuids if value)]
+    if not wanted:
+        return "nothing_to_do"
+    try:
+        return await reconcile_events(db, key["organization_id"], key["project_id"], wanted)
+    except Exception as exc:  # reconcile_events does not raise; this guards a replaced one
         logger.warning("event register graph not reconciled: %s", exc)
         return "failed"

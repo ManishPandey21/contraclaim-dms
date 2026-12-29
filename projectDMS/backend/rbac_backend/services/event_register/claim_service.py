@@ -30,7 +30,7 @@ from bson.errors import InvalidId
 
 from ...core.permissions import Permissions
 from ...models.event_register import Origin, RecordState, ReviewState, assert_storable
-from . import identifiers, scope
+from . import identifiers, register_graph, scope
 from .service import RegisterNotFound, _plain
 from .store import (
     DEVELOPMENTS, ISSUES, POTENTIAL_CLAIMS, PROVISION_ENTRIES, RECORD_LINKS, RegisterConflict, RegisterError,
@@ -143,6 +143,7 @@ class ClaimService:
         await self.db[RECORD_LINKS].insert_one(dict(row))
         await self.store._revise(key, "record_link", row["link_id"], 1, "linked", actor_id=actor,
                                  origin=Origin.PERSON.value, reason=text, after=row)
+        await register_graph.after_change(self.db, key, [event["event_uuid"]])
         return self._link_out(row)
 
     @staticmethod
@@ -179,9 +180,11 @@ class ClaimService:
         row = await self._link(key, link_id)
         if row.get("state") != RecordState.ACTIVE.value:
             raise RegisterConflict("The link is no longer active")
-        return self._link_out(await self.store.record_review(
+        result = await self.store.record_review(
             key, collection=RECORD_LINKS, id_field="link_id", record_id=row["link_id"], kind="record_link",
-            actor_id=_actor(current_user), verify=verify, note=note))
+            actor_id=_actor(current_user), verify=verify, note=note)
+        await register_graph.after_change(self.db, key, [row.get("event_uuid")])
+        return self._link_out(result)
 
     async def withdraw_link(self, current_user: Any, *, org_id: str, project_id: str, link_id: str,
                             reason: str) -> Dict[str, Any]:
@@ -201,6 +204,7 @@ class ClaimService:
                                  await self.store._next_revision(key, "record_link", row["link_id"]), "withdrawn",
                                  actor_id=actor, origin=Origin.PERSON.value, reason=why,
                                  before={"state": row.get("state")}, after=change)
+        await register_graph.after_change(self.db, key, [row.get("event_uuid")])
         return self._link_out(await self._link(key, link_id))
 
     # ------------------------------------------------------------------ #

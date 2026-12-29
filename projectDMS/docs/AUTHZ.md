@@ -908,6 +908,16 @@ Rules: `services/event_register/register_graph.py` and the layer fence in
 - Publishing needs `EVENT_REGISTER_ENABLED`, the project on
   `EVENT_REGISTER_SCOPES` and `EVENT_REGISTER_GRAPH` (off by default). There is
   no backfill: only events named to `reconcile_events` are published.
+- Every writer of the register calls `register_graph.after_change` once its
+  own write and history row exist, naming only the events it changed: a run
+  (also when it loses its lease part of the way; a dry run names none), a
+  review, a verification, a correction, a rejection, a restoration, a move, a
+  split (both events), a merge (absorbed and surviving), an unmerge, and a link
+  to a claim or variation being made, reviewed, verified or withdrawn. The
+  outcome never reaches the caller: with the graph off no graph client is
+  constructed, and a failing graph leaves the register and its history as
+  written and the route answering 200
+  (`tests/integration/test_event_register_integration_mongo.py`).
 - A development node says whose statement it is (party and role under the
   Contract), the stance, the page, the origin and whether a person checked it
   against the page. No property or relationship says a statement is true,

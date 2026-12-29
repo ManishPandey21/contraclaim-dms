@@ -24,7 +24,7 @@ import logging
 from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Set
 
 from ...models.event_register import DevelopmentKind, RecordState, ReviewState
-from . import matching, scope
+from . import matching, register_graph, scope
 from .extraction import extractor_for
 from .store import (
     ASSERTIONS,
@@ -141,6 +141,18 @@ class RunProcessor:
             count("skipped_contract_volume")
             return counts
 
+        # The events this run changes. The graph is brought in step with them
+        # once, after the register's own writes, whether the run finishes or
+        # loses its lease part of the way.
+        touched: List[str] = []
+        try:
+            await self._place(run, key, document, count, touched)
+        finally:
+            await register_graph.after_change(self.db, key, touched)
+        return counts
+
+    async def _place(self, run: Mapping[str, Any], key: Mapping[str, str], document: Mapping[str, Any],
+                     count: Any, touched: List[str]) -> None:
         dry_run = bool(run.get("dry_run"))
         document_id, revision = str(run["document_id"]), int(run["canonical_revision"])
         extractor = extractor_for(str(run.get("extractor") or ""))
@@ -175,6 +187,9 @@ class RunProcessor:
             if not old:
                 continue
             same = await self._successor(key, old, by_id)
+            if not dry_run:
+                touched.extend([str(d.get("event_uuid")) async for d in self.db[DEVELOPMENTS].find(
+                    {**key, "assertion_id": old_id}, {"event_uuid": 1})])
             if dry_run:
                 count("would_carry_forward" if same else "would_mark_stale")
             elif same:
@@ -201,6 +216,7 @@ class RunProcessor:
                         key, development, dates, run_id=run.get("run_id"))
                     if outcome != "unchanged":
                         count(f"dates_{outcome}")
+                        touched.append(str(development.get("event_uuid")))
                 count("statements_already_placed")
                 continue
 
@@ -230,12 +246,12 @@ class RunProcessor:
                 stance=assertion.get("stance"), confidence=assertion.get("confidence"),
                 match=decision.as_record(), review_flags=sorted(set(decision.flags) | set(dates["flags"])),
             )
+            touched.append(str(event_uuid))
             await self.store.settle_placement(key, assertion_id, owner, event_uuid)
             count("developments_appended")
             count("occurrences_noted", await self._provisions(key, assertion, development))
             await self._refresh_profile(key, profiles, event_uuid)
             await self._still_mine()
-        return counts
 
     # ------------------------------------------------------------------ #
     async def _provisions(self, key: Mapping[str, str], assertion: Mapping[str, Any],
