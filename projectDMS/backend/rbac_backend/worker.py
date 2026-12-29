@@ -74,6 +74,13 @@ async def _run() -> None:
             await get_database(),
             interval_seconds=float(settings.CONTRACT_REPROJECTION_POLL_SECONDS),
         )
+    # getattr: the flag defaults to off wherever a settings object predates it.
+    run_event_register = bool(getattr(settings, "START_EVENT_REGISTER_WORKERS", False))
+    if run_event_register:
+        from .core.database import get_database
+        from .services.event_register.runtime import start_event_register_worker
+
+        await start_event_register_worker(await get_database(), settings)
     # H2: run the leader-locked cron scheduler here (set RUN_SCHEDULER=true on
     # the worker, false on the web tier, for a clean single-owner setup).
     scheduler = await start_scheduler()
@@ -86,6 +93,10 @@ async def _run() -> None:
         # the scheduler inside Docker's stop grace period.
         if settings.START_CONTRACT_REPROJECTION_WORKERS:
             await stop_contract_reprojection_runtime()
+        if run_event_register:
+            from .services.event_register.runtime import stop_event_register_worker
+
+            await stop_event_register_worker()
         await stop_scheduler(scheduler)
         if settings.START_CONTRACT_QUEUE_WORKERS:
             await stop_contract_ingest_queue()

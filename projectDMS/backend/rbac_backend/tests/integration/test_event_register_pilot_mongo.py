@@ -192,6 +192,34 @@ def test_a_dry_batch_writes_nothing_and_the_same_letters_are_then_queued_for_rea
     asyncio.run(scenario())
 
 
+def test_a_batch_can_name_its_letters_and_is_refused_whole_when_one_cannot_be_processed(monkeypatch):
+    async def scenario() -> None:
+        from rbac_backend.services.event_register.store import RegisterError
+
+        async with _env(monkeypatch) as env:
+            await _letters(env)
+            ask = dict(batch="pilot-named", actor_id="u-admin", reason=WHY, dry_run=False)
+            # A contract volume, a letter with no text, a deleted one, another project's, one that does not exist.
+            for wrong in ("C1", "S1", "D1", "X1", "nowhere"):
+                with pytest.raises(RegisterError, match=wrong):
+                    await env.pilot.queue(KEY, document_ids=["L3", wrong], **ask)
+            for neither_or_both in ({}, {"document_ids": []}, {"document_ids": ["L3"], "limit": 1},
+                                    {"document_ids": [f"L{n}" for n in range(501)]}):
+                with pytest.raises(RegisterError):
+                    await env.pilot.queue(KEY, **neither_or_both, **ask)
+            assert await env.db.register_runs.count_documents({}) == 0 and env.audit.events == []
+
+            # The named letters and no others, although L1 and L2 are older; a repeat counts once.
+            named = await env.pilot.queue(KEY, document_ids=["L3", "L3"], **ask)
+            assert named["queued"] == 1 and await env.work() == ["completed"]
+            assert [r["document_id"] async for r in env.db.register_runs.find({})] == ["L3"]
+            assert (await env.pilot.survey(KEY))["ready"] == ["L1", "L2"]
+            with pytest.raises(RegisterError, match="L3"):
+                await env.pilot.queue(KEY, document_ids=["L3"], **ask)
+
+    asyncio.run(scenario())
+
+
 def test_the_way_back_reports_first_then_withdraws_only_its_own_batch_and_restores(monkeypatch):
     async def scenario() -> None:
         from rbac_backend.services.event_register.store import DEVELOPMENTS, EVENTS

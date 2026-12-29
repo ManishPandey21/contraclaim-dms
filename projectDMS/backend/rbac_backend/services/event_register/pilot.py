@@ -4,8 +4,8 @@ Four steps, each a separate decision of the person running it:
 
 ``survey``    reads only. Says which of the project's letters could be
               processed, and why each of the others cannot.
-``queue``     queues runs for a bounded number of those letters, as one named
-              batch. With ``dry_run`` the runs decide and write nothing.
+``queue``     queues runs for a bounded number of those letters, or for the
+              letters named, as one named batch. With ``dry_run`` the runs decide and write nothing.
 ``status``    what the batch's runs did, and what the register now holds.
 ``withdraw``  the way back for a batch: closes its open runs and takes what
               they placed out of every reading. Nothing is deleted. ``restore``
@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from ...models.event_register import Origin, RecordState, ReviewState, RunStatus
 from . import register_graph, scope, triggers
@@ -126,15 +126,30 @@ class PilotRuns:
         }
 
     # ------------------------------------------------------------------ #
-    async def queue(self, key: Mapping[str, str], *, batch: str, limit: int, actor_id: str, reason: str,
+    async def queue(self, key: Mapping[str, str], *, batch: str, actor_id: str, reason: str,
+                    limit: Optional[int] = None, document_ids: Optional[Sequence[str]] = None,
                     dry_run: bool = True) -> Dict[str, Any]:
-        """Queue runs for at most ``limit`` of the letters the survey calls ready, oldest first."""
+        """Queue runs for ``limit`` of the letters the survey calls ready, oldest first, or for the letters named.
+
+        Named letters are queued together or not at all: one that cannot be processed refuses the batch.
+        """
         label = self._label(batch)
         actor, why = self.store._person(actor_id, reason, "A batch")
         self._require_listed(key)
-        if not 1 <= int(limit) <= MAX_BATCH:
+        if (limit is None) == (document_ids is None):
+            raise RegisterError("A batch is either a number of letters or the letters named, not both")
+        named = list(dict.fromkeys(str(d).strip() for d in document_ids or [] if str(d).strip()))
+        if not 1 <= (len(named) if limit is None else int(limit)) <= MAX_BATCH:
             raise RegisterError(f"A batch holds between 1 and {MAX_BATCH} letters")
-        ready = (await self.survey(key))["ready"][: int(limit)]
+        ready = (await self.survey(key))["ready"]
+        if limit is None:
+            unfit = sorted(set(named) - set(ready))
+            if unfit:
+                raise RegisterError("Nothing was queued: these are not letters of this project that are ready to be "
+                                    "processed (the survey says why): " + ", ".join(unfit))
+            ready = named
+        else:
+            ready = ready[: int(limit)]
         queued: List[str] = []
         not_queued: List[str] = []
         left_as_requested_earlier: List[str] = []

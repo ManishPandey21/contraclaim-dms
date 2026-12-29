@@ -2,7 +2,7 @@
 
     python -m rbac_backend.scripts.event_register_pilot survey   --organization <id> --project <id>
     python -m rbac_backend.scripts.event_register_pilot queue    --organization <id> --project <id> \\
-        --batch <name> --limit <n> --actor <user id> --reason "<why>" [--write]
+        --batch <name> (--limit <n> | --documents <id,id,...>) --actor <user id> --reason "<why>" [--write]
     python -m rbac_backend.scripts.event_register_pilot status   --organization <id> --project <id> [--batch <name>]
     python -m rbac_backend.scripts.event_register_pilot withdraw --organization <id> --project <id> \\
         --batch <name> --actor <user id> --reason "<why>" [--include-reviewed] [--confirm]
@@ -42,8 +42,10 @@ async def _main(args: argparse.Namespace) -> int:
             if args.step == "survey":
                 result = await pilot.survey(key)
             elif args.step == "queue":
-                result = await pilot.queue(key, batch=args.batch, limit=args.limit, actor_id=args.actor,
-                                           reason=args.reason, dry_run=not args.write)
+                result = await pilot.queue(key, batch=args.batch, actor_id=args.actor, reason=args.reason,
+                                           limit=args.limit,
+                                           document_ids=args.documents.split(",") if args.documents else None,
+                                           dry_run=not args.write)
             elif args.step == "status":
                 result = await pilot.status(key, batch=args.batch)
             elif args.step == "withdraw":
@@ -74,7 +76,9 @@ def _parser() -> argparse.ArgumentParser:
             step.add_argument("--actor", required=True, help="the user id of the person running the step")
             step.add_argument("--reason", required=True)
         if name == "queue":
-            step.add_argument("--limit", type=int, required=True)
+            which = step.add_mutually_exclusive_group(required=True)
+            which.add_argument("--limit", type=int, help="this many of the ready letters, oldest first")
+            which.add_argument("--documents", help="the document ids to process, separated by commas")
             step.add_argument("--write", action="store_true", help="queue real runs; without it the runs are dry")
         if name == "withdraw":
             step.add_argument("--include-reviewed", action="store_true")

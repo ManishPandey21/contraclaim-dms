@@ -88,6 +88,19 @@ x-backend-env: &backend-env
   LETTER_BENCH_CANARY_TENANT_IDS: "${LETTER_BENCH_CANARY_TENANT_IDS:-}"
   LETTER_BENCH_CANARY_PROJECT_IDS: "${LETTER_BENCH_CANARY_PROJECT_IDS:-}"
   LETTER_BENCH_CANARY_USER_IDS: "${LETTER_BENCH_CANARY_USER_IDS:-}"
+  # Contractual event register. Server-authoritative; every switch is off and
+  # the pilot list is empty by default, so a deploy changes nothing until they
+  # are set. EVENT_REGISTER_SCOPES is "organisation_id:project_id", comma
+  # separated. EVENT_REGISTER_MODEL_PROPOSALS sends letter text to the
+  # configured model provider. Rollback is EVENT_REGISTER_ENABLED=false.
+  EVENT_REGISTER_ENABLED: "${EVENT_REGISTER_ENABLED:-false}"
+  EVENT_REGISTER_SCOPES: "${EVENT_REGISTER_SCOPES:-}"
+  EVENT_REGISTER_MODEL_PROPOSALS: "${EVENT_REGISTER_MODEL_PROPOSALS:-false}"
+  EVENT_REGISTER_GRAPH: "${EVENT_REGISTER_GRAPH:-false}"
+  EVENT_REGISTER_DRAFTING: "${EVENT_REGISTER_DRAFTING:-false}"
+  EVENT_REGISTER_RUN_LEASE_SECONDS: "${EVENT_REGISTER_RUN_LEASE_SECONDS:-300}"
+  EVENT_REGISTER_RUN_MAX_ATTEMPTS: "${EVENT_REGISTER_RUN_MAX_ATTEMPTS:-3}"
+  CHRONOLOGY_LEGACY_EXTRACTOR_RETIRED: "${CHRONOLOGY_LEGACY_EXTRACTOR_RETIRED:-false}"
   DRAFT_ENGINE_MAX_CHECKPOINT_BYTES: "${DRAFT_ENGINE_MAX_CHECKPOINT_BYTES:-262144}"
   DRAFT_ENGINE_CHECKPOINT_RETENTION_DAYS: "${DRAFT_ENGINE_CHECKPOINT_RETENTION_DAYS:-30}"
   # Arbitration LangGraph remains non-primary until Phase-5 production-like
@@ -274,6 +287,8 @@ services:
       # Contract Master reprojection (PENDING -> CURRENT). Exactly one service
       # runs it; the claim lease keeps extra replicas safe, not useful.
       START_CONTRACT_REPROJECTION_WORKERS: "true"
+      # Event register runs. Offered to this service only, and off by default.
+      START_EVENT_REGISTER_WORKERS: "${START_EVENT_REGISTER_WORKERS:-false}"
       START_DOCUMENT_EXTRACTION_WORKERS: "false"
       START_DRAFTING_QUEUE_WORKERS: "${START_DRAFTING_QUEUE_WORKERS:-false}"
       START_FILING_EXPORT_QUEUE_WORKERS: "${START_FILING_EXPORT_QUEUE_WORKERS:-true}"

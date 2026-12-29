@@ -787,7 +787,7 @@ be read: every route answers 404 for a project that is not listed. The list is
 consulted after the permission check, so an account without
 `dms.chronology.view` still gets 403 and learns nothing about the list. Runs are
 queued by the upload and metadata-correction paths and carried out by a worker
-that starts only where `START_EVENT_REGISTER_WORKERS` is set; neither does
+that starts only where `START_EVENT_REGISTER_WORKERS` is set (in production, offered to `contract-worker` only); neither does
 anything for a project that is not listed. The statement routes of Phase 2 follow the same list: a project outside it has no statements to read or review, and statements are taken, by a person or by a queued run, only for a project that is switched on and listed.
 
 Every route is a read, is held to the organisation and project selected in the
@@ -820,7 +820,7 @@ phase writes.
 **Pilot tooling (Phase 10).** `python -m rbac_backend.scripts.event_register_pilot survey|queue|status|withdraw|restore`
 is an operator command run inside the backend container; it has no route and no screen. It works only for a
 project on the pilot list (`EVENT_REGISTER_SCOPES`), switches nothing on and starts no worker. `survey` and
-`status` read only. `queue` takes at most 500 letters into one named batch, by a named person with a reason, and
+`status` read only. `queue` takes at most 500 letters into one named batch, either the oldest or the ones named by document id (refused whole if one cannot be processed), by a named person with a reason, and
 queues dry runs unless `--write` is given. `withdraw` reports what it would do unless `--confirm` is given; it
 closes the batch's open runs and takes its developments, and the events left empty, out of every reading. It
 deletes nothing, leaves what a person reviewed unless `--include-reviewed` is given, and never touches another
