@@ -181,6 +181,24 @@ class DocumentDeletionResult:
     def __bool__(self) -> bool:
         return self.deleted
 
+# ``GET /documents?view=index``: a list for screens that show only a file's name,
+# type, date and size (the Folders page). These fields hold the letter's text and
+# its extraction detail; a full record carries megabytes of them across a project.
+INDEX_VIEW_OMITTED_FIELDS: tuple[str, ...] = (
+    "ocrText",
+    "full_text",
+    "summary",
+    "metadata",
+    "processing_metadata",
+    "processing_error",
+    "metadata_quality",
+    "key_reply_points",
+    "contractual_clauses",
+    "parent_provenance",
+    "duplicate_review",
+)
+
+
 class DocumentService:
     """Async service for document CRUD operations with proper error handling"""
 
@@ -906,8 +924,13 @@ class DocumentService:
         pagination: Dict[str, Any],
         *,
         include_contract_uploads: bool = False,
+        index_only: bool = False,
     ) -> tuple[list[Document], int]:
         """List Documents of the general Document Library.
+
+        ``index_only`` leaves each letter's text and extraction detail in the
+        database (``INDEX_VIEW_OMITTED_FIELDS``); the rows and ``total`` are the
+        same.
 
         Contract uploads are not listed here: they belong to the contract
         library (``ContractService.list_uploads``). ``include_contract_uploads``
@@ -937,6 +960,7 @@ class DocumentService:
         raw_items, page = await fetch_paginated(
             db.documents,
             filter=query,
+            projection={field: 0 for field in INDEX_VIEW_OMITTED_FIELDS} if index_only else None,
             sort=document_list_sort(pagination.get("sort_by"), pagination.get("sort_order")),
             skip=skip,
             limit=limit,
