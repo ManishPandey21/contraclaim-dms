@@ -218,6 +218,17 @@ class Settings(BaseSettings):
     START_EVENT_REGISTER_WORKERS: bool = Field(default=False, validation_alias="START_EVENT_REGISTER_WORKERS")
     EVENT_REGISTER_RUN_LEASE_SECONDS: int = Field(default=300, validation_alias="EVENT_REGISTER_RUN_LEASE_SECONDS")
     EVENT_REGISTER_RUN_MAX_ATTEMPTS: int = Field(default=3, validation_alias="EVENT_REGISTER_RUN_MAX_ATTEMPTS")
+    # Drafting reads the register (Phase 9). Off by default. On, letter
+    # drafting, claim assessment and the pleadings take evidence-grade register
+    # entries, each attributed to the party that made the statement, for the
+    # projects named in EVENT_REGISTER_SCOPES and for no other project.
+    EVENT_REGISTER_DRAFTING: bool = Field(default=False, validation_alias="EVENT_REGISTER_DRAFTING")
+    # Retire the Chronology Builder's one-entry-per-document extractor
+    # (Phase 9). Off by default. On, the extract action is refused for the
+    # projects the register processes; existing chronologies stay readable.
+    CHRONOLOGY_LEGACY_EXTRACTOR_RETIRED: bool = Field(
+        default=False, validation_alias="CHRONOLOGY_LEGACY_EXTRACTOR_RETIRED"
+    )
 
     # Unified extraction rollout. Off globally; organisations are opted in one
     # at a time through the canary allowlist. The decision is recorded on each

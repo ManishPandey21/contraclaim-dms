@@ -932,6 +932,48 @@ Rules: `services/event_register/register_graph.py` and the layer fence in
   statement no standing. In the graph the adjudication layer attaches its own
   `REFERS_TO` edge from a verified passage to a published event.
 
+## Master Contractual Event Register: what drafting reads (Phase 9)
+
+Rules: `services/event_register/reading.py`. One route,
+`routers/event_register_reading.py`.
+
+- Letter drafting, claim assessment and the pleadings (Statement of Claim,
+  Statement of Defence, rejoinder) take register entries from
+  `RegisterReadingService.read` and from nowhere else. It is read only when
+  `EVENT_REGISTER_ENABLED` and `EVENT_REGISTER_DRAFTING` (off by default) are
+  both on and the project is named in `EVENT_REGISTER_SCOPES`. For any other
+  project drafting is unchanged.
+- The read goes through `EventRegisterService` with the drafter's own user:
+  `dms.chronology.view`, the organisation, the project and the pilot list, as
+  on the register's routes. A reading for a claim or a variation, and the
+  purposes `claim_preparation` and `claim_assessment`, also need
+  `dms.claim.view`. A drafter without the permission gets a draft without
+  register entries and a warning that says so; the draft is not refused.
+- Only the evidence-grade reading is handed over: entries a second, different
+  person verified against the cited page. What is not verified is counted and
+  not described.
+- Every entry is worded as the statement of the party that made it. A party's
+  position is that party's case: a pleading may use it for the chronology and
+  not as a source for a fact (`permitted_uses` is `["chronology"]`), and a
+  letter receives it as history only. No entry is marked as an established
+  fact. A determination is handed over as such only through a verified
+  decision document.
+- An entry is withheld when its cited document has lost publication authority.
+  In a pleading the source ledger resolves that again from the document
+  (`register_development` in `publication_policy.DERIVED_SOURCE_COLLECTIONS`).
+- Potential claims are not read. A link to a claim or variation travels only
+  once verified, with the sentence that it does not establish entitlement,
+  causation or responsibility.
+
+| Route | Rule |
+|---|---|
+| `GET /event-register/drafting-reading?purpose=&event=&claim_id=&variation_id=&limit=` | `dms.chronology.view` on the selected project; `dms.claim.view` as well for a claim or variation reading. 404 until both switches are on and the project is in the pilot list. |
+
+`CHRONOLOGY_LEGACY_EXTRACTOR_RETIRED` (off by default) retires the Chronology
+Builder's one-entry-per-document extraction: `POST /chronologies/{id}/extract`
+answers 409 for a project the register processes. Other projects keep it, and
+existing chronologies and their entries stay readable and editable.
+
 ## Removed / forbidden
 
 These were removed in the Week-1 consolidation and are blocked by a pre-commit hook

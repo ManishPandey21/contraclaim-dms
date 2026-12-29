@@ -590,6 +590,18 @@ class ChronologyService:
 
     async def extract_events(self, chronology_id: str, payload: ChronologyExtractRequest, current_user: Any) -> Dict[str, Any]:
         chronology = await self.get_chronology(chronology_id)
+        from .event_register.reading import legacy_extractor_retired
+
+        if legacy_extractor_retired(chronology.get("organization_id"), chronology.get("project_id")):
+            # Retired where the event register processes the project's documents (Phase 9).
+            # Nothing already in the chronology is touched; it stays readable and editable.
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "Extraction from documents is retired for this project. Its documents are read into the "
+                    "event register, statement by statement; use the register's chronology views."
+                ),
+            )
         await self.db.matter_chronologies.update_one(
             {"_id": chronology_id},
             {"$set": {"status": ChronologyStatus.EXTRACTING.value, "updated_at": datetime.utcnow(), "updated_by": _actor_id(current_user)}},
