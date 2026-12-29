@@ -18,7 +18,8 @@ import { expect, Page, Route, test } from "@playwright/test";
 
 const ORG = { _id: "org-A", id: "org-A", name: "Aurora Engineering" };
 const PROJECT = { _id: "proj-A1", id: "proj-A1", name: "Metro Package A1", organization_id: "org-A" };
-const PERMISSIONS = ["dms.chronology.view", "dms.chronology.edit", "dms.chronology.verify", "dms.chronology.export", "dms.document.view"];
+const PERMISSIONS = ["dms.chronology.view", "dms.chronology.edit", "dms.chronology.verify", "dms.chronology.export", "dms.document.view",
+  "dms.claim.view", "dms.claim.assess"];
 const CONTRACTOR = { party_role: "contractor", party_label: "Sample Builders Ltd" };
 const ENGINEER = { party_role: "engineer", party_label: "Sample Consultants" };
 
@@ -41,6 +42,7 @@ class RegisterState {
       citation: { document_id: "doc-3", page_number: 1 }, origin: "ai_model", review_state: "unreviewed", reviewed_by: null,
       review_flags: ["ambiguous_date"], state: "active" },
   ];
+  potential: Row[] = [];
   events: Row[] = [
     { event_uuid: "e1", event_code: "EVT-A1-000001", title: "Late handover of the Station 4 area", category: "delay",
       review_state: "unreviewed", revision: 1, record_links: [], obligations: [] },
@@ -120,6 +122,30 @@ async function mockApi(page: Page, state: RegisterState) {
       if (step[2] === "reject") item.state = "withdrawn";
       return json(route, item);
     }
+    if (path === "/event-register/potential-claims" && method === "GET") {
+      return json(route, { represented_party_recorded: true, represented_party: "contractor",
+        notice: "Assessments prepared for the represented party. Not submitted, determined or adjudicated claims.",
+        prepared_under_an_earlier_record: 0, items: state.potential, total: state.potential.length });
+    }
+    if (path === "/event-register/potential-claims" && method === "POST") {
+      const body = request.postDataJSON() as Row;
+      const made = { potential_claim_uuid: `p${state.potential.length + 1}`, title: body.title, perspective: "contractor_claim",
+        event_uuids: body.event_references ?? [], potential_time_exposure: body.potential_time_exposure ?? [],
+        potential_cost_exposure: body.potential_cost_exposure ?? [], supporting_development_ids: [], contrary_development_ids: [],
+        evidence_gaps: body.evidence_gaps ?? [], recommended_actions: body.recommended_actions ?? [], linked_claim_id: null,
+        review_state: "unreviewed", revision: 1, created_by: state.actor, prepared_under_current_record: true,
+        what_this_is: "An assessment prepared for the represented party. Not a submitted, determined, settled or adjudicated claim." };
+      state.potential.push(made);
+      return json(route, made);
+    }
+    const assessed = path.match(/^\/event-register\/potential-claims\/([^/]+)\/review$/);
+    if (assessed && method === "POST") {
+      const item = state.potential.find((candidate) => candidate.potential_claim_uuid === assessed[1]);
+      if (!item) return json(route, { detail: "No such potential claim in this project" }, 404);
+      if (item.created_by === state.actor) return json(route, { detail: "A review is by a different person from the author" }, 409);
+      item.review_state = "reviewed";
+      return json(route, item);
+    }
     // Shell noise (notifications, dashboards and so on) answers empty.
     return json(route, method === "GET" ? [] : {});
   });
@@ -196,6 +222,44 @@ test.describe("Event register workflow", () => {
     expect(posts).toEqual([
       "/event-register/developments/d1/review", "/event-register/developments/d1/verify", "/event-register/developments/d1/verify"]);
     expect(state.requests.some((item) => item.query.includes("reading=evidence_grade"))).toBe(true);
+  });
+
+  test("a potential claim is prepared as an assessment and reviewed only by a second person", async ({ page }) => {
+    const state = new RegisterState();
+    await mockApi(page, state);
+    await page.goto("/potential-claims");
+    await expect(page.getByRole("heading", { name: "Potential Claims Register", level: 1 })).toBeVisible();
+    await expect(page.getByTestId("register-notice")).toContainText("Prepared for the contractor.");
+    await expect(page.getByText("No potential claim has been prepared yet.")).toBeVisible();
+
+    await page.getByRole("button", { name: "Prepare a potential claim" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByLabel(/perspective/i)).toHaveCount(0);
+    await dialog.getByLabel("Title").fill("Prolongation from late handover of the Station 4 area");
+    await dialog.getByLabel(/Event IDs it rests on/).fill("EVT-A1-000001");
+    await dialog.getByLabel(/Potential time exposure/).fill("45 days");
+    await dialog.getByLabel(/Gaps in the evidence/).fill("No site diary for the first week of March");
+    await dialog.getByRole("button", { name: "Save assessment" }).click();
+
+    const entry = page.getByTestId("potential-p1");
+    await expect(entry).toContainText("Contractor's potential claim");
+    await expect(entry).toContainText("Not reviewed");
+    await expect(entry).toContainText("Not a submitted, determined, settled or adjudicated claim");
+    await expect(entry).toContainText("45 days");
+    await shot(page, "07-potential-claim-prepared");
+
+    // The author is refused the review; the server's words are shown as given.
+    await entry.getByRole("button", { name: "Review", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Record review" }).click();
+    await expect(page.getByRole("dialog").getByRole("alert")).toContainText("A review is by a different person from the author");
+    await page.keyboard.press("Escape");
+
+    state.actor = "u-second";
+    await entry.getByRole("button", { name: "Review", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Record review" }).click();
+    await expect(entry).toContainText("Reviewed by a second person");
+    await expect(entry.getByRole("button", { name: "Review", exact: true })).toHaveCount(0);
+    await shot(page, "08-potential-claim-reviewed");
   });
 
   test("the pending view lists a request nobody has answered, and the steps stay on screen on a phone", async ({ page }) => {
