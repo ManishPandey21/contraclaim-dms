@@ -979,6 +979,38 @@ def test_21_ordinary_listings_and_search_do_not_expose_children(monkeypatch, tmp
     _run(scenario())
 
 
+def test_the_index_view_lists_the_same_letters_without_their_text(monkeypatch, tmp_path) -> None:
+    """The Folders page: one project's full list, name/type/date/size only."""
+
+    async def scenario() -> None:
+        async with _env(monkeypatch, tmp_path) as env:
+            headers = env.headers("org_admin")
+            text = "The Contractor refers to the Engineer's letter. " * 2000
+            await env.db.documents.update_many(
+                {"_id": {"$in": [ObjectId(DOC_IN_ID), ObjectId(DOC_OUT_ID)]}},
+                {"$set": {"ocrText": text, "full_text": text, "summary": text[:2000], "metadata": {"pages": [text]}}},
+            )
+            params = {"skip": 0, "limit": 1000}
+            full_response = await env.client.get("/api/documents", params=params, headers=headers)
+            index_response = await env.client.get("/api/documents", params={**params, "view": "index"}, headers=headers)
+            full, index = _ok(full_response), _ok(index_response)
+
+            assert [_rid(row) for row in index["documents"]] == [_rid(row) for row in full["documents"]]
+            assert index["total"] == full["total"]
+            by_id = {_rid(row): row for row in full["documents"]}
+            for row in index["documents"]:
+                assert not row.get("ocrText") and not row.get("full_text") and not row.get("summary")
+                for shown in ("filename", "uploadType", "date", "createdAt", "filesize", "status"):
+                    assert row[shown] == by_id[_rid(row)][shown], shown
+            assert by_id[DOC_IN_ID]["ocrText"] == text  # the ordinary list is unchanged
+            assert len(index_response.content) * 20 < len(full_response.content)
+
+            refused = await env.client.get("/api/documents", params={"view": "everything"}, headers=headers)
+            assert refused.status_code == 422
+
+    _run(scenario())
+
+
 def test_dashboard_vector_search_and_export_do_not_expose_children(monkeypatch, tmp_path) -> None:
     async def scenario() -> None:
         from rbac_backend.routers import documents as documents_router_module

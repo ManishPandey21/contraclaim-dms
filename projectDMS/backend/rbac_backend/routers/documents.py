@@ -1927,11 +1927,16 @@ async def controller_list_documents(
             # The link picker offers every linkable Document, contract volumes
             # included; the Document Library never lists a contract upload.
             include_contract_uploads=bool(filters.get("linkable_only")),
+            index_only=bool(filters.get("index_only")),
         )
 
         enriched_documents: List[Document] = []
         for doc in documents:
             if not doc:
+                continue
+            if filters.get("index_only"):
+                # The index view shows no project or tag names: no lookups per row.
+                enriched_documents.append(doc)
                 continue
             try:
                 enriched_documents.append(
@@ -3305,11 +3310,15 @@ async def list_documents(
     limit: int = Query(100, ge=1, le=1000),
     sort_by: Optional[DocumentListSortField] = Query(None),
     sort_order: Literal["asc", "desc"] = Query("desc"),
+    view: Literal["full", "index"] = Query("full"),
     controller: DocumentController = Depends(get_document_controller),
     current_user: CurrentUser = Depends(get_current_user),
     selection: ActiveScope = Depends(active_scope),
 ):
     """List documents with filtering and pagination.
+
+    ``view=index`` returns the same rows without each letter's text, summary and
+    extraction detail, for screens that show only name, type, date and size.
 
     Search, every filter and ``sort_by`` run in the query before ``skip``/``limit``,
     so ``total`` counts the filtered set. Without ``sort_by`` the order is newest
@@ -3337,6 +3346,7 @@ async def list_documents(
         "letterNo": letterNo,
         "subject": subject,
         "linkable_only": request.url.path.rstrip("/").endswith("/document-search"),
+        "index_only": view == "index",
         "include_organization_level": selection.has_project
         and bool(roles & {"orgadmin", "orguser", "superadmin"}),
     }
