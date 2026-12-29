@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { ChevronDown, ChevronRight, Download, Loader2, RefreshCw } from "lucide-react";
+import { ChevronDown, ChevronRight, Download, Info, ListTree, Loader2, RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { StepDialog } from "@/components/event-register/StepDialog";
 import { NOTE, REASON, SELECT, type Option, type Step } from "@/components/event-register/steps";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -290,7 +291,7 @@ const EventRegisterPage: React.FC = () => {
   };
 
   const developmentRow = (event: RegisterEvent, item: Development) => (
-    <li key={item.development_id} data-testid={`development-${item.development_id}`} className="rounded border p-3 text-sm">
+    <li key={item.development_id} data-testid={`development-${item.development_id}`} className="rounded-md border p-2 text-sm sm:p-3">
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium tabular-nums">{item.development_date ?? "Date not identified"}</span>
         <Badge variant="neutral">
@@ -309,7 +310,7 @@ const EventRegisterPage: React.FC = () => {
       )}
       <div className="mt-2 flex flex-wrap gap-2">
         {developmentSteps(event, item).map((entry) => (
-          <Button key={entry.label} size="sm" variant="outline" onClick={() => setStep(entry.step)}>{entry.label}</Button>
+          <Button key={entry.label} size="sm" variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal text-left" onClick={() => setStep(entry.step)}>{entry.label}</Button>
         ))}
       </div>
     </li>
@@ -335,10 +336,10 @@ const EventRegisterPage: React.FC = () => {
           <Badge variant={event.review_state === "unreviewed" ? "outline" : "neutral"}>Event: {REVIEW[event.review_state] ?? event.review_state}</Badge>
         </button>
         {shown && (
-          <div className="space-y-3 border-t p-3">
+          <div className="space-y-3 border-t p-2 sm:p-3">
             <div className="flex flex-wrap gap-2">
               {eventSteps(event).map((entry) => (
-                <Button key={entry.label} size="sm" variant="outline" onClick={() => setStep(entry.step)}>{entry.label}</Button>
+                <Button key={entry.label} size="sm" variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal text-left" onClick={() => setStep(entry.step)}>{entry.label}</Button>
               ))}
             </div>
             <ul className="space-y-2" aria-label={`Entries of ${event.event_code}`}>
@@ -351,12 +352,12 @@ const EventRegisterPage: React.FC = () => {
                 <p className="text-sm text-muted-foreground">{LINK_NOTE}</p>
                 <ul className="mt-1 space-y-2">
                   {(event.record_links ?? []).map((item) => (
-                    <li key={item.link_id} data-testid={`link-${item.link_id}`} className="rounded border p-2 text-sm">
+                    <li key={item.link_id} data-testid={`link-${item.link_id}`} className="rounded-md border p-2 text-sm">
                       <span className="font-medium">{relation(item.relation)}</span> {item.target_type} {item.target_id}{" "}
                       <Badge variant={item.review_state === "unreviewed" ? "outline" : "neutral"}>{REVIEW[item.review_state] ?? item.review_state}</Badge>
                       <span className="ml-2 inline-flex flex-wrap gap-2">
                         {linkSteps(item).map((entry) => (
-                          <Button key={entry.label} size="sm" variant="outline" onClick={() => setStep(entry.step)}>{entry.label}</Button>
+                          <Button key={entry.label} size="sm" variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal text-left" onClick={() => setStep(entry.step)}>{entry.label}</Button>
                         ))}
                       </span>
                     </li>
@@ -384,13 +385,26 @@ const EventRegisterPage: React.FC = () => {
     );
   };
 
+  const heading = (
+    <div className="flex items-center gap-2">
+      <ListTree className="h-6 w-6 shrink-0 text-blue-600" aria-hidden="true" />
+      <div>
+        <h1 className="text-xl font-bold sm:text-2xl">Event register</h1>
+        <p className="text-sm text-muted-foreground">
+          The matters this project's letters are about, each with what the parties have said on it, in date order.
+        </p>
+      </div>
+    </div>
+  );
+
   if (off) {
     return (
-      <div className="space-y-3 p-6">
-        <h1 className="text-2xl font-semibold">Event register</h1>
-        <p role="status" className="max-w-2xl rounded-md border bg-muted p-4 text-sm">
-          The event register is not switched on for this project.
-        </p>
+      <div className="container mx-auto space-y-6 p-4 sm:p-6">
+        {heading}
+        <div role="status" className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+          <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>The event register is not switched on for this project.</span>
+        </div>
       </div>
     );
   }
@@ -400,67 +414,71 @@ const EventRegisterPage: React.FC = () => {
   const grouped = groups.length > 1 || (groups[0] && groups[0].key !== "all");
 
   return (
-    <div className="space-y-6 p-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="max-w-3xl">
-          <h1 className="text-2xl font-semibold">Event register</h1>
-          <p className="text-sm text-muted-foreground">
-            The matters this project's letters are about, each with what the parties have said on it, in date order.
-            Every entry is the statement of the party that made it. A check confirms that an entry matches its source.
-            It does not make the statement true, and nobody can mark a statement as established here.
-          </p>
-          <p className="mt-1 text-sm">
-            <Link className="underline" to="/letter-statements">Statements read from each letter and party roles</Link>
-          </p>
-        </div>
-        <Button variant="outline" size="sm" onClick={() => void refresh()} disabled={loading}>
-          <RefreshCw className="mr-2 h-4 w-4" /> Refresh
+    <div className="container mx-auto space-y-6 p-4 sm:p-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        {heading}
+        <Button type="button" variant="outline" onClick={() => void refresh()} disabled={loading}>
+          {loading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />} Refresh
         </Button>
       </div>
 
-      <div className="flex flex-wrap items-end gap-3">
-        <div className="space-y-1">
-          <Label htmlFor="register-reading">Reading</Label>
-          <select id="register-reading" className={SELECT} value={reading} onChange={(event) => setReading(event.target.value as Reading)}>
-            {READINGS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-          </select>
-        </div>
-        <div className="space-y-1">
-          <Label htmlFor="register-view">View</Label>
-          <select id="register-view" className={SELECT} value={view} onChange={(event) => setView(event.target.value)}>
-            {(views.length ? views : [{ key: "master", title: "Master project chronology", reads: "", parameter: null }])
-              .filter((entry) => entry.parameter !== "reference")
-              .map((entry) => <option key={entry.key} value={entry.key}>{entry.title}</option>)}
-          </select>
-        </div>
-        <div className="space-y-1">
-          <Label htmlFor="register-as-of">As it stood on (optional)</Label>
-          <Input id="register-as-of" type="date" className="w-44" max={today()} value={asOf} onChange={(event) => setAsOf(event.target.value)} />
-        </div>
-        <div className="space-y-1">
-          <Label htmlFor="register-format">Export as</Label>
-          <div className="flex gap-2">
-            <select id="register-format" className={SELECT} value={format} onChange={(event) => setFormat(event.target.value as "xlsx" | "pdf" | "docx")}>
-              {FORMATS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-            </select>
-            <Button variant="outline" onClick={() => void download()} disabled={exporting}>
-              {exporting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />} Export
-            </Button>
-          </div>
-        </div>
+      <div role="note" className="flex items-start gap-2 rounded-md border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
+        <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+        <span>
+          Every entry is the statement of the party that made it. A check confirms that an entry matches its source.
+          It does not make the statement true, and nobody can mark a statement as established here.{" "}
+          <Link className="underline" to="/letter-statements">Statements read from each letter and party roles</Link>
+        </span>
       </div>
 
-      <p role="status" data-testid="reading-note" className="max-w-3xl rounded-md border bg-muted p-3 text-sm">
-        <span className="font-medium">{current.label} reading.</span> {current.note}
-        {past && " Shown as it stood on the chosen day: entries cannot be changed from this view."}
-      </p>
-
-      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      <Card>
+        <CardHeader className="flex-col items-stretch justify-start space-y-3">
+          <CardTitle className="text-base">Register</CardTitle>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <Label htmlFor="register-reading">Reading</Label>
+              <select id="register-reading" className={SELECT} value={reading} onChange={(event) => setReading(event.target.value as Reading)}>
+                {READINGS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+              </select>
+            </div>
+            <div>
+              <Label htmlFor="register-view">View</Label>
+              <select id="register-view" className={SELECT} value={view} onChange={(event) => setView(event.target.value)}>
+                {(views.length ? views : [{ key: "master", title: "Master project chronology", reads: "", parameter: null }])
+                  .filter((entry) => entry.parameter !== "reference")
+                  .map((entry) => <option key={entry.key} value={entry.key}>{entry.title}</option>)}
+              </select>
+            </div>
+            <div>
+              <Label htmlFor="register-as-of">As it stood on (optional)</Label>
+              <Input id="register-as-of" type="date" max={today()} value={asOf} onChange={(event) => setAsOf(event.target.value)} />
+            </div>
+            <div>
+              <Label htmlFor="register-format">Export as</Label>
+              <div className="flex gap-2">
+                <select id="register-format" className={SELECT} value={format} onChange={(event) => setFormat(event.target.value as "xlsx" | "pdf" | "docx")}>
+                  {FORMATS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </select>
+                <Button type="button" variant="outline" onClick={() => void download()} disabled={exporting}>
+                  {exporting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />} Export
+                </Button>
+              </div>
+            </div>
+          </div>
+          <p role="status" data-testid="reading-note" className="text-sm text-muted-foreground">
+            <span className="font-medium text-foreground">{current.label} reading.</span> {current.note}
+            {past && " Shown as it stood on the chosen day: entries cannot be changed from this view."}
+          </p>
+        </CardHeader>
+        <CardContent>
+      {error && <p role="alert" className="pb-3 text-sm text-destructive">{error}</p>}
 
       {loading && !result ? (
-        <p className="flex items-center text-sm text-muted-foreground"><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Loading</p>
+        <p className="py-10 text-center text-sm text-muted-foreground">
+          <span className="inline-flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> Loading register…</span>
+        </p>
       ) : !result || result.total === 0 ? (
-        <p className="text-sm text-muted-foreground">
+        <p className="py-10 text-center text-sm text-muted-foreground">
           {reading === "live_working" ? "Nothing is in this view yet." : `Nothing in this view has reached the ${current.label.toLowerCase()} reading yet.`}
         </p>
       ) : (
@@ -468,9 +486,10 @@ const EventRegisterPage: React.FC = () => {
           <p className="text-sm text-muted-foreground">{result.total} in this view.</p>
           {groups.map((group) => (
             <section key={group.key} aria-label={group.label} className="space-y-2">
-              {grouped && <h2 className="text-lg font-semibold">{group.label} <span className="text-sm font-normal text-muted-foreground">({group.total})</span></h2>}
+              {grouped && <h2 className="text-base font-semibold">{group.label} <span className="text-sm font-normal text-muted-foreground">({group.total})</span></h2>}
               {group.items ? (
-                <Table>
+                <div className="overflow-x-auto" role="region" aria-label="Pending actions table" tabIndex={0}>
+                <Table className="min-w-[56rem]">
                   <TableHeader>
                     <TableRow>
                       <TableHead>What is open</TableHead><TableHead>Due</TableHead><TableHead>Date</TableHead>
@@ -490,6 +509,7 @@ const EventRegisterPage: React.FC = () => {
                     ))}
                   </TableBody>
                 </Table>
+                </div>
               ) : (
                 <ul className="space-y-2">{(group.events ?? []).map((event) => eventCard(event, group.key))}</ul>
               )}
@@ -497,13 +517,13 @@ const EventRegisterPage: React.FC = () => {
           ))}
           {(result.subsequently_discovered ?? []).length > 0 && (
             <section aria-label="Subsequently discovered" className="space-y-2">
-              <h2 className="text-lg font-semibold">Subsequently discovered</h2>
+              <h2 className="text-base font-semibold">Subsequently discovered</h2>
               <p className="text-sm text-muted-foreground">
                 Dated on or before the chosen day, but not in the system until later. Shown apart so the reading of that day stays as it was.
               </p>
               <ul className="space-y-2">
                 {(result.subsequently_discovered ?? []).map((item) => (
-                  <li key={item.development_id} className="rounded border p-3 text-sm">
+                  <li key={item.development_id} className="rounded-md border p-3 text-sm">
                     <span className="font-medium tabular-nums">{item.development_date ?? "Date not identified"}</span>{" "}
                     <Badge variant="neutral">Statement of {party(item.asserted_by)}</Badge>
                     <p className="mt-1">{item.summary}</p>
@@ -514,6 +534,8 @@ const EventRegisterPage: React.FC = () => {
           )}
         </div>
       )}
+        </CardContent>
+      </Card>
 
       <StepDialog step={step} onClose={() => setStep(null)} onDone={() => void refresh()} />
     </div>
