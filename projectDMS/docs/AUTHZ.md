@@ -820,7 +820,7 @@ phase writes.
 **Pilot tooling (Phase 10).** `python -m rbac_backend.scripts.event_register_pilot survey|queue|status|withdraw|restore`
 is an operator command run inside the backend container; it has no route and no screen. It works only for a
 project on the pilot list (`EVENT_REGISTER_SCOPES`), switches nothing on and starts no worker. `survey` and
-`status` read only. `queue` takes at most 500 letters into one named batch, by a named person with a reason, and
+`status` read only. `queue` takes at most 500 letters into one named batch, either the oldest or the ones named by document id (refused whole if one cannot be processed), by a named person with a reason, and
 queues dry runs unless `--write` is given. `withdraw` reports what it would do unless `--confirm` is given; it
 closes the batch's open runs and takes its developments, and the events left empty, out of every reading. It
 deletes nothing, leaves what a person reviewed unless `--include-reviewed` is given, and never touches another
