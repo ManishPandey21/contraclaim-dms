@@ -29,6 +29,7 @@ from .routers import (
     decision_documents,
     decision_findings,
     event_register,
+    event_register_reading,
     contract_master,
     contract_master_api,
     claims,
@@ -275,6 +276,7 @@ app.include_router(contract_precedence.router, prefix="/api", tags=["contract-pr
 app.include_router(decision_documents.router, prefix="/api", tags=["decision-documents"])
 app.include_router(decision_findings.router, prefix="/api", tags=["decision-findings"])
 app.include_router(event_register.router, prefix="/api", tags=["event-register"])
+app.include_router(event_register_reading.router, prefix="/api", tags=["event-register"])
 app.include_router(contract_master.router, prefix="/api", tags=["contract-master"])
 app.include_router(contract_master_api.router, prefix="/api", tags=["contract-master-v1"])
 app.include_router(key_dates.router, prefix="/api", tags=["key-dates"])
