@@ -23,7 +23,7 @@ from rbac_backend.tests.authority_band_graph import (
     falkor_unreachable,
 )
 from rbac_backend.tests.test_decision_documents import _db
-from rbac_backend.tests.test_event_register_graph import E1, E2, ISSUE, ON, _development, _event
+from rbac_backend.tests.test_event_register_graph import E1, E2, ISSUE, ON, _development, _event, _link
 
 pytestmark = pytest.mark.integration
 
@@ -147,3 +147,38 @@ async def test_a_decision_passage_refers_to_an_event_once_the_event_is_published
     # Nothing on the event says the passage decided it.
     event = _rows(falkor, "MATCH (e:ContractualEvent {event_code: 'EVT-KNP-000001'}) RETURN e")[0]
     assert "finding" not in str(event).lower() and "established" not in str(event).lower()
+
+
+async def test_links_to_claims_follow_the_register_and_a_reference_nobody_links_to_is_removed(falkor):
+    db = _seed(falkor)
+    db["claims"].rows = [{"_id": "claim-4", "organization_id": "org-A", "project_id": "proj-A", "claim_ref": "CL-04"}]
+    db["event_record_links"].rows = [_link("l1"), _link("l2", relation="supports_claim"),
+                                     _link("l3", event_uuid=E2, relation="relates_to")]
+    assert await reconcile_events(db, "org-A", "proj-A", [E1, E2], falkor=falkor, settings=ON) == "published"
+    assert await reconcile_events(db, "org-A", "proj-A", [E1, E2], falkor=falkor, settings=ON) == "published"
+
+    def linked():
+        return [(r["event"], r["link"], r["relation"], r["nature"], r["label"], r["layer"]) for r in _rows(
+            falkor, "MATCH (e:ContractualEvent)-[r:LINKED_TO]->(n:LinkedRecord) "
+                    "RETURN e.event_code AS event, r.link_id AS link, r.relation AS relation, r.nature AS nature, "
+                    "n.label AS label, r.graph_layer AS layer ORDER BY link")]
+
+    assert linked() == [
+        ("EVT-KNP-000001", "l1", "indicates_potential_cause_of_delay", "assessment", "CL-04", "event_register"),
+        ("EVT-KNP-000001", "l2", "supports_claim", "assessment", "CL-04", "event_register"),
+        ("EVT-KNP-000002", "l3", "relates_to", "assessment", "CL-04", "event_register")]
+    assert _rows(falkor, "MATCH (n:LinkedRecord) RETURN count(n) AS n")[0]["n"] == 1  # one reference, three links
+
+    # Two links are withdrawn: their edges go, the reference stays while the other event still links to it.
+    db["event_record_links"].rows[0]["state"] = "withdrawn"
+    db["event_record_links"].rows[1]["state"] = "withdrawn"
+    assert await reconcile_events(db, "org-A", "proj-A", [E1], falkor=falkor, settings=ON) == "published"
+    assert [row[1] for row in linked()] == ["l3"]
+    assert _rows(falkor, "MATCH (n:LinkedRecord) RETURN count(n) AS n")[0]["n"] == 1
+
+    # The last link is withdrawn: no edge, and the reference nobody links to is removed.
+    db["event_record_links"].rows[2]["state"] = "withdrawn"
+    assert await reconcile_events(db, "org-A", "proj-A", [E2], falkor=falkor, settings=ON) == "published"
+    assert linked() == []
+    assert _rows(falkor, "MATCH (n:LinkedRecord) RETURN count(n) AS n")[0]["n"] == 0
+    assert _rows(falkor, "MATCH (e:ContractualEvent) RETURN count(e) AS n")[0]["n"] == 2

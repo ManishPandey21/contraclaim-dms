@@ -897,14 +897,20 @@ Rules: `services/event_register/register_graph.py` and the layer fence in
 `services/graph_layers.py`. No route is added.
 
 - A fourth graph layer, `event_register`, owns the labels `ContractualEvent`,
-  `EventDevelopment` and `ContractualIssue` and the relationships `DEVELOPS`,
-  `CONCERNS` and `MERGED_INTO`. The fence at `FalkorGraphService._execute`
+  `EventDevelopment`, `ContractualIssue` and `LinkedRecord` and the
+  relationships `DEVELOPS`, `CONCERNS`, `MERGED_INTO` and `LINKED_TO`. The fence at `FalkorGraphService._execute`
   refuses a write of this layer that names anything of another layer, and the
   reverse.
 - It is a projection. MongoDB stays the authority; `reconcile_events` makes one
   event's part of the graph equal to its current records and never raises. A
   withdrawn, superseded or stale development is not published. A merged event
   keeps a node that points at the event it joined.
+- A claim or variation an event is linked to (`event_record_links`) is a
+  `LinkedRecord` reference node with a `LINKED_TO` edge from the event, one
+  edge per active link. The edge carries the link's relation in the register's
+  neutral vocabulary, its origin and review state, and `nature: assessment`.
+  A withdrawn or superseded link is no edge; the record's name is read from
+  the claim or variation of the same project when published.
 - Publishing needs `EVENT_REGISTER_ENABLED`, the project on
   `EVENT_REGISTER_SCOPES` and `EVENT_REGISTER_GRAPH` (off by default). There is
   no backfill: only events named to `reconcile_events` are published.

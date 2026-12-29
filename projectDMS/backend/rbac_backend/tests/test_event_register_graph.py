@@ -48,6 +48,12 @@ ISSUE = {**HERE, "issue_uuid": "i" * 32, "title": "Access to the Site", "issue_c
          "origin": "rule", "review_state": "unreviewed"}
 
 
+def _link(link_id: str, **extra: Any) -> Dict[str, Any]:
+    return {**HERE, "link_id": link_id, "event_uuid": E1, "target_type": "claim", "target_id": "claim-4",
+            "relation": "indicates_potential_cause_of_delay", "origin": "person", "proposed_by": "u1",
+            "basis_development_ids": ["d1"], "review_state": "reviewed", "state": "active", **extra}
+
+
 def _plan(event: Any, developments: List[Dict[str, Any]], **extra: Any):
     return plan_event(event, developments, [ISSUE], organization_id="org-A", project_id="proj-A", event_uuid=E1, **extra)
 
@@ -64,8 +70,8 @@ class _Graph:
 
 
 def test_the_layer_owns_its_own_labels_and_relationships_and_shares_none() -> None:
-    assert LAYER_NODE_LABELS[LAYER] == {"ContractualEvent", "EventDevelopment", "ContractualIssue"}
-    assert LAYER_RELATIONSHIPS[LAYER] == {"DEVELOPS", "CONCERNS", "MERGED_INTO"}
+    assert LAYER_NODE_LABELS[LAYER] == {"ContractualEvent", "EventDevelopment", "ContractualIssue", "LinkedRecord"}
+    assert LAYER_RELATIONSHIPS[LAYER] == {"DEVELOPS", "CONCERNS", "MERGED_INTO", "LINKED_TO"}
     for other in GraphLayer:
         if other is not LAYER:
             assert not LAYER_NODE_LABELS[LAYER] & LAYER_NODE_LABELS[other]
@@ -179,7 +185,7 @@ async def test_a_property_that_claims_truth_stops_the_publication(monkeypatch) -
 
     def leaking(*args: Any, **kwargs: Any):
         statements = real(*args, **kwargs)
-        statements[3][1]["props"]["established"] = True
+        next(params for _, params in statements if "props" in params)["props"]["established"] = True
         return statements
 
     monkeypatch.setattr(register_graph, "plan_event", leaking)
@@ -187,3 +193,44 @@ async def test_a_property_that_claims_truth_stops_the_publication(monkeypatch) -
     db["contractual_events"].rows = [_event()]
     assert await RegisterGraphService(db, graph, ON).reconcile_event("org-A", "proj-A", E1) == "failed"
     assert graph.calls == []
+
+
+def test_only_active_links_of_this_event_are_published_as_assessments_in_the_registers_neutral_words() -> None:
+    from rbac_backend.services.event_register.claim_service import RELATIONS
+
+    links = [_link("l1"), _link("l2", relation="supports_claim"), _link("l3", state="withdrawn"),
+             _link("l4", state="superseded"), _link("l5", event_uuid=E2),
+             _link("l6", target_type="variation", target_id="var-2", relation="indicates_potential_cause_of_variation")]
+    statements = _plan(_event(), [_development("d1")], record_links=links,
+                       record_labels={"claim:claim-4": "CL-04", "variation:var-2": "VO-02"})
+    edges = [params for cypher, params in statements if "LINKED_TO {link_id: $link}" in cypher]
+    assert [e["link"] for e in edges] == ["l1", "l2", "l6"]
+    for cypher, params in statements:
+        assert_layer_write(cypher, LAYER)
+    first = edges[0]["props"]
+    assert (first["relation"], first["nature"], first["origin"], first["review_state"]) == (
+        "indicates_potential_cause_of_delay", "assessment", "person", "reviewed")
+    assert first["basis_development_ids"] == ["d1"] and not FORBIDDEN_PROPERTIES & set(first)
+    assert {e["props"]["relation"] for e in edges} <= set(RELATIONS)
+    # The register's vocabulary has no word that decides the matter.
+    assert not [r for r in RELATIONS if any(w in r for w in ("cause", "establish", "entitle", "breach"))
+                and "potential" not in r]
+    records = {params["props"]["target_id"]: params["props"]["label"] for cypher, params in statements
+               if cypher.startswith("MERGE (n:LinkedRecord")}
+    assert records == {"claim-4": "CL-04", "var-2": "VO-02"}
+    # A merged event carries no links of its own: they were moved to the event it joined.
+    merged = _plan(_event(state="merged", merged_into_event_uuid=E2), [], record_links=links, merged_into_exists=True)
+    assert not [c for c, _ in merged if "LINKED_TO {link_id" in c]
+
+
+async def test_a_linked_records_name_is_read_from_the_record_of_this_project_only() -> None:
+    db, graph = _db(), _Graph()
+    db["contractual_events"].rows = [_event()]
+    db["event_record_links"].rows = [_link("l1"), _link("l2", target_id="claim-x", relation="relates_to"),
+                                     _link("l3", state="withdrawn", target_id="claim-9")]
+    db["claims"].rows = [{"_id": "claim-4", **HERE, "claim_ref": "CL-04"},
+                         {"_id": "claim-x", "organization_id": "org-B", "project_id": "proj-B", "claim_ref": "CL-99"}]
+    assert await reconcile_events(db, "org-A", "proj-A", [E1], falkor=graph, settings=ON) == "published"
+    records = {p["props"]["target_id"]: p["props"]["label"] for c, p, _ in graph.calls
+               if c.startswith("MERGE (n:LinkedRecord")}
+    assert records == {"claim-4": "CL-04", "claim-x": None}  # never the name of another project's record
