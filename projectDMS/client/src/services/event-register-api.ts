@@ -181,3 +181,68 @@ export const exportRegister = async (params: { format: "xlsx" | "docx" | "pdf"; 
   const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? `event-register.${params.format}`;
   return { blob: response.data as Blob, filename };
 };
+
+// --------------------------------------------------------------------------- //
+// Potential Claims Register: the represented party's own assessments.
+// --------------------------------------------------------------------------- //
+
+export interface Exposure {
+  value: number;
+  unit: string;
+  note?: string | null;
+  stated_by?: PartyRef | null;
+  entered_by?: string | null;
+}
+
+export interface PotentialClaim {
+  potential_claim_uuid: string;
+  title: string;
+  perspective: "contractor_claim" | "employer_counterclaim";
+  event_uuids: string[];
+  potential_time_exposure: Exposure[];
+  potential_cost_exposure: Exposure[];
+  supporting_development_ids: string[];
+  contrary_development_ids: string[];
+  evidence_gaps: string[];
+  recommended_actions: string[];
+  linked_claim_id?: string | null;
+  assessed_by?: string | null;
+  review_state: ReviewState;
+  reviewed_by?: string | null;
+  revision: number;
+  prepared_under_current_record: boolean;
+  what_this_is: string;
+}
+
+export interface PotentialClaimList {
+  represented_party_recorded: boolean;
+  represented_party?: string;
+  notice?: string;
+  prepared_under_an_earlier_record?: number;
+  items: PotentialClaim[];
+  total: number;
+}
+
+export interface PotentialClaimInput {
+  title?: string;
+  event_references?: string[];
+  potential_time_exposure?: { value: number; unit: string; note?: string | null }[];
+  potential_cost_exposure?: { value: number; unit: string; note?: string | null }[];
+  evidence_gaps?: string[];
+  recommended_actions?: string[];
+}
+
+const potential = (id: string) => `${base}/potential-claims/${encodeURIComponent(id)}`;
+
+export const listPotentialClaims = (includeEarlier = false) =>
+  one<PotentialClaimList>(api.get(`${base}/potential-claims`, { params: { include_earlier: includeEarlier } }));
+export const createPotentialClaim = (input: PotentialClaimInput & { title: string }) =>
+  one<PotentialClaim>(api.post(`${base}/potential-claims`, input));
+export const changePotentialClaim = (id: string, input: PotentialClaimInput & { reason: string }) =>
+  one<PotentialClaim>(api.post(`${potential(id)}/change`, input));
+export const reviewPotentialClaim = (id: string, note: string | null) =>
+  one<PotentialClaim>(api.post(`${potential(id)}/review`, { note }));
+export const withdrawPotentialClaim = (id: string, reason: string) =>
+  one<PotentialClaim>(api.post(`${potential(id)}/withdraw`, { reason }));
+export const linkSubmittedClaim = (id: string, claimId: string, reason: string) =>
+  one<PotentialClaim>(api.post(`${potential(id)}/link-claim`, { claim_id: claimId, reason }));

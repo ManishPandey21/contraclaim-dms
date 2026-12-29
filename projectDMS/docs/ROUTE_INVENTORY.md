@@ -28,6 +28,7 @@ The guard test `client/src/config/__tests__/routeInventory.test.ts` fails when a
 | `/decision-documents` | DecisionDocumentsPage | `dms.document.view` | Yes (`dms.document.view`) | Decision documents and their passages; every step is decided by the server from the role that may classify that kind of decision. |
 | `/letter-statements` | LetterStatementsPage | `dms.chronology.view` | No | Statements read from letters and the project's party roles (event register, Phase 2). Not in the sidebar while the register is switched off; every step is decided by the server. |
 | `/event-register` | EventRegisterPage | `dms.chronology.view` | No | The Master Contractual Event Register through its three readings and thirteen views, the review steps, links to claims and variations, and export (event register, Phases 4 to 7). Not in the sidebar while the register is switched off; every step is decided by the server. |
+| `/potential-claims` | PotentialClaimsPage | `dms.claim.view` | No | The Potential Claims Register: assessments prepared for the represented party (event register, Phase 5). Read under the claims permission, not the chronology one; shown only once the project records the represented party. Not in the sidebar while the register is switched off; every step is decided by the server. |
 | `/tags` | TagsPage | `tags:read` | No | |
 | `/profile` | ProfilePage | Open | Footer | |
 | `/users` | UsersPage | `users:read` | Yes | |

@@ -36,10 +36,10 @@ Gate 3's execution plan; it is not a licence to ship a page with no error state.
 ## Counts
 
 - Source: `client/src/routes.tsx`
-- Routes: **103**
-- Authenticated routes: **96**
-- Routes owing an empty state: **67**
-- Routes owing a loading state: **96**
+- Routes: **104**
+- Authenticated routes: **97**
+- Routes owing an empty state: **68**
+- Routes owing a loading state: **97**
 
 ## The inventory
 
@@ -130,6 +130,7 @@ Gate 3's execution plan; it is not a licence to ship a page with no error state.
 | `/parties` | GET | yes | `PartiesInvolvedPage` | yes | yes | MISSING - no fault-injection coverage yet |
 | `/permissions` | GET | yes | `PermissionsPage` | yes | yes | `client/src/pages/__tests__/PermissionsPage.permission-catalog.test.ts` |
 | `/plan-settings` | GET | yes | `PlanSettingsPage` | no | yes | MISSING - no fault-injection coverage yet |
+| `/potential-claims` | GET | yes | `PotentialClaimsPage` | yes | yes | `client/src/pages/__tests__/PotentialClaimsPage.test.tsx` |
 | `/profile` | GET | yes | `ProfilePage` | no | yes | MISSING - no fault-injection coverage yet |
 | `/programme-milestones/:id` | GET | yes | `ProgrammeMilestoneDetailPage` | no | yes | `client/src/pages/__tests__/ProgrammeMilestoneDetailPage.test.tsx` |
 | `/projects` | GET | yes | `ProjectsPage` | yes | yes | `client/src/pages/__tests__/ProjectsPage.organization-filter.test.tsx` |
