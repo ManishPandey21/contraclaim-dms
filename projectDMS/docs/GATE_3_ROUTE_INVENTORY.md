@@ -36,10 +36,10 @@ Gate 3's execution plan; it is not a licence to ship a page with no error state.
 ## Counts
 
 - Source: `client/src/routes.tsx`
-- Routes: **102**
-- Authenticated routes: **95**
-- Routes owing an empty state: **66**
-- Routes owing a loading state: **95**
+- Routes: **103**
+- Authenticated routes: **96**
+- Routes owing an empty state: **67**
+- Routes owing a loading state: **96**
 
 ## The inventory
 
@@ -96,6 +96,7 @@ Gate 3's execution plan; it is not a licence to ship a page with no error state.
 | `/documentsearch` | GET | yes | `EnhancedDocumentsPage` | yes | yes | MISSING - no fault-injection coverage yet |
 | `/documentviewer/:id` | GET | yes | `DocumentViewerPage` | no | yes | MISSING - no fault-injection coverage yet |
 | `/email-groups` | GET | yes | `EmailGroupsPage` | yes | yes | MISSING - no fault-injection coverage yet |
+| `/event-register` | GET | yes | `EventRegisterPage` | yes | yes | `client/src/pages/__tests__/EventRegisterPage.test.tsx` |
 | `/extraction-reviews` | GET | yes | `ExtractionReviewQueuePage` | yes | yes | `client/src/pages/__tests__/ExtractionReviewQueuePage.test.tsx` |
 | `/folders` | GET | yes | `FolderStructurePage` | yes | yes | MISSING - no fault-injection coverage yet |
 | `/health` | GET | yes | `HealthPage` | no | yes | MISSING - no fault-injection coverage yet |

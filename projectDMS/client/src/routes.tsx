@@ -15,6 +15,7 @@ const DocumentsPage = lazyWithRetry(() => import("./pages/DocumentsPage"));
 const ExtractionReviewQueuePage = lazyWithRetry(() => import("./pages/ExtractionReviewQueuePage"));
 const DecisionDocumentsPage = lazyWithRetry(() => import("./pages/DecisionDocumentsPage"));
 const LetterStatementsPage = lazyWithRetry(() => import("./pages/LetterStatementsPage"));
+const EventRegisterPage = lazyWithRetry(() => import("./pages/EventRegisterPage"));
 const EnhancedDocumentsPage = lazyWithRetry(
   () => import("./pages/EnhancedDocumentsPage"),
 );
@@ -392,6 +393,14 @@ const AppRoutes = () => (
           element={
             <RoleGuard path="/contracts/timeline" fallback="/overview">
               <ContractTimelinePage />
+            </RoleGuard>
+          }
+        />
+        <Route
+          path="event-register"
+          element={
+            <RoleGuard path="/event-register" fallback="/overview">
+              <EventRegisterPage />
             </RoleGuard>
           }
         />

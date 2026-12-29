@@ -3,18 +3,11 @@ import { Loader2, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { StepDialog } from "@/components/event-register/StepDialog";
+import { NOTE, REASON, SELECT, type Option, type Step } from "@/components/event-register/steps";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Textarea } from "@/components/ui/textarea";
 import { requestErrorText } from "@/services/active-scope";
 import { listDocuments, type DocumentItem } from "@/services/documents-api";
 import {
@@ -45,8 +38,6 @@ import {
  * matches the page of the letter. There is no control here, and no field on the
  * server, that says a statement is true or established.
  */
-
-type Option<T extends string = string> = { value: T; label: string };
 
 const ROLES: Option<PartyRole>[] = [
   { value: "employer", label: "Employer" },
@@ -83,7 +74,6 @@ const FLAGS: Record<string, string> = {
   party_role_changed: "The party's role changed after this was checked",
   page_needs_review: "The page text needs review",
 };
-const SELECT = "h-9 w-full rounded-md border border-input bg-background px-3 text-sm";
 
 const label = <T extends string>(options: Option<T>[], value?: string | null) =>
   options.find((option) => option.value === value)?.label ?? value ?? "";
@@ -96,79 +86,6 @@ const letterName = (item: DocumentItem) => item.letterNo || item.subject || item
 const switchedOff = (error: unknown) =>
   (error as { response?: { status?: number } })?.response?.status === 404 &&
   /not switched on/i.test(requestErrorText(error, ""));
-
-type Field = { name: string; label: string; kind?: "text" | "textarea" | "select"; options?: Option[]; initial?: string; optional?: boolean };
-type Step = { title: string; description: string; confirm: string; done: string; fields: Field[]; run: (values: Record<string, string>) => Promise<unknown> };
-
-const REASON: Field = { name: "reason", label: "Reason (at least 10 characters)", kind: "textarea" };
-const NOTE: Field = { name: "note", label: "Note (optional)", kind: "textarea", optional: true };
-
-const StepDialog: React.FC<{ step: Step | null; onClose: () => void; onDone: () => void }> = ({ step, onClose, onDone }) => {
-  const [values, setValues] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    setValues(Object.fromEntries((step?.fields ?? []).map((field) => [field.name, field.initial ?? ""])));
-    setError(null);
-  }, [step]);
-
-  if (!step) return null;
-  const missing = step.fields.some((field) => !field.optional && !(values[field.name] ?? "").trim());
-  const submit = async () => {
-    setBusy(true);
-    setError(null);
-    try {
-      await step.run(values);
-      toast.success(step.done);
-      onDone();
-      onClose();
-    } catch (err) {
-      // Shown as the server gave it: a refusal says who may take the step.
-      setError(requestErrorText(err, "The step could not be completed.", "statement"));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
-      <DialogContent className="max-h-[90vh] max-w-xl overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>{step.title}</DialogTitle>
-          <DialogDescription>{step.description}</DialogDescription>
-        </DialogHeader>
-        <div className="space-y-3">
-          {step.fields.map((field) => {
-            const id = `step-${field.name}`;
-            const change = (value: string) => setValues((current) => ({ ...current, [field.name]: value }));
-            return (
-              <div key={field.name} className="space-y-1">
-                <Label htmlFor={id}>{field.label}</Label>
-                {field.kind === "textarea" ? (
-                  <Textarea id={id} value={values[field.name] ?? ""} onChange={(event) => change(event.target.value)} />
-                ) : field.kind === "select" ? (
-                  <select id={id} className={SELECT} value={values[field.name] ?? ""} onChange={(event) => change(event.target.value)}>
-                    <option value="">Choose</option>
-                    {(field.options ?? []).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                  </select>
-                ) : (
-                  <Input id={id} value={values[field.name] ?? ""} onChange={(event) => change(event.target.value)} />
-                )}
-              </div>
-            );
-          })}
-          {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
-          <Button onClick={() => void submit()} disabled={busy || missing}>
-            {busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />} {step.confirm}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-};
 
 const LetterStatementsPage: React.FC = () => {
   const [off, setOff] = useState(false);
