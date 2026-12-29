@@ -438,7 +438,7 @@ const EventRegisterPage: React.FC = () => {
           <Input id="register-as-of" type="date" className="w-44" max={today()} value={asOf} onChange={(event) => setAsOf(event.target.value)} />
         </div>
         <div className="space-y-1">
-          <Label htmlFor="register-format">Export this reading as</Label>
+          <Label htmlFor="register-format">Export as</Label>
           <div className="flex gap-2">
             <select id="register-format" className={SELECT} value={format} onChange={(event) => setFormat(event.target.value as "xlsx" | "pdf" | "docx")}>
               {FORMATS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
