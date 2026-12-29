@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Loader2, Plus, RefreshCw } from "lucide-react";
+import { ClipboardList, Info, Loader2, PlusCircle, RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
 import { StepDialog } from "@/components/event-register/StepDialog";
 import { NOTE, REASON, type Field, type Step } from "@/components/event-register/steps";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { requestErrorText } from "@/services/active-scope";
 import {
   changePotentialClaim,
@@ -136,60 +137,83 @@ const PotentialClaimsPage: React.FC = () => {
     return out;
   };
 
-  const heading = <h1 className="text-2xl font-semibold">Potential Claims Register</h1>;
+  const heading = (
+    <div className="flex items-center gap-2">
+      <ClipboardList className="h-6 w-6 shrink-0 text-blue-600" aria-hidden="true" />
+      <div>
+        <h1 className="text-xl font-bold sm:text-2xl">Potential Claims Register</h1>
+        <p className="text-sm text-muted-foreground">
+          Assessments prepared for the party this organisation represents on the project.
+        </p>
+      </div>
+    </div>
+  );
   if (off) {
     return (
-      <div className="space-y-3 p-6">
+      <div className="container mx-auto space-y-6 p-4 sm:p-6">
         {heading}
-        <p role="status" className="max-w-2xl rounded-md border bg-muted p-4 text-sm">The event register is not switched on for this project.</p>
+        <div role="status" className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+          <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>The event register is not switched on for this project.</span>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="space-y-6 p-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="max-w-3xl">
-          {heading}
-          <p className="text-sm text-muted-foreground">
-            Assessments prepared for the party this organisation represents on the project. They are that party's own
-            working papers: they appear in no shared chronology, export or search, and are not submitted, determined,
-            settled or adjudicated claims.
-          </p>
-          <p className="mt-1 text-sm"><Link className="underline" to="/event-register">Event register</Link></p>
-        </div>
-        <div className="flex gap-2">
-          <Button variant="outline" size="sm" onClick={() => void refresh()} disabled={loading}>
-            <RefreshCw className="mr-2 h-4 w-4" /> Refresh
+    <div className="container mx-auto space-y-6 p-4 sm:p-6">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        {heading}
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="outline" onClick={() => void refresh()} disabled={loading}>
+            {loading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />} Refresh
           </Button>
           {list?.represented_party_recorded && (
-            <Button size="sm" onClick={() => setStep(create)}><Plus className="mr-2 h-4 w-4" /> Prepare a potential claim</Button>
+            <Button type="button" onClick={() => setStep(create)}><PlusCircle className="mr-2 h-4 w-4" /> Prepare a potential claim</Button>
           )}
         </div>
       </div>
 
-      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      <div role="note" className="flex items-start gap-2 rounded-md border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
+        <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+        <span>
+          These are that party's own working papers: they appear in no shared chronology, export or search, and are not
+          submitted, determined, settled or adjudicated claims.{" "}
+          <Link className="underline" to="/event-register">Event register</Link>
+        </span>
+      </div>
 
-      {loading && !list ? (
-        <p className="flex items-center text-sm text-muted-foreground"><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Loading</p>
-      ) : list && !list.represented_party_recorded ? (
-        <p role="status" className="max-w-2xl rounded-md border bg-muted p-4 text-sm">
-          The project does not yet record which party this organisation represents. An administrator records that on the
-          project; until then no potential claim can be prepared or read.
-        </p>
-      ) : list ? (
-        <>
-          <p role="status" data-testid="register-notice" className="max-w-3xl rounded-md border bg-muted p-3 text-sm">
-            Prepared for the <span className="font-medium">{list.represented_party}</span>. {list.notice}
-          </p>
-          {(list.prepared_under_an_earlier_record ?? 0) > 0 && (
+      <Card>
+        <CardHeader className="flex-col items-stretch justify-start space-y-3">
+          <CardTitle className="text-base">Register</CardTitle>
+          {list?.represented_party_recorded && (
+            <p role="status" data-testid="register-notice" className="text-sm text-muted-foreground">
+              Prepared for the <span className="font-medium text-foreground">{list.represented_party}</span>. {list.notice}
+            </p>
+          )}
+          {list?.represented_party_recorded && (list.prepared_under_an_earlier_record ?? 0) > 0 && (
             <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={earlier} onChange={(event) => setEarlier(event.target.checked)} />
               Also show {list.prepared_under_an_earlier_record} prepared while the organisation represented a different party (read only)
             </label>
           )}
+        </CardHeader>
+        <CardContent>
+      {error && <p role="alert" className="pb-3 text-sm text-destructive">{error}</p>}
+
+      {loading && !list ? (
+        <p className="py-10 text-center text-sm text-muted-foreground">
+          <span className="inline-flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> Loading register…</span>
+        </p>
+      ) : list && !list.represented_party_recorded ? (
+        <p role="status" className="py-10 text-center text-sm text-muted-foreground">
+          The project does not yet record which party this organisation represents. An administrator records that on the
+          project; until then no potential claim can be prepared or read.
+        </p>
+      ) : list ? (
+        <>
           {list.items.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No potential claim has been prepared yet.</p>
+            <p className="py-10 text-center text-sm text-muted-foreground">No potential claim has been prepared yet.</p>
           ) : (
             <ul className="space-y-3">
               {list.items.map((item) => (
@@ -219,7 +243,7 @@ const PotentialClaimsPage: React.FC = () => {
                   )}
                   <div className="mt-2 flex flex-wrap gap-2">
                     {steps(item).map((entry) => (
-                      <Button key={entry.label} size="sm" variant="outline" onClick={() => setStep(entry.step)}>{entry.label}</Button>
+                      <Button key={entry.label} size="sm" variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal text-left" onClick={() => setStep(entry.step)}>{entry.label}</Button>
                     ))}
                   </div>
                 </li>
@@ -228,6 +252,8 @@ const PotentialClaimsPage: React.FC = () => {
           )}
         </>
       ) : null}
+        </CardContent>
+      </Card>
 
       <StepDialog step={step} onClose={() => setStep(null)} onDone={() => void refresh()} />
     </div>
