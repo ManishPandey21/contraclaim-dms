@@ -787,7 +787,7 @@ be read: every route answers 404 for a project that is not listed. The list is
 consulted after the permission check, so an account without
 `dms.chronology.view` still gets 403 and learns nothing about the list. Runs are
 queued by the upload and metadata-correction paths and carried out by a worker
-that starts only where `START_EVENT_REGISTER_WORKERS` is set; neither does
+that starts only where `START_EVENT_REGISTER_WORKERS` is set (in production, offered to `contract-worker` only); neither does
 anything for a project that is not listed. The statement routes of Phase 2 follow the same list: a project outside it has no statements to read or review, and statements are taken, by a person or by a queued run, only for a project that is switched on and listed.
 
 Every route is a read, is held to the organisation and project selected in the
