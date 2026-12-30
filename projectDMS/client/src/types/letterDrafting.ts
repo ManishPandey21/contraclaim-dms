@@ -273,6 +273,8 @@ export interface DraftRunResponse {
   revision_action?: RevisionAction;
   probing_questions?: ProbingQuestion[];
   user_directions?: UserDirectionAnswer[];
+  /** Answers from an earlier run to the same questions, offered for confirmation. */
+  earlier_directions?: UserDirectionAnswer[];
   legal_risk_report?: LegalRiskReport;
   locked_paragraphs?: string[];
   frozen_sections?: FrozenDraftSection[];

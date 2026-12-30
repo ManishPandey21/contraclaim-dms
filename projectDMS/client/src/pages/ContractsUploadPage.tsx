@@ -913,9 +913,11 @@ const [projId, setProjId] = useState<string>(
         <CardHeader>
           <div className="flex items-center justify-between w-full">
             <div>
-              <CardTitle>Previously Uploaded</CardTitle>
+              <CardTitle>Contract Document Library</CardTitle>
               <CardDescription>
-                Recent uploads for the selected organization and project
+                Contract documents uploaded for the selected organization and
+                project. They are listed here and on the contract screens, not
+                in the Letters Library.
               </CardDescription>
             </div>
             <div className="ml-auto">

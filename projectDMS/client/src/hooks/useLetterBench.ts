@@ -68,6 +68,8 @@ export function useBenchAvailability() {
   return {
     enabled: !CLIENT_FLAG_OFF && Boolean(query.data?.enabled),
     isLoading: !CLIENT_FLAG_OFF && query.isLoading,
+    /** The Bench would be on for this user once an organisation is selected. */
+    needsOrganization: !CLIENT_FLAG_OFF && !organizationId && Boolean(query.data?.select_organization),
   };
 }
 

@@ -102,6 +102,11 @@ def _condition(value: Any, condition: Any) -> bool:
                 return False
         elif operator == "$options":
             continue
+        elif operator == "$not":
+            # As in Mongo: matches when the inner expression does not, which
+            # includes a document that lacks the field.
+            if _condition(value, expected):
+                return False
         else:
             raise NotImplementedError(f"fake Mongo does not implement {operator}")
     return True
@@ -1252,7 +1257,7 @@ async def test_timeline_mapping_is_deterministic_and_updates_in_place() -> None:
     assert events[delay["id"]]["metadata"]["delay_responsibility"] == "employer"
     assert events[hindrance["id"]]["metadata"]["register_event_type"] == "hindrance"
     relations = {row["target_id"]: row["relation_type"] for row in db.event_links.docs}
-    assert relations[delay["id"]] == "causes_delay"
+    assert relations[delay["id"]] == "indicates_potential_cause_of_delay"
     assert relations[hindrance["id"]] == "affects"
     assert relations[constraint["id"]] == "affects"
 

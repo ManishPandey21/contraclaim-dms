@@ -53,6 +53,18 @@ from ..services.storage_settings_service import StorageSettingsService
 from ..services.s3_service import S3Service
 from ..services.storage_key_builder import StorageKeyBuilder
 from ..services.file_object_service import FileObjectService
+from ..services.decision_documents import (
+    DecisionDocumentService,
+    declaration_from_upload,
+    declare_uploaded_document,
+)
+from .decision_documents import _ERRORS as DECISION_ERRORS
+from .decision_documents import _http_error as decision_http_error
+from ..services.contract_source import (
+    GeneralWorkflowContractTypeRefused,
+    is_contract_upload_type,
+    refuse_contract_type_in_general_workflow,
+)
 from ..services.child_document_service import (
     CHILD_LETTER_IDENTITY_FIELDS,
     ChildDocumentService,
@@ -743,6 +755,9 @@ class DocumentController:
                 # Phase 8: a child's vectors serve retrieval over evidence;
                 # the Document Library search lists top-level documents only.
                 continue
+            if is_contract_upload_type(getattr(document, "uploadType", None)):
+                # A contract upload is searched through the contract library.
+                continue
             await self.policy_service.authorize_document(
                 current_user, Permissions.DOCUMENT_VIEW, document
             )
@@ -830,6 +845,10 @@ class DocumentController:
             # sniffed.
             if not file.filename:
                 raise DocumentError("Missing required fields", status.HTTP_400_BAD_REQUEST)
+            try:
+                refuse_contract_type_in_general_workflow(requested=upload_type, creating=True)
+            except GeneralWorkflowContractTypeRefused as exc:
+                raise DocumentError(str(exc), status.HTTP_422_UNPROCESSABLE_ENTITY) from exc
 
             max_size = max(1, int(settings.GENERAL_UPLOAD_MAX_FILE_SIZE_MB)) * 1024 * 1024
             async with upload_concurrency_limiter.slot(
@@ -1903,12 +1922,21 @@ async def controller_list_documents(
             authorized_query["project_id"] = {"$in": [authorized_query["project_id"], "", None]}
 
         documents, total_count = await self.document_service.list_documents(
-            authorized_query, pagination
+            authorized_query,
+            pagination,
+            # The link picker offers every linkable Document, contract volumes
+            # included; the Document Library never lists a contract upload.
+            include_contract_uploads=bool(filters.get("linkable_only")),
+            index_only=bool(filters.get("index_only")),
         )
 
         enriched_documents: List[Document] = []
         for doc in documents:
             if not doc:
+                continue
+            if filters.get("index_only"):
+                # The index view shows no project or tag names: no lookups per row.
+                enriched_documents.append(doc)
                 continue
             try:
                 enriched_documents.append(
@@ -1969,6 +1997,13 @@ async def controller_update_document(
         update_payload = validated_update.model_dump(
             exclude_unset=True, exclude_none=True
         )
+        try:
+            refuse_contract_type_in_general_workflow(
+                stored=getattr(document, "uploadType", None),
+                requested=update_payload.get("uploadType"),
+            )
+        except GeneralWorkflowContractTypeRefused as exc:
+            raise DocumentError(str(exc), status.HTTP_422_UNPROCESSABLE_ENTITY) from exc
         if is_child_document(document) and any(
             update_payload.get(field) for field in CHILD_LETTER_IDENTITY_FIELDS
         ):
@@ -2893,13 +2928,29 @@ async def create_document(
     doc_status: Optional[str] = Form("draft"),
     ocrEnabled: str = Form("1"),
     compressionEnabled: str = Form("0"),
+    # Declared only when the file is an award, judgment, order, binding
+    # settlement or Engineer's determination. See services/decision_documents.
+    decisionKind: Optional[str] = Form(None),
+    decisionAuthority: Optional[str] = Form(None),
+    decisionReference: Optional[str] = Form(None),
+    decisionParties: Optional[List[str]] = Form(None),
+    decisionDate: Optional[str] = Form(None),
+    decisionReason: Optional[str] = Form(None),
+    decisionFinality: Optional[str] = Form(None),
+    decisionBinding: Optional[str] = Form(None),
 
     controller: DocumentController = Depends(get_document_controller),
     current_user: CurrentUser = Depends(get_current_user),
     policy: PolicyService = Depends(get_policy_service),
     selection: ActiveScope = Depends(active_scope),
 ):
-    """Create a new document."""
+    """Create a new document.
+
+    A file declared as a decision document is refused before it is stored when
+    the uploader's role may not classify that kind or its particulars are
+    incomplete. Declaring establishes nothing: the classification is recorded
+    unverified and waits for a different person to verify the source.
+    """
     # The form's project must BE the selection: refused, never rewritten.
     await selection.require_project(project_id, organization_id)
     await policy.authorize(
@@ -2910,7 +2961,25 @@ async def create_document(
         organization_id=organization_id,
         project_id=project_id,
     )
-    return await controller.create_document(
+    decisions = DecisionDocumentService(db=await get_database(), policy_service=policy)
+    try:
+        declaration = declaration_from_upload(
+            kind=decisionKind,
+            authority=decisionAuthority,
+            reference=decisionReference,
+            parties=decisionParties,
+            decision_date=decisionDate,
+            reason=decisionReason,
+            finality=decisionFinality,
+            binding=decisionBinding,
+        )
+        if declaration is not None:
+            await decisions.check_declaration(
+                current_user, org_id=organization_id, project_id=project_id, **declaration
+            )
+    except DECISION_ERRORS as exc:
+        raise decision_http_error(exc) from exc
+    document = await controller.create_document(
         background_tasks=background_tasks,
         file=file,
         organization_id=organization_id,
@@ -2930,6 +2999,16 @@ async def create_document(
         ocr_enabled=ocrEnabled.lower() in ("true", "1", "t", "y", "yes"),
         compression_enabled=compressionEnabled.lower() in ("true", "1", "t", "y", "yes"),
     )
+    if declaration is not None:
+        document.decision_declaration = await declare_uploaded_document(
+            decisions,
+            current_user,
+            org_id=organization_id,
+            project_id=project_id,
+            document_id=str(document.id),
+            declaration=declaration,
+        )
+    return document
 
 
 @router.get("/documents/{id}", response_model=Document)
@@ -3231,11 +3310,15 @@ async def list_documents(
     limit: int = Query(100, ge=1, le=1000),
     sort_by: Optional[DocumentListSortField] = Query(None),
     sort_order: Literal["asc", "desc"] = Query("desc"),
+    view: Literal["full", "index"] = Query("full"),
     controller: DocumentController = Depends(get_document_controller),
     current_user: CurrentUser = Depends(get_current_user),
     selection: ActiveScope = Depends(active_scope),
 ):
     """List documents with filtering and pagination.
+
+    ``view=index`` returns the same rows without each letter's text, summary and
+    extraction detail, for screens that show only name, type, date and size.
 
     Search, every filter and ``sort_by`` run in the query before ``skip``/``limit``,
     so ``total`` counts the filtered set. Without ``sort_by`` the order is newest
@@ -3263,6 +3346,7 @@ async def list_documents(
         "letterNo": letterNo,
         "subject": subject,
         "linkable_only": request.url.path.rstrip("/").endswith("/document-search"),
+        "index_only": view == "index",
         "include_organization_level": selection.has_project
         and bool(roles & {"orgadmin", "orguser", "superadmin"}),
     }
@@ -3347,6 +3431,13 @@ async def update_document_summary_metadata(
         organization_id=existing.organization_id,
         project_id=existing.project_id,
         metadata={"updated_fields": sorted(update_fields.keys())},
+    )
+    # The correction reaches the event register as a queued run; a no-op
+    # unless the register is switched on for this project.
+    from ..services.event_register.triggers import queue_run_for_document
+
+    await queue_run_for_document(
+        await controller.document_service._get_db(), id, trigger="metadata_correction"
     )
     await _set_document_revision_headers(response, controller, id)
     return await controller.document_service.enrich_document(updated_document)

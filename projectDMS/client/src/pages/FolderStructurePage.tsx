@@ -368,7 +368,11 @@ const FolderStructurePage: React.FC = () => {
     setLoadingDocuments(true);
     try {
       const all: DocumentItem[] = [];
-      const limit = 1000;
+      // The tree shows name, type, date and size only. "index" asks the server to
+      // leave each letter's text out; a full record carries megabytes of it across
+      // a project, which timed this page out. Smaller pages and a longer wait keep
+      // it loading against a server that does not know the view yet.
+      const limit = 200;
       let skip = 0;
       let total = 0;
 
@@ -377,9 +381,11 @@ const FolderStructurePage: React.FC = () => {
           params: {
             organization_id: selectedOrgId || undefined,
             project_id: selectedProjId,
+            view: "index",
             skip,
             limit,
           },
+          timeout: 60000,
         });
         const batch = (data?.documents || []) as DocumentItem[];
         total = Number(data?.total || batch.length);

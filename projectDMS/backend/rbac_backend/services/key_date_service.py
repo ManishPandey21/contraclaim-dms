@@ -948,49 +948,172 @@ class KeyDateService:
 
 # --- notification rules + scan (background job) ---------------------------
 
-# Days-before thresholds at which an approaching-deadline reminder fires.
-NOTIFY_THRESHOLDS = (30, 15, 10, 1, 0)
+# The reminder schedule for one key date, as days relative to the date in force
+# (negative: before). There are seven stages and nothing after the last one:
+#
+#   T-60, T-30, T-15, T-0   the date is approaching / is today
+#   T+15                    the date has passed and is not achieved
+#   T+30                    the same, and asks the recipient to initiate or
+#                           confirm an Extension of Time (EOT)
+#   T+60                    EOT check: one final reminder, only when no EOT is
+#                           pending. Whatever the outcome, nothing follows.
+#
+# A stage fires only on its own day. A scan that does not run that day does not
+# catch up later, so a deploy or an outage never releases a burst of old mail.
+REMINDER_DAYS_BEFORE = (60, 30, 15, 0)
+REMINDER_DAYS_AFTER = (15, 30, 60)
+TAG_EOT_REQUEST = "T+30"
+TAG_EOT_CHECK = "T+60"
+
+# Kept for importers of the old name: the days-before thresholds.
+NOTIFY_THRESHOLDS = REMINDER_DAYS_BEFORE
+
+_PENDING_EOT_STATUSES = frozenset({EOTStatus.SUBMITTED.value, EOTStatus.UNDER_REVIEW.value})
+
+
+def reminder_tag(days: int) -> Optional[str]:
+    """The stage for a key date ``days`` away (negative: past), or None."""
+    if days >= 0:
+        return f"T-{days}" if days in REMINDER_DAYS_BEFORE else None
+    return f"T+{-days}" if -days in REMINDER_DAYS_AFTER else None
+
+
+REMINDER_TAGS = frozenset(
+    tag
+    for tag in (
+        *(reminder_tag(d) for d in REMINDER_DAYS_BEFORE),
+        *(reminder_tag(-d) for d in REMINDER_DAYS_AFTER),
+    )
+    if tag
+)
+
+
+def milestone_eot_pending(milestone: Dict[str, Any]) -> bool:
+    """An EOT is submitted or under review on the milestone itself.
+
+    An approved EOT does not count: its extension is already inside the date in
+    force, so a date that is 60 days past it has no EOT of its own. Draft,
+    rejected and withdrawn applications are not an EOT in process either.
+    """
+    return str(milestone.get("eot_status") or "") in _PENDING_EOT_STATUSES
+
+
+def reminder_dedupe_key(milestone: Dict[str, Any], tag: str) -> Optional[str]:
+    """One key per milestone, stage and key date in force.
+
+    The key does not hold the day of the scan, so a stage is sent at most once
+    however many scans run. A revised key date is a new key: its own schedule
+    starts from the first stage.
+    """
+    cur = current_key_date(milestone)
+    if cur is None:
+        return None
+    return f"keydate:{milestone.get('_id')}:{tag}:{cur.date().isoformat()}"
 
 
 def due_notification_types(milestone: Dict[str, Any], now: Optional[datetime] = None) -> List[str]:
-    """Notification tags that should fire today for a milestone (pure).
+    """Reminder stages that fire today for a milestone (pure).
 
     Uses the current approved key date (else the original). Achieved milestones
-    never notify. Returns e.g. ["T-15"] on the 15-days-before day, or ["overdue"].
+    never notify. Returns e.g. ["T-15"] fifteen days before, ["T+30"] thirty
+    days after, and [] on every other day. ``T+60`` is returned only when no
+    EOT is pending on the milestone; the scan also checks project-level EOT
+    submissions before sending it.
     """
     if milestone.get("actual_achievement_date"):
         return []
     days = days_remaining(milestone, now)
     if days is None:
         return []
-    if days < 0:
-        return ["overdue"]
-    if days in NOTIFY_THRESHOLDS:
-        return [f"T-{days}"]
-    return []
+    tag = reminder_tag(days)
+    if tag is None:
+        return []
+    if tag == TAG_EOT_CHECK and milestone_eot_pending(milestone):
+        return []
+    return [tag]
+
+
+def reminder_still_warranted(milestone: Dict[str, Any], tag: str, key_date_iso: str) -> bool:
+    """Whether a reminder already created should still be delivered (pure).
+
+    Used when a deferred email is retried: the stage must belong to the current
+    schedule, the milestone must not be achieved, the key date in force must be
+    the one the reminder was written for, and the final reminder still needs
+    no EOT to be pending.
+    """
+    if tag not in REMINDER_TAGS or milestone.get("actual_achievement_date"):
+        return False
+    cur = current_key_date(milestone)
+    if cur is None or cur.date().isoformat() != key_date_iso:
+        return False
+    if tag == TAG_EOT_CHECK and milestone_eot_pending(milestone):
+        return False
+    return True
+
+
+def _reminder_text(tag: str, title: str, cur_str: str) -> Tuple[str, str]:
+    """(notification title, message) for a stage."""
+    head = f"Milestone '{title}' key date {cur_str} "
+    if tag == "T-0":
+        return "Key date due today", head + "is due today."
+    if tag.startswith("T-"):
+        return "Key date approaching", head + f"is due in {tag[2:]} days."
+    passed = head + f"passed {tag[2:]} days ago and is not achieved."
+    if tag == TAG_EOT_REQUEST:
+        return (
+            "Key date overdue: Extension of Time required",
+            passed
+            + " Please initiate the Extension of Time (EOT) process for this key date,"
+            " or confirm the EOT already in process.",
+        )
+    if tag == TAG_EOT_CHECK:
+        return (
+            "Key date overdue: final reminder",
+            passed
+            + " There is no Extension of Time (EOT) submitted or under review for it."
+            " This is the final reminder for this key date.",
+        )
+    return "Key date overdue", passed
+
+
+async def _project_eot_pending(db: Any, milestone: Dict[str, Any]) -> bool:
+    """A project-level EOT submission covering this key date awaits a determination."""
+    summary = await KeyDateService(db)._workflow_summary_for([str(milestone.get("_id"))])
+    row = summary.get(str(milestone.get("_id"))) or {}
+    return int(row.get("pending_eot_count") or 0) > 0
 
 
 async def scan_key_date_notifications(db: Any, notification_service: Any = None, *, now: Optional[datetime] = None) -> Dict[str, int]:
-    """Background scan: emit reminders for key dates hitting a threshold today.
+    """Background scan: emit the reminder stage each key date reaches today.
 
-    Deduped via the key_date_notifications log so each (milestone, type, day)
-    notifies once. Best-effort; one failure can't abort the sweep.
+    Idempotent: the key_date_notifications log holds one row per (milestone,
+    stage, key date in force), inserted before anything is sent, so repeated or
+    concurrent scans send a stage once. Best-effort; one failure can't abort
+    the sweep.
     """
     now = now or datetime.utcnow()
     cursor = db.key_date_milestones.find({"actual_achievement_date": None})
     milestones = [m async for m in cursor]
     emitted = 0
+    suppressed = 0
     for m in milestones:
         for tag in due_notification_types(m, now):
-            trigger_day = now.date().isoformat()
-            dedupe = f"keydate:{m.get('_id')}:{tag}:{trigger_day}"
+            dedupe = reminder_dedupe_key(m, tag)
+            if dedupe is None:  # pragma: no cover - a due tag implies a date
+                continue
             try:
                 existing = await db.key_date_notifications.find_one({"_id": dedupe})
             except Exception:  # pragma: no cover - defensive
                 existing = None
             if existing:
                 continue
-            overdue = tag == "overdue"
+            eot_pending = False
+            if tag == TAG_EOT_CHECK:
+                try:
+                    eot_pending = await _project_eot_pending(db, m)
+                except Exception:  # pragma: no cover - unknown reads as "no EOT"
+                    eot_pending = False
+            overdue = tag.startswith("T+")
             recipients = [r for r in [m.get("responsible_party_id")] if r]
             log = {
                 "_id": dedupe,
@@ -1000,13 +1123,16 @@ async def scan_key_date_notifications(db: Any, notification_service: Any = None,
                 "notification_type": tag,
                 "trigger_date": now,
                 "recipients": recipients,
-                "delivery_status": "pending",
+                "delivery_status": "not_required_eot_pending" if eot_pending else "pending",
                 "read_status": False,
                 "created_at": now,
             }
             try:
                 await db.key_date_notifications.insert_one(log)
-            except Exception:  # pragma: no cover
+            except Exception:  # pragma: no cover - another scan holds this stage
+                continue
+            if eot_pending:
+                suppressed += 1
                 continue
             if notification_service is None:
                 continue
@@ -1020,10 +1146,7 @@ async def scan_key_date_notifications(db: Any, notification_service: Any = None,
 
                 cur = current_key_date(m)
                 cur_str = cur.date().isoformat() if isinstance(cur, datetime) else str(cur)
-                msg = (
-                    f"Milestone '{m.get('title') or m.get('_id')}' key date {cur_str} "
-                    + ("has passed and is not achieved." if overdue else f"is due in {days_remaining(m, now)} day(s).")
-                )
+                title, msg = _reminder_text(tag, str(m.get("title") or m.get("_id")), cur_str)
                 await notification_service.emit(
                     NotificationType.KEYDATE_OVERDUE if overdue else NotificationType.KEYDATE_DUE,
                     str(m.get("_id")),
@@ -1033,11 +1156,12 @@ async def scan_key_date_notifications(db: Any, notification_service: Any = None,
                     priority=NotificationPriority.URGENT if overdue else NotificationPriority.HIGH,
                     severity=NotificationSeverity.ERROR if overdue else NotificationSeverity.WARNING,
                     data={
-                        "title": "Key date overdue" if overdue else "Key date approaching",
+                        "title": title,
                         "message": msg,
                         "milestone_id": str(m.get("_id")),
                         "current_approved_key_date": cur_str,
                         "eot_status": m.get("eot_status"),
+                        "reminder_stage": tag,
                         "organization_id": m.get("organization_id"),
                         "project_id": m.get("project_id"),
                     },
@@ -1048,7 +1172,7 @@ async def scan_key_date_notifications(db: Any, notification_service: Any = None,
                 emitted += 1
             except Exception:  # pragma: no cover - notifications best-effort
                 pass
-    return {"scanned": len(milestones), "emitted": emitted}
+    return {"scanned": len(milestones), "emitted": emitted, "suppressed": suppressed}
 
 
 async def run_key_date_notification_scan() -> Dict[str, int]:

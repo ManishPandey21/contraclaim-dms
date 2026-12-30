@@ -1264,6 +1264,7 @@ const LetterDraftPage = () => {
               <ProbingQuestionsCard
                 questions={v2Run.probing_questions ?? []}
                 existingDirections={v2Run.user_directions ?? []}
+                earlierDirections={v2Run.earlier_directions}
                 loading={draftingV2Loading}
                 onSubmit={handleUserDirection}
               />

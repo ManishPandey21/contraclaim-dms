@@ -547,7 +547,7 @@ async def test_ended_sessions_are_kept_for_thirty_days_then_purged_by_the_index(
 
 
 async def test_the_migration_creates_the_same_indexes_and_is_repeatable():
-    from rbac_backend.migrations import v20261225_0001_auth_sessions as migration
+    from rbac_backend.migrations import v20261230_0001_auth_sessions as migration
 
     async with _store() as (service, db, clock):
         dry = await migration.upgrade(db, dry_run=True)

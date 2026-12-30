@@ -28,6 +28,7 @@ const MOCKED_SUITES = [
   "**/security-terms-acceptance.spec.ts",
   "**/correspondence-linking.spec.ts",
   "**/hindrance-register.spec.ts",
+  "**/event-register.spec.ts",
   "**/cl3a-cross-register-scope.spec.ts",
   "**/cl3b-programme-chronology.spec.ts",
   "**/cl4a-core-active-scope.spec.ts",

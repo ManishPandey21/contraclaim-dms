@@ -1,4 +1,11 @@
 import React, { useState, ChangeEvent, useEffect, useRef } from "react";
+import DecisionDeclarationFields from "@/components/decisions/DecisionDeclarationFields";
+import {
+  NO_DECLARATION,
+  declarationParties,
+  declarationProblem,
+  type DecisionDeclaration,
+} from "@/components/decisions/decision-declaration";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -185,6 +192,7 @@ const UploadPage: React.FC = () => {
     "incoming"
   );
   const [letterNo, setLetterNo] = useState("");
+  const [decision, setDecision] = useState<DecisionDeclaration>(NO_DECLARATION);
   const [organizationId, setOrganizationId] = useState("");
   const [projectId, setProjectId] = useState("");
   const [letterDate, setLetterDate] = useState("");
@@ -681,10 +689,21 @@ const UploadPage: React.FC = () => {
       return;
     }
 
+    const decisionGap = declarationProblem(decision);
+    if (decision.kind && (decisionGap || files.length > 1)) {
+      toast({
+        title: "Decision document",
+        description: decisionGap || "Upload a decision document on its own: one file per declaration.",
+        variant: "destructive",
+      });
+      return;
+    }
+
     try {
       setUploading(true);
       setDuplicateBlock(null);
       let firstDocId: string | null = null;
+      let declarationNote: string | null = null;
 
       // Upload sequentially to match backend single-file contract
       for (let i = 0; i < files.length; i++) {
@@ -707,8 +726,24 @@ const UploadPage: React.FC = () => {
           status: status || "draft",
           ocrEnabled,
           compressionEnabled,
+          decision: decision.kind
+            ? {
+                kind: decision.kind,
+                authority: decision.authority.trim(),
+                reference: decision.reference.trim(),
+                parties: declarationParties(decision),
+                date: decision.date,
+                reason: decision.reason.trim(),
+                finality: decision.finality,
+                binding: decision.binding,
+              }
+            : undefined,
         });
 
+        const declared = (doc as any)?.decision_declaration;
+        if (decision.kind && declared?.status === "not_classified") {
+          declarationNote = declared.reason || "The document was uploaded but not classified as a decision document.";
+        }
         const id = (doc as any)?._id || (doc as any)?.id;
         if (!firstDocId && id) firstDocId = id;
       }
@@ -724,8 +759,18 @@ const UploadPage: React.FC = () => {
         } successfully.`,
       });
 
+      if (declarationNote) {
+        toast({ title: "Not classified as a decision document", description: declarationNote, variant: "destructive" });
+      } else if (decision.kind) {
+        toast({
+          title: "Declared as a decision document",
+          description: "Its source now needs verifying by another authorised person, under Decision Documents.",
+        });
+      }
+
       // Reset
       setFiles([]);
+      setDecision(NO_DECLARATION);
       setLetterNo("");
       setOcrEnabled(true);
       setCompressionEnabled(false);
@@ -1001,6 +1046,8 @@ const UploadPage: React.FC = () => {
                     </SelectContent>
                   </Select>
                 </div>
+
+                <DecisionDeclarationFields value={decision} onChange={setDecision} disabled={uploading} />
 
                 <div className="space-y-2">
                   <Label htmlFor="organization">Organization</Label>

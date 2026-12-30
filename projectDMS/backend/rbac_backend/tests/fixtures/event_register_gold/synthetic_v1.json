@@ -1,0 +1,341 @@
+{
+ "name": "synthetic_v1",
+ "note": "Invented letters for a fictional metro contract. No real correspondence. Statements carry only what the rule extractor of Phase 2 produces: wording, clause numbers as written, cited letters, dates, stance and party. No issue codes and no claim links.",
+ "events": {
+  "E1": {
+   "title": "Late handover of the Station 4 work area",
+   "material": true
+  },
+  "E2": {
+   "title": "Late handover of the Station 7 work area",
+   "material": true
+  },
+  "E3": {
+   "title": "Uncharted water main at chainage 12+400",
+   "material": true
+  },
+  "E4": {
+   "title": "Release of retention money for Section 1",
+   "material": false
+  },
+  "E5": {
+   "title": "Revised design of the viaduct pier P14 foundation",
+   "material": true
+  },
+  "E6": {
+   "title": "Monsoon flooding of the depot yard",
+   "material": false
+  },
+  "E7": {
+   "title": "Delay in approval of the traffic diversion plan at Junction 3",
+   "material": true
+  }
+ },
+ "letters": [
+  {
+   "id": "G-L01",
+   "date": "2026-01-12",
+   "statements": [
+    {
+     "id": "s01",
+     "event": "E1",
+     "proposition": "Access to the Station 4 work area was not handed over on the date stated in the Contract",
+     "party_role": "contractor",
+     "kind": "record",
+     "clause_mentions": [
+      {
+       "clause_no": "2.1"
+      }
+     ],
+     "occurred": "2026-01-10"
+    },
+    {
+     "id": "s02",
+     "event": "E1",
+     "proposition": "The Contractor gives notice of delay arising from the late handover of the Station 4 work area",
+     "party_role": "contractor",
+     "kind": "position",
+     "stance": "notifies",
+     "clause_mentions": [
+      {
+       "clause_no": "20.1"
+      }
+     ],
+     "event_type": "notice"
+    }
+   ]
+  },
+  {
+   "id": "G-L02",
+   "date": "2026-01-20",
+   "statements": [
+    {
+     "id": "s03",
+     "event": "E1",
+     "proposition": "The Engineer denies that the handover of the Station 4 work area was late",
+     "party_role": "engineer",
+     "kind": "position",
+     "stance": "denies",
+     "cites": [
+      "G-L01"
+     ],
+     "event_type": "response"
+    },
+    {
+     "id": "s04",
+     "event": "E4",
+     "proposition": "The Engineer notes the Contractor's request for release of the retention money for Section 1",
+     "party_role": "engineer",
+     "kind": "position",
+     "cites": [
+      "G-L01"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "G-L03",
+   "date": "2026-01-25",
+   "statements": [
+    {
+     "id": "s05",
+     "event": "E2",
+     "proposition": "Access to the Station 7 work area was not handed over on the date stated in the Contract",
+     "party_role": "contractor",
+     "kind": "record",
+     "clause_mentions": [
+      {
+       "clause_no": "2.1"
+      }
+     ],
+     "occurred": "2026-01-22"
+    },
+    {
+     "id": "s06",
+     "event": "E2",
+     "proposition": "The Contractor gives notice of delay arising from the late handover of the Station 7 work area",
+     "party_role": "contractor",
+     "kind": "position",
+     "stance": "notifies",
+     "clause_mentions": [
+      {
+       "clause_no": "20.1"
+      }
+     ],
+     "event_type": "notice"
+    }
+   ]
+  },
+  {
+   "id": "G-L04",
+   "date": "2026-02-03",
+   "statements": [
+    {
+     "id": "s07",
+     "event": "E3",
+     "proposition": "An uncharted water main was found at chainage 12+400 during excavation for the cut and cover box",
+     "party_role": "contractor",
+     "kind": "record",
+     "clause_mentions": [
+      {
+       "clause_no": "4.12"
+      }
+     ],
+     "occurred": "2026-02-01"
+    },
+    {
+     "id": "s08",
+     "event": "E3",
+     "proposition": "The Contractor gives notice of unforeseeable physical conditions at chainage 12+400",
+     "party_role": "contractor",
+     "kind": "position",
+     "stance": "notifies",
+     "clause_mentions": [
+      {
+       "clause_no": "4.12"
+      },
+      {
+       "clause_no": "20.1"
+      }
+     ],
+     "event_type": "notice"
+    },
+    {
+     "id": "s09",
+     "event": "E4",
+     "proposition": "The Contractor requests release of the first half of the retention money for Section 1",
+     "party_role": "contractor",
+     "kind": "position",
+     "stance": "requests",
+     "clause_mentions": [
+      {
+       "clause_no": "14.9"
+      }
+     ],
+     "event_type": "payment"
+    }
+   ]
+  },
+  {
+   "id": "G-L05",
+   "date": "2026-02-10",
+   "statements": [
+    {
+     "id": "s10",
+     "event": "E3",
+     "proposition": "The Engineer instructs the Contractor to divert the uncharted water main found at chainage 12+400",
+     "party_role": "engineer",
+     "kind": "position",
+     "stance": "instructs",
+     "clause_mentions": [
+      {
+       "clause_no": "13.1"
+      }
+     ],
+     "cites": [
+      "G-L04"
+     ],
+     "event_type": "instruction"
+    },
+    {
+     "id": "s11",
+     "event": "E5",
+     "proposition": "The Engineer issues the revised design of the foundation of viaduct pier P14",
+     "party_role": "engineer",
+     "kind": "position",
+     "stance": "instructs",
+     "clause_mentions": [
+      {
+       "clause_no": "13.1"
+      }
+     ],
+     "event_type": "instruction"
+    }
+   ]
+  },
+  {
+   "id": "G-L06",
+   "date": "2026-02-18",
+   "statements": [
+    {
+     "id": "s12",
+     "event": "E5",
+     "proposition": "The Contractor states that the revised design of the foundation of viaduct pier P14 is a Variation",
+     "party_role": "contractor",
+     "kind": "position",
+     "stance": "alleges",
+     "clause_mentions": [
+      {
+       "clause_no": "13.1"
+      }
+     ],
+     "cites": [
+      "G-L05"
+     ]
+    },
+    {
+     "id": "s13",
+     "event": "E1",
+     "proposition": "The Contractor records that the delay from late handover of the Station 4 work area is continuing",
+     "party_role": "contractor",
+     "kind": "position",
+     "cites": [
+      "G-L02"
+     ],
+     "event_type": "continuing_impact"
+    },
+    {
+     "id": "s14",
+     "event": "E6",
+     "proposition": "Monsoon rain flooded the depot yard and stopped track laying for three days",
+     "party_role": "contractor",
+     "kind": "record",
+     "occurred": "2026-02-15"
+    }
+   ]
+  },
+  {
+   "id": "G-L07",
+   "date": "2026-03-02",
+   "statements": [
+    {
+     "id": "s15",
+     "event": "E4",
+     "proposition": "The Engineer certifies release of the first half of the retention money for Section 1",
+     "party_role": "engineer",
+     "kind": "position",
+     "clause_mentions": [
+      {
+       "clause_no": "14.9"
+      }
+     ],
+     "cites": [
+      "G-L04"
+     ],
+     "event_type": "payment"
+    },
+    {
+     "id": "s16",
+     "event": "E7",
+     "proposition": "The traffic diversion plan at Junction 3 submitted for approval has not been approved by the authority",
+     "party_role": "contractor",
+     "kind": "record",
+     "occurred": "2026-02-27"
+    },
+    {
+     "id": "s17",
+     "event": "E7",
+     "proposition": "The Contractor gives notice of delay arising from the pending approval of the traffic diversion plan at Junction 3",
+     "party_role": "contractor",
+     "kind": "position",
+     "stance": "notifies",
+     "clause_mentions": [
+      {
+       "clause_no": "20.1"
+      }
+     ],
+     "event_type": "notice"
+    }
+   ]
+  },
+  {
+   "id": "G-L08",
+   "date": "2026-03-09",
+   "statements": [
+    {
+     "id": "s18",
+     "event": "E2",
+     "proposition": "The Engineer denies that the handover of the Station 7 work area was late",
+     "party_role": "engineer",
+     "kind": "position",
+     "stance": "denies",
+     "cites": [
+      "G-L03"
+     ],
+     "event_type": "response"
+    },
+    {
+     "id": "s19",
+     "event": "E7",
+     "proposition": "The Employer states that approval of the traffic diversion plan at Junction 3 is the Contractor's responsibility",
+     "party_role": "employer",
+     "kind": "position",
+     "stance": "alleges",
+     "cites": [
+      "G-L07"
+     ]
+    },
+    {
+     "id": "s20",
+     "event": "E6",
+     "proposition": "The Engineer notes the flooding of the depot yard reported by the Contractor",
+     "party_role": "engineer",
+     "kind": "position",
+     "cites": [
+      "G-L06"
+     ]
+    }
+   ]
+  }
+ ]
+}

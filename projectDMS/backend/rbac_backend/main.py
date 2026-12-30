@@ -28,6 +28,10 @@ from .routers import (
     contract_appraisal,
     contract_clauses,
     contract_precedence,
+    decision_documents,
+    decision_findings,
+    event_register,
+    event_register_reading,
     contract_master,
     contract_master_api,
     claims,
@@ -49,6 +53,7 @@ from .routers import (
     email,
     email_share,
     email_groups,
+    engagements,
     folder_structure,
     input_requests,
     legal_words,
@@ -274,6 +279,10 @@ app.include_router(claims.router, prefix="/api", tags=["claims"])
 app.include_router(contract_appraisal.router, prefix="/api", tags=["contract-appraisal"])
 app.include_router(contract_clauses.router, prefix="/api", tags=["contract-clauses"])
 app.include_router(contract_precedence.router, prefix="/api", tags=["contract-precedence"])
+app.include_router(decision_documents.router, prefix="/api", tags=["decision-documents"])
+app.include_router(decision_findings.router, prefix="/api", tags=["decision-findings"])
+app.include_router(event_register.router, prefix="/api", tags=["event-register"])
+app.include_router(event_register_reading.router, prefix="/api", tags=["event-register"])
 app.include_router(contract_master.router, prefix="/api", tags=["contract-master"])
 app.include_router(contract_master_api.router, prefix="/api", tags=["contract-master-v1"])
 app.include_router(key_dates.router, prefix="/api", tags=["key-dates"])
@@ -306,6 +315,7 @@ app.include_router(deep_planning.router, prefix="/api", tags=["deep-planning"])
 app.include_router(search.router, prefix="/api", tags=["search"])
 app.include_router(security_terms.router, prefix="/api", tags=["security-terms"])
 app.include_router(email_groups.router, prefix="/api", tags=["email-groups"])
+app.include_router(engagements.router, prefix="/api", tags=["engagements"])
 app.include_router(email.router, prefix="/api/email/legacy", tags=["email-legacy"])
 app.include_router(email_share.router, prefix="/api/email", tags=["email"])
 app.include_router(parties.router, prefix="/api", tags=["parties"])
@@ -386,6 +396,11 @@ async def startup_event() -> None:
         await start_document_extraction_workers()
     if settings.START_CONTRACT_QUEUE_WORKERS:
         await start_contract_ingest_queue()
+    if settings.START_EVENT_REGISTER_WORKERS:
+        from .core.database import get_database
+        from .services.event_register.runtime import start_event_register_worker
+
+        await start_event_register_worker(await get_database(), settings)
 
     # H2: cron jobs run via a gated, leader-locked scheduler so they fire once
     # across replicas (see services.scheduler). Disabled when RUN_SCHEDULER=false.
@@ -394,6 +409,10 @@ async def startup_event() -> None:
 
 @app.on_event("shutdown")
 async def shutdown_event() -> None:
+    if settings.START_EVENT_REGISTER_WORKERS:
+        from .services.event_register.runtime import stop_event_register_worker
+
+        await stop_event_register_worker()
     if settings.START_CONTRACT_QUEUE_WORKERS:
         await stop_contract_ingest_queue()
     if settings.START_DOCUMENT_EXTRACTION_WORKERS:

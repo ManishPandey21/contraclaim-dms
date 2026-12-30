@@ -673,6 +673,10 @@ DERIVED_SOURCE_COLLECTIONS: Mapping[str, Tuple[str, ...]] = {
     "programme_milestone": ("key_dates",),
     "issue_matrix": ("arbitration_issue_matrix",),
     "jurisdiction_check": ("arbitration_jurisdiction_matrix",),
+    # An evidence-grade entry of the event register (Phase 9). Its text is
+    # drawn from a cited page, so the cited document decides: callers pass the
+    # document's id, never the development's.
+    "register_development": ("documents",),
 }
 
 #: Identifiers the application MINTS for content it authored itself, which

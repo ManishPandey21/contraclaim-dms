@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import logging
 import re
 import zipfile
 import uuid
@@ -110,6 +111,8 @@ from .user_direction import UserDirectionAgent
 from .validator import DraftValidator
 
 
+logger = logging.getLogger(__name__)
+
 # Draft run status / mode groupings referenced across the workflow. Named once
 # here so a new status or mode is classified in a single place instead of by
 # hand-copied set literals scattered through the service.
@@ -203,6 +206,10 @@ class DraftRunService:
             if supplied_directions
             else await self._latest_user_directions(letter_id)
         )
+        # What the drafter actually asked for, before earlier directions are
+        # merged in: a run that stops for answers must not keep the old ones in
+        # its inputs, or a changed answer would reach the draft beside them.
+        original_request = request
         if directions_block and directions_block not in (request.points or ""):
             request = request.model_copy(
                 update={
@@ -409,13 +416,16 @@ class DraftRunService:
             if bench is None and required_question_ids - answered_question_ids:
                 context_pack = _context_pack(sources)
                 run = DraftRun(
-                    **base_run,
+                    **{**base_run, "inputs": self._inputs_payload(letter, original_request)},
                     status="awaiting_user_direction",
                     execution_status="awaiting_user_direction",
                     next_action="answer_questions",
                     incoming_analysis=incoming_analysis,
                     probing_questions=probing_questions,
                     user_directions=supplied_directions,
+                    earlier_directions=await self._earlier_directions(
+                        letter_id, probing_questions, answered_question_ids
+                    ),
                     planning_sheet=planning_sheet,
                     reply_matrix=reply_matrix,
                     context_bundle=context,
@@ -1685,6 +1695,43 @@ class DraftRunService:
         if not latest or not latest.user_directions:
             return None
         return UserDirectionAgent.format_directions(latest.user_directions) or None
+
+    async def _earlier_directions(
+        self,
+        letter_id: str,
+        questions: List[ProbingQuestion],
+        answered_ids: set[str],
+    ) -> List[UserDirectionAnswer]:
+        """The drafter's last answers that still fit the questions being asked.
+
+        An answer is offered again only when the question reads exactly as it did
+        when it was answered: "yes" to one deadline is not "yes" to another. The
+        lookup is a convenience, so a failure leaves the boxes empty.
+        """
+        try:
+            previous = await self.repository.latest_answered(letter_id)
+        except Exception:
+            logger.warning("Earlier drafting answers could not be read", exc_info=True)
+            return []
+        if not previous:
+            return []
+        asked_before = {
+            question.question_id: (question.question, question.question_version)
+            for question in previous.probing_questions
+        }
+        still_asked = {
+            question.question_id
+            for question in questions
+            if question.question_id not in answered_ids
+            and asked_before.get(question.question_id) == (question.question, question.question_version)
+        }
+        # Later answers to the same question replace earlier ones.
+        latest = {answer.question_id or "free_text": answer for answer in previous.user_directions}
+        return [
+            answer.model_copy(update={"question_id": question_id})
+            for question_id, answer in latest.items()
+            if question_id in still_asked or question_id == "free_text"
+        ]
 
     async def prepare_plan(
         self,

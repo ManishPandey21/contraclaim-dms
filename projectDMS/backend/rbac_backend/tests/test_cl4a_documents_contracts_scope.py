@@ -413,7 +413,8 @@ async def test_document_list_is_pinned_to_the_selected_project(db: _Database) ->
     async with _as(db, MEMBER_AB, A1) as client:
         response = await client.get("/api/documents")
         assert response.status_code == 200, response.text
-        assert _ids(response) == {str(DOC_A1), str(CON_A1)}  # org-level Documents not listed
+        # Org-level Documents are not listed; contract uploads never are (contract library).
+        assert _ids(response) == {str(DOC_A1)}
         linkable = await client.get("/api/document-search")
         assert linkable.status_code == 200, linkable.text
         assert str(DOC_A2) not in _ids(linkable) and str(DOC_A1) in _ids(linkable)
@@ -427,7 +428,7 @@ async def test_document_list_is_pinned_to_the_selected_project(db: _Database) ->
     async with _as(db, SUPERADMIN, A2) as client:
         # Organisation roles and superadmin also see the selected organisation's
         # organisation-level Documents - never another project's.
-        assert _ids(await client.get("/api/documents")) == {str(DOC_A2), str(DOC_ORG_A), str(CON_ORG_A)}
+        assert _ids(await client.get("/api/documents")) == {str(DOC_A2), str(DOC_ORG_A)}
 
 
 async def test_the_register_lists_organisation_level_documents_to_organisation_roles_only(db: _Database) -> None:
@@ -437,7 +438,7 @@ async def test_the_register_lists_organisation_level_documents_to_organisation_r
     async with _as(db, ORG_ADMIN_A, A1) as client:
         response = await client.get("/api/documents")
         assert response.status_code == 200, response.text
-        assert _ids(response) == {str(DOC_A1), str(CON_A1), str(DOC_ORG_A), str(CON_ORG_A)}
+        assert _ids(response) == {str(DOC_A1), str(DOC_ORG_A)}
         # The link picker still offers project Documents only.
         assert str(DOC_ORG_A) not in _ids(await client.get("/api/document-search"))
     async with _as(db, MEMBER_AB, A1) as client:
@@ -475,7 +476,7 @@ async def test_references_never_cross_the_selection(db: _Database) -> None:
 
 async def test_a_document_list_filter_may_narrow_the_selection_never_leave_it(db: _Database) -> None:
     async with _as(db, MEMBER_AB, A1) as client:
-        assert _ids(await client.get("/api/documents", params={"project_id": A1})) == {str(DOC_A1), str(CON_A1)}
+        assert _ids(await client.get("/api/documents", params={"project_id": A1})) == {str(DOC_A1)}
         for params in ({"project_id": A2}, {"organization_id": ORG_B}):
             for path in ("/api/documents", "/api/document-search", "/api/documents/export"):
                 response = await client.get(path, params=params)
@@ -496,7 +497,7 @@ async def test_search_is_pinned_to_the_selected_project(db: _Database) -> None:
     async with _as(db, MEMBER_AB, A1) as client:
         response = await client.get("/api/search/documents")
         assert response.status_code == 200, response.text
-        assert _result_ids(response) == {str(DOC_A1), str(CON_A1)}
+        assert _result_ids(response) == {str(DOC_A1)}
         for params in ({"projects": A2}, {"organizations": ORG_B}):
             refused = await client.get("/api/search/documents", params=params)
             assert refused.status_code == 403 and _code(refused) == "context_forbidden", refused.text

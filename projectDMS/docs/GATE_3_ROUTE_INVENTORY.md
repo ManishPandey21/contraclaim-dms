@@ -36,10 +36,10 @@ Gate 3's execution plan; it is not a licence to ship a page with no error state.
 ## Counts
 
 - Source: `client/src/routes.tsx`
-- Routes: **100**
-- Authenticated routes: **93**
-- Routes owing an empty state: **64**
-- Routes owing a loading state: **93**
+- Routes: **104**
+- Authenticated routes: **97**
+- Routes owing an empty state: **68**
+- Routes owing a loading state: **97**
 
 ## The inventory
 
@@ -90,11 +90,13 @@ Gate 3's execution plan; it is not a licence to ship a page with no error state.
 | `/contracts/viewer` | GET | yes | `ContractViewerPage` | yes | yes | MISSING - no fault-injection coverage yet |
 | `/contracts/viewer/:id` | GET | yes | `ContractViewerPage` | yes | yes | MISSING - no fault-injection coverage yet |
 | `/dashboard` | GET | yes | `Dashboard` | no | yes | `client/src/pages/__tests__/Dashboard.test.tsx` |
+| `/decision-documents` | GET | yes | `DecisionDocumentsPage` | yes | yes | `client/src/pages/__tests__/DecisionDocumentsPage.test.tsx` |
 | `/documents` | GET | yes | `DocumentsPage` | yes | yes | `client/src/pages/__tests__/DocumentsPage.under-process-guard.test.tsx` |
 | `/documents/summary/:id` | GET | yes | `LetterSummaryPage` | no | yes | `client/src/pages/__tests__/LetterSummaryPage.test.tsx` |
 | `/documentsearch` | GET | yes | `EnhancedDocumentsPage` | yes | yes | MISSING - no fault-injection coverage yet |
 | `/documentviewer/:id` | GET | yes | `DocumentViewerPage` | no | yes | MISSING - no fault-injection coverage yet |
 | `/email-groups` | GET | yes | `EmailGroupsPage` | yes | yes | MISSING - no fault-injection coverage yet |
+| `/event-register` | GET | yes | `EventRegisterPage` | yes | yes | `client/src/pages/__tests__/EventRegisterPage.test.tsx` |
 | `/extraction-reviews` | GET | yes | `ExtractionReviewQueuePage` | yes | yes | `client/src/pages/__tests__/ExtractionReviewQueuePage.test.tsx` |
 | `/folders` | GET | yes | `FolderStructurePage` | yes | yes | MISSING - no fault-injection coverage yet |
 | `/health` | GET | yes | `HealthPage` | no | yes | MISSING - no fault-injection coverage yet |
@@ -106,6 +108,7 @@ Gate 3's execution plan; it is not a licence to ship a page with no error state.
 | `/key-dates/:id` | GET | yes | `KeyDateDetailPage` | no | yes | `client/src/pages/__tests__/KeyDateDetailPage.achievement-evidence.test.tsx` |
 | `/legal-words` | GET | yes | `LegalWordsPage` | yes | yes | MISSING - no fault-injection coverage yet |
 | `/letter-quality` | GET | yes | `LetterQualityDashboardPage` | yes | yes | MISSING - no fault-injection coverage yet |
+| `/letter-statements` | GET | yes | `LetterStatementsPage` | yes | yes | `client/src/pages/__tests__/LetterStatementsPage.test.tsx` |
 | `/letter-templates` | GET | yes | `LetterTemplatePage` | yes | yes | MISSING - no fault-injection coverage yet |
 | `/letter-templates/:id/edit` | GET | yes | `LetterTemplateEditorPage` | no | yes | MISSING - no fault-injection coverage yet |
 | `/letters` | GET | yes | `LetterWorkflowPage` | yes | yes | `client/src/pages/__tests__/LetterWorkflowPage.integration.test.tsx` |
@@ -127,6 +130,7 @@ Gate 3's execution plan; it is not a licence to ship a page with no error state.
 | `/parties` | GET | yes | `PartiesInvolvedPage` | yes | yes | MISSING - no fault-injection coverage yet |
 | `/permissions` | GET | yes | `PermissionsPage` | yes | yes | `client/src/pages/__tests__/PermissionsPage.permission-catalog.test.ts` |
 | `/plan-settings` | GET | yes | `PlanSettingsPage` | no | yes | MISSING - no fault-injection coverage yet |
+| `/potential-claims` | GET | yes | `PotentialClaimsPage` | yes | yes | `client/src/pages/__tests__/PotentialClaimsPage.test.tsx` |
 | `/profile` | GET | yes | `ProfilePage` | no | yes | MISSING - no fault-injection coverage yet |
 | `/programme-milestones/:id` | GET | yes | `ProgrammeMilestoneDetailPage` | no | yes | `client/src/pages/__tests__/ProgrammeMilestoneDetailPage.test.tsx` |
 | `/projects` | GET | yes | `ProjectsPage` | yes | yes | `client/src/pages/__tests__/ProjectsPage.organization-filter.test.tsx` |

@@ -489,41 +489,169 @@ async def test_create_milestone_denies_cross_tenant():
 # --- notifications + export (KDT-3) ---------------------------------------
 
 
-def test_due_notification_types_thresholds():
+def _km(days, **extra):
+    """A milestone whose key date in force is ``days`` from NOW (negative: past)."""
+    return {"current_approved_key_date": NOW + timedelta(days=days), **extra}
+
+
+def test_reminder_schedule_fires_only_on_the_seven_days():
     from rbac_backend.services.key_date_service import due_notification_types
 
-    def m(days):
-        return {"current_approved_key_date": NOW + timedelta(days=days)}
-    assert due_notification_types(m(30), NOW) == ["T-30"]
-    assert due_notification_types(m(15), NOW) == ["T-15"]
-    assert due_notification_types(m(1), NOW) == ["T-1"]
-    assert due_notification_types(m(0), NOW) == ["T-0"]
-    assert due_notification_types(m(-2), NOW) == ["overdue"]
-    assert due_notification_types(m(7), NOW) == []  # not a threshold day
-    assert due_notification_types({"actual_achievement_date": NOW, "current_approved_key_date": NOW}, NOW) == []
+    expected = {
+        60: "T-60", 30: "T-30", 15: "T-15", 0: "T-0",
+        -15: "T+15", -30: "T+30", -60: "T+60",
+    }
+    for days in range(-400, 400):
+        want = [expected[days]] if days in expected else []
+        assert due_notification_types(_km(days), NOW) == want, days
+
+
+def test_no_reminder_once_achieved():
+    from rbac_backend.services.key_date_service import due_notification_types
+
+    for days in (60, 30, 15, 0, -15, -30, -60):
+        assert due_notification_types(_km(days, actual_achievement_date=NOW), NOW) == []
+
+
+@pytest.mark.parametrize("eot_status", ["submitted", "under_review"])
+def test_eot_check_is_silent_when_an_eot_is_pending(eot_status):
+    from rbac_backend.services.key_date_service import due_notification_types
+
+    assert due_notification_types(_km(-60, eot_status=eot_status), NOW) == []
+    # The earlier follow-ups do not depend on the EOT.
+    assert due_notification_types(_km(-30, eot_status=eot_status), NOW) == ["T+30"]
+
+
+@pytest.mark.parametrize("eot_status", [None, "draft", "rejected", "withdrawn", "approved"])
+def test_eot_check_reminds_when_no_eot_is_pending(eot_status):
+    # "approved" is an earlier extension, already inside the date in force.
+    from rbac_backend.services.key_date_service import due_notification_types
+
+    assert due_notification_types(_km(-60, eot_status=eot_status), NOW) == ["T+60"]
+
+
+class _Notif:
+    def __init__(self):
+        self.sent = []
+
+    async def emit(self, event_type, rid, rtype, **kw):
+        self.sent.append({"type": getattr(event_type, "value", event_type), "id": rid, **kw})
+
+
+def _scan_db(days, **extra):
+    db = _DB()
+    db.key_date_milestones.docs["m1"] = {
+        "_id": "m1", "title": "Foundation", "organization_id": "org-A", "project_id": "proj-A",
+        "responsible_party_id": "u9", "current_approved_key_date": NOW + timedelta(days=days),
+        "actual_achievement_date": None, **extra,
+    }
+    return db
 
 
 @pytest.mark.asyncio
 async def test_scan_emits_and_dedupes():
     from rbac_backend.services.key_date_service import scan_key_date_notifications
 
-    db = _DB()
-    db.key_date_milestones.docs["m1"] = {
-        "_id": "m1", "title": "Due in 15", "organization_id": "org-A", "project_id": "proj-A",
-        "responsible_party_id": "u9", "current_approved_key_date": NOW + timedelta(days=15),
-        "actual_achievement_date": None,
-    }
-    sent = []
+    db = _scan_db(15)
+    notif = _Notif()
+    first = await scan_key_date_notifications(db, notif, now=NOW)
+    assert first["emitted"] == 1 and len(notif.sent) == 1
+    assert notif.sent[0]["type"] == "keydate_due"
+    assert notif.sent[0]["dedupe_key"] == "keydate:m1:T-15:2026-01-16"
+    second = await scan_key_date_notifications(db, notif, now=NOW)
+    assert second["emitted"] == 0 and len(notif.sent) == 1
 
-    class _Notif:
-        async def emit(self, event_type, rid, rtype, **kw):
-            sent.append((event_type, rid))
 
-    first = await scan_key_date_notifications(db, _Notif(), now=NOW)
-    assert first["emitted"] == 1 and len(sent) == 1
-    # second run on the same day is deduped via the notification log
-    second = await scan_key_date_notifications(db, _Notif(), now=NOW)
-    assert second["emitted"] == 0 and len(sent) == 1
+@pytest.mark.asyncio
+async def test_scan_sends_each_stage_once_and_nothing_after_the_last():
+    """Walk one key date from 70 days before to 200 days after, two scans a day."""
+    from rbac_backend.services.key_date_service import scan_key_date_notifications
+
+    db = _scan_db(0)
+    key_date = NOW
+    notif = _Notif()
+    for offset in range(-70, 201):
+        day = key_date + timedelta(days=offset)
+        await scan_key_date_notifications(db, notif, now=day)
+        await scan_key_date_notifications(db, notif, now=day + timedelta(hours=6))
+    tags = [row["dedupe_key"].split(":")[2] for row in notif.sent]
+    assert tags == ["T-60", "T-30", "T-15", "T-0", "T+15", "T+30", "T+60"]
+    assert [row["type"] for row in notif.sent] == ["keydate_due"] * 4 + ["keydate_overdue"] * 3
+
+
+@pytest.mark.asyncio
+async def test_thirty_days_after_asks_for_an_eot_and_sixty_is_final():
+    from rbac_backend.services.key_date_service import scan_key_date_notifications
+
+    notif = _Notif()
+    await scan_key_date_notifications(_scan_db(-15), notif, now=NOW)
+    await scan_key_date_notifications(_scan_db(-30), notif, now=NOW)
+    await scan_key_date_notifications(_scan_db(-60), notif, now=NOW)
+    fifteen, thirty, sixty = (row["data"]["message"] for row in notif.sent)
+    assert "Extension of Time" not in fifteen
+    assert "Extension of Time (EOT)" in thirty and "initiate" in thirty and "confirm" in thirty
+    assert "no Extension of Time (EOT)" in sixty and "final reminder" in sixty
+
+
+@pytest.mark.asyncio
+async def test_eot_check_sends_nothing_when_an_eot_is_pending():
+    from rbac_backend.services.key_date_service import scan_key_date_notifications
+
+    db = _scan_db(-60, eot_status="submitted")
+    notif = _Notif()
+    result = await scan_key_date_notifications(db, notif, now=NOW)
+    assert result["emitted"] == 0 and notif.sent == []
+
+
+@pytest.mark.asyncio
+async def test_eot_check_counts_a_pending_project_level_submission():
+    from rbac_backend.services.key_date_service import scan_key_date_notifications
+
+    db = _scan_db(-60)
+    db.key_date_eot_submission_items = _Coll([
+        {"_id": "i1", "key_date_id": "m1", "eot_submission_id": "s1"},
+    ])
+    db.key_date_eot_submissions = _Coll([
+        {"_id": "s1", "status": "submitted", "revision_number": 1},
+    ])
+    db.key_date_eot_determinations = _Coll()
+    notif = _Notif()
+    result = await scan_key_date_notifications(db, notif, now=NOW)
+    assert result["emitted"] == 0 and notif.sent == []
+    # Recorded, so a withdrawal later the same day cannot trigger a late send.
+    log = db.key_date_notifications.docs["keydate:m1:T+60:2025-11-02"]
+    assert log["delivery_status"] == "not_required_eot_pending"
+
+    db.key_date_eot_submissions.docs["s1"]["status"] = "withdrawn"
+    again = await scan_key_date_notifications(db, notif, now=NOW)
+    assert again["emitted"] == 0 and notif.sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_revised_key_date_starts_a_new_cycle():
+    from rbac_backend.services.key_date_service import scan_key_date_notifications
+
+    db = _scan_db(-60)
+    notif = _Notif()
+    await scan_key_date_notifications(db, notif, now=NOW)
+    assert [row["dedupe_key"] for row in notif.sent] == ["keydate:m1:T+60:2025-11-02"]
+    # An EOT is granted: the date in force moves to 30 days from now.
+    db.key_date_milestones.docs["m1"]["current_approved_key_date"] = NOW + timedelta(days=30)
+    await scan_key_date_notifications(db, notif, now=NOW)
+    assert notif.sent[-1]["dedupe_key"] == "keydate:m1:T-30:2026-01-31"
+
+
+def test_reminder_still_warranted():
+    from rbac_backend.services.key_date_service import reminder_still_warranted
+
+    m = _km(-30)
+    assert reminder_still_warranted(m, "T+30", "2025-12-02")
+    assert not reminder_still_warranted(m, "T+30", "2025-12-25")  # date moved
+    assert not reminder_still_warranted({**m, "actual_achievement_date": NOW}, "T+30", "2025-12-02")
+    assert not reminder_still_warranted(m, "overdue", "2025-12-02")  # retired tag
+    late = _km(-60)
+    assert reminder_still_warranted(late, "T+60", "2025-11-02")
+    assert not reminder_still_warranted({**late, "eot_status": "submitted"}, "T+60", "2025-11-02")
 
 
 def test_register_export_renders_dates_day_first():

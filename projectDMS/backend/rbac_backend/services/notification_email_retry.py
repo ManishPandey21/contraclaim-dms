@@ -249,32 +249,40 @@ def _coerce_id(value: Any) -> Any:
     return value
 
 
-# Scheduled reminders: the collection that holds the record, and the scanner's
-# own rule for which reminders the record warrants on a given day. A reminder
-# is obsolete when its tag (from the dedupe key ``prefix:id:tag:day``) is no
-# longer one of them: the date was achieved, extended, released, closed, etc.
-def _key_date_due(record: Dict[str, Any], now: datetime) -> List[str]:
-    from .key_date_service import due_notification_types
+# Scheduled reminders: the collection that holds the record, and whether the
+# record still warrants the reminder, given the parts of its dedupe key
+# (``prefix:id:tag:last``). A reminder is obsolete when it does not: the date
+# was achieved, extended, released, closed, etc.
+#
+# Key dates: ``last`` is the key date the reminder was written for, and a stage
+# fires on one day only, so the check is on the record, not on today's date.
+# Rows written by the retired daily ``overdue`` rule are obsolete.
+def _key_date_warranted(record: Dict[str, Any], parts: List[str], now: datetime) -> bool:
+    from .key_date_service import reminder_still_warranted
 
-    return due_notification_types(record, now)
+    return reminder_still_warranted(record, parts[-2], parts[-1])
 
 
-def _bank_guarantee_due(record: Dict[str, Any], now: datetime) -> List[str]:
+# Bank guarantees and insurance: ``last`` is the scan day and the tag must
+# still be one the scanner's own rule produces today.
+def _bank_guarantee_warranted(record: Dict[str, Any], parts: List[str], now: datetime) -> bool:
     from .bank_guarantee_service import due_alert_types
 
-    return due_alert_types(record, now)
+    return parts[-2] in due_alert_types(record, now)
 
 
-def _insurance_due(record: Dict[str, Any], now: datetime) -> List[str]:
+def _insurance_warranted(record: Dict[str, Any], parts: List[str], now: datetime) -> bool:
     from .insurance_service import due_alert_types
 
-    return due_alert_types(record, now)
+    return parts[-2] in due_alert_types(record, now)
 
 
-_REMINDERS: Dict[str, Tuple[str, Callable[[Dict[str, Any], datetime], List[str]]]] = {
-    "key_date_milestones": ("key_date_milestones", _key_date_due),
-    "bank_guarantees": ("bank_guarantees", _bank_guarantee_due),
-    "insurance": ("insurance_policies", _insurance_due),
+_REMINDERS: Dict[
+    str, Tuple[str, Callable[[Dict[str, Any], List[str], datetime], bool]]
+] = {
+    "key_date_milestones": ("key_date_milestones", _key_date_warranted),
+    "bank_guarantees": ("bank_guarantees", _bank_guarantee_warranted),
+    "insurance": ("insurance_policies", _insurance_warranted),
 }
 
 
@@ -335,7 +343,7 @@ async def retry_block_reason(
     resource_type = str(notification_doc.get("resource_type") or "")
     resource_id = notification_doc.get("resource_id")
     if resource_type in _REMINDERS:
-        collection, due = _REMINDERS[resource_type]
+        collection, warranted = _REMINDERS[resource_type]
         record = await db[collection].find_one(
             {"_id": {"$in": _id_variants(resource_id)}}
         )
@@ -345,7 +353,7 @@ async def retry_block_reason(
                 "The record this reminder is about no longer exists",
             )
         parts = str(notification_doc.get("dedupe_key") or "").split(":")
-        if len(parts) >= 4 and parts[-2] not in due(record, now):
+        if len(parts) >= 4 and not warranted(record, parts, now):
             return "reminder_obsolete", "The record no longer warrants this reminder"
     elif resource_type == "claims":
         record = await db.claims.find_one({"_id": {"$in": _id_variants(resource_id)}})

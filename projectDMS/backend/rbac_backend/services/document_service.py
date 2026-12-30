@@ -181,6 +181,24 @@ class DocumentDeletionResult:
     def __bool__(self) -> bool:
         return self.deleted
 
+# ``GET /documents?view=index``: a list for screens that show only a file's name,
+# type, date and size (the Folders page). These fields hold the letter's text and
+# its extraction detail; a full record carries megabytes of them across a project.
+INDEX_VIEW_OMITTED_FIELDS: tuple[str, ...] = (
+    "ocrText",
+    "full_text",
+    "summary",
+    "metadata",
+    "processing_metadata",
+    "processing_error",
+    "metadata_quality",
+    "key_reply_points",
+    "contractual_clauses",
+    "parent_provenance",
+    "duplicate_review",
+)
+
+
 class DocumentService:
     """Async service for document CRUD operations with proper error handling"""
 
@@ -305,6 +323,34 @@ class DocumentService:
             logger.debug(
                 "Evidence graph extraction failed for %s", document_id, exc_info=True
             )
+
+        # A letter that reads like an Engineer's determination is put to an
+        # administrator as a proposal. It classifies nothing by itself.
+        proposal_payload = await self._current_publication_payload(
+            document_id, extracted_payload
+        )
+        try:
+            if proposal_payload is not None:
+                from .decision_proposals import propose_from_processing
+
+                await propose_from_processing(
+                    await self._get_db(),
+                    document_id=document_id,
+                    document_data=proposal_payload,
+                    metadata=metadata,
+                )
+        except Exception:
+            logger.warning(
+                "[document_pipeline] Determination proposal skipped for %s", document_id, exc_info=True
+            )
+
+        # Master Contractual Event Register: queue a run for this revision.
+        # Does nothing unless the register is switched on for the project, and
+        # only queues; the work is done by the register worker.
+        if proposal_payload is not None:
+            from .event_register.triggers import queue_run_for_document
+
+            await queue_run_for_document(await self._get_db(), str(document_id), trigger="upload")
         return True
 
     async def _sync_current_document_to_falkor(
@@ -872,7 +918,25 @@ class DocumentService:
             # Fall back to empty update
             return DocumentUpdate()
 
-    async def list_documents(self, query: Dict[str, Any], pagination: Dict[str, Any]) -> tuple[list[Document], int]:
+    async def list_documents(
+        self,
+        query: Dict[str, Any],
+        pagination: Dict[str, Any],
+        *,
+        include_contract_uploads: bool = False,
+        index_only: bool = False,
+    ) -> tuple[list[Document], int]:
+        """List Documents of the general Document Library.
+
+        ``index_only`` leaves each letter's text and extraction detail in the
+        database (``INDEX_VIEW_OMITTED_FIELDS``); the rows and ``total`` are the
+        same.
+
+        Contract uploads are not listed here: they belong to the contract
+        library (``ContractService.list_uploads``). ``include_contract_uploads``
+        is for the link picker alone, which offers every linkable Document,
+        contract volumes included, as evidence for a register entry.
+        """
         db = await self._get_db()
         skip = int(pagination.get("skip", 0) or 0)
         limit = int(pagination.get("limit", 50) or 50)
@@ -889,9 +953,14 @@ class DocumentService:
         from .child_document_service import top_level_only
 
         query = top_level_only(query)
+        if not include_contract_uploads:
+            from .contract_source import general_library_only
+
+            query = general_library_only(query)
         raw_items, page = await fetch_paginated(
             db.documents,
             filter=query,
+            projection={field: 0 for field in INDEX_VIEW_OMITTED_FIELDS} if index_only else None,
             sort=document_list_sort(pagination.get("sort_by"), pagination.get("sort_order")),
             skip=skip,
             limit=limit,
@@ -3373,6 +3442,12 @@ class DocumentService:
                 logger.info(f"Document not modified (no changes): {document_id}")
             else:
                 logger.info(f"Updated document: {document_id}")
+                # A corrected letter date reaches the event register as a
+                # queued run (no-op unless the register is on for the project).
+                if "date" in update_dict:
+                    from .event_register.triggers import queue_run_for_document
+
+                    await queue_run_for_document(db, str(document_id), trigger="metadata_correction")
 
             # Return the updated document
             return await self.get_document(document_id)

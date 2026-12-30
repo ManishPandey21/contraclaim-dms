@@ -138,6 +138,9 @@ class DraftContextBuilder:
 
         register_sources = await self._register_sources(org_id, project_id, warnings)
         sources.extend(register_sources)
+        sources.extend(
+            await self._event_register_sources(org_id, project_id, current_user, selected_document_ids, warnings)
+        )
 
         prior_ids, prior_sources = await self._prior_correspondence_sources(
             letter, request, current_user, org_id, project_id, warnings
@@ -662,6 +665,81 @@ class DraftContextBuilder:
                     snippet=condense_text(text, 240),
                     metadata={"register": "bank_guarantees", "expiry": expiry},
                 )
+            )
+        return sources
+
+    #: Register entries offered to one letter draft.
+    EVENT_REGISTER_ENTRIES = 30
+
+    async def _event_register_sources(
+        self,
+        org_id: str,
+        project_id: str,
+        current_user: Any,
+        selected_document_ids: Sequence[str],
+        warnings: List[str],
+    ) -> List[SourceEvidence]:
+        """Evidence-grade entries of the event register, through the one reading service.
+
+        Read only where drafting is switched on for the project. Each entry is
+        worded as the statement of the party that made it. A contemporaneous
+        record may support a fact in the letter; a party's position is offered
+        as history only, so the draft can refer to it but cannot rest a fact on it.
+        """
+        if self.db is None or not org_id or not project_id:
+            return []
+        from fastapi import HTTPException
+
+        from ..event_register import reading as register_reading
+        from ..event_register.service import RegisterNotFound
+        from ..event_register.store import RegisterError
+        from ..policy_service import PolicyService
+
+        if not register_reading.drafting_reads_register(org_id, project_id):
+            return []
+        try:
+            read = await register_reading.RegisterReadingService(
+                self.db, policy_service=PolicyService(db=self.db)
+            ).read(
+                current_user, org_id=org_id, project_id=project_id, purpose="letter",
+                document_ids=list(selected_document_ids), limit=self.EVENT_REGISTER_ENTRIES,
+            )
+        except HTTPException as exc:
+            warnings.append(f"Event register entries were not read for this draft ({exc.detail}).")
+            return []
+        except (RegisterNotFound, RegisterError) as exc:
+            warnings.append(f"Event register entries were not read for this draft ({exc}).")
+            return []
+        sources: List[SourceEvidence] = []
+        for entry in read["entries"]:
+            party_case = entry["attribution"] == register_reading.PARTY_CASE
+            citation = entry["citation"]
+            sources.append(
+                SourceEvidence(
+                    source_id=f"register:event:{entry['entry_id']}",
+                    source_type="context_document",
+                    allowed_use="history_only" if party_case else "fact",
+                    organization_id=org_id,
+                    project_id=project_id,
+                    label=f"Event {entry['event_code']}: {entry['event_title'] or 'register event'}"[:200],
+                    text=entry["text"],
+                    snippet=condense_text(entry["text"], 280),
+                    document_id=citation.get("document_id"),
+                    page_numbers=[citation["page_number"]] if citation.get("page_number") else [],
+                    metadata={
+                        "register": "event_register",
+                        "event_code": entry["event_code"],
+                        "development_id": entry["entry_id"],
+                        "attribution": entry["attribution"],
+                        "statement_of": entry["statement_of"],
+                        "standing": entry["standing"],
+                        "date": entry["date"],
+                    },
+                )
+            )
+        if read["truncated"]:
+            warnings.append(
+                f"Only {len(sources)} of {read['total']} verified event register entries were read for this draft."
             )
         return sources
 
