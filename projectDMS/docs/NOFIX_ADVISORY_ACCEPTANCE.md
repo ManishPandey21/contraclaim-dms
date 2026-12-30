@@ -425,6 +425,7 @@ the reference search only.
 | 2026-12-29 | 253 | `pillow 13.0.0 CVE-2026-137940`, one finding |
 | 2026-12-29 | 256 | `pillow 13.0.0 CVE-2026-137940`, one finding |
 | 2026-12-30 | 257 | `pillow 13.0.0 CVE-2026-137940`, one finding |
+| 2026-12-30 | 258 | `pillow 13.0.0 CVE-2026-137940` and `bleach 6.4.0 GHSA-g75f-g53v-794x`, two findings |
 
 ### Ends when
 
