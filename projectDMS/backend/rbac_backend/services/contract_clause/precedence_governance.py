@@ -406,6 +406,10 @@ class ContractPrecedenceService:
             {"revision": profile.get("revision"), "already_confirmed": already,
              "entries": [e.get("label") for e in profile.get("entries") or []]},
         )
+        from .authority_graph import reconcile_after_change
+
+        # The confirmed order is what the authority graph shows from now on.
+        await reconcile_after_change(self.db, project=(org_id, project_id))
         return _public(profile) or {}
 
     # ------------------------------------------------------------------ #
@@ -572,6 +576,9 @@ class ContractPrecedenceService:
              "proposed_by": change.get("proposed_by"),
              "proposed_by_role": change.get("proposed_by_role"), "decided_by_role": role},
         )
+        from .authority_graph import reconcile_after_change
+
+        await reconcile_after_change(self.db, project=(org_id, project_id))
         return {"change": _public({**change, "status": APPROVED, **decision}), "profile": _public(record)}
 
     async def _close(self, change: Dict[str, Any], status: str, fields: Dict[str, Any]) -> None:

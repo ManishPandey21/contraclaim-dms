@@ -370,7 +370,9 @@ def test_refusals_keep_their_status_and_do_not_start_work(monkeypatch) -> None:
 
 def test_availability_route_is_not_shadowed_and_reveals_only_the_flag(monkeypatch) -> None:
     client, _ = _client(monkeypatch)
-    assert client.get("/api/letters/bench/availability").json() == {"enabled": True, "rollout_mode": "canary"}
+    assert client.get("/api/letters/bench/availability").json() == {
+        "enabled": True, "rollout_mode": "canary", "select_organization": False,
+    }
     # Asking about another organisation answers for the caller's own (org1): nothing about org2 leaks.
     assert client.get("/api/letters/bench/availability?organization_id=org2").json()["enabled"] is True
     assert client.get("/api/letters/L1/bench/skills").json() == []

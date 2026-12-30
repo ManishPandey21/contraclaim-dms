@@ -11,6 +11,8 @@ from redis.exceptions import RedisError
 
 from ..core.config import settings
 
+from .graph_layers import LAYER_PROPERTY, GraphLayer, assert_layer_write
+
 logger = logging.getLogger(__name__)
 
 
@@ -55,7 +57,7 @@ def normalize_letter_code(code: str) -> str:
 #: `organization_id`, `project_id`, `project` are all owned by the citing
 #: document and live canonically in Mongo (`letters`); consumers must resolve
 #: them there through the certified authority foundation, not off this node.
-GLOBAL_LETTER_PROPERTIES = frozenset({"normCode", "createdAt", "lastUpdated"})
+GLOBAL_LETTER_PROPERTIES = frozenset({"normCode", "createdAt", "lastUpdated", LAYER_PROPERTY})
 
 
 @dataclass(slots=True)
@@ -111,12 +113,13 @@ class FalkorGraphService:
             # wrote it, turning that filter into a tautology.
             index_queries = [
                 f"CREATE INDEX FOR (n:Letter) ON (n.{prop})"
-                for prop in sorted(GLOBAL_LETTER_PROPERTIES)
+                # The layer mark is one constant value on every Letter: no index.
+                for prop in sorted(GLOBAL_LETTER_PROPERTIES - {LAYER_PROPERTY})
             ]
 
             for cypher in index_queries:
                 try:
-                    self._execute(cypher, suppress_error_log=True)
+                    self._execute(cypher, suppress_error_log=True, layer=GraphLayer.CORRESPONDENCE)
                     logger.debug("Created index: %s", cypher)
                 except FalkorGraphError as e:
                     if "already exists" in str(e).lower() or "already indexed" in str(e).lower():
@@ -190,7 +193,10 @@ class FalkorGraphService:
             "project_id": letter.get("project_id"),
             "project": letter.get("project") or letter.get("project_id") or "KNPCC-11",
             "createdAt": current_time,
-            "lastUpdated": current_time
+            "lastUpdated": current_time,
+            # Says on the node itself that it records what a party wrote, not
+            # what the contract provides. The same for every tenant.
+            "graphLayer": GraphLayer.CORRESPONDENCE.value,
         }
 
         ref_list: List[Dict[str, Any]] = []
@@ -226,13 +232,15 @@ class FalkorGraphService:
             MERGE (src:Letter {normCode: $normCode})
             ON CREATE SET
                 src.createdAt = $createdAt,
-                src.lastUpdated = $lastUpdated
+                src.lastUpdated = $lastUpdated,
+                src.graph_layer = $graphLayer
             ON MATCH SET
-                src.lastUpdated = $lastUpdated
+                src.lastUpdated = $lastUpdated,
+                src.graph_layer = $graphLayer
             """
 
             # Execute the main upsert
-            self._execute(upsert_query, payload)
+            self._execute(upsert_query, payload, layer=GraphLayer.CORRESPONDENCE)
 
             # Process references if any exist
             if ref_list:
@@ -243,7 +251,8 @@ class FalkorGraphService:
                             "normCode": ref["normCode"],
                             "code": ref["code"],
                             "createdAt": current_time,
-                            "lastUpdated": current_time
+                            "lastUpdated": current_time,
+                            "graphLayer": GraphLayer.CORRESPONDENCE.value,
                         }
 
                         # Target Letter node: identity + write metadata only (G32).
@@ -253,11 +262,13 @@ class FalkorGraphService:
                         MERGE (dst:Letter {normCode: $normCode})
                         ON CREATE SET
                             dst.createdAt = $createdAt,
-                            dst.lastUpdated = $lastUpdated
+                            dst.lastUpdated = $lastUpdated,
+                            dst.graph_layer = $graphLayer
                         ON MATCH SET
-                            dst.lastUpdated = $lastUpdated
+                            dst.lastUpdated = $lastUpdated,
+                            dst.graph_layer = $graphLayer
                         """
-                        self._execute(target_query, target_payload)
+                        self._execute(target_query, target_payload, layer=GraphLayer.CORRESPONDENCE)
 
                         # Create the relationship with current timestamp
                         rel_payload = {
@@ -266,7 +277,8 @@ class FalkorGraphService:
                             "dstNorm": ref["normCode"],
                             "source": ref["source"],
                             "createdAt": current_time,
-                            "updatedAt": current_time
+                            "updatedAt": current_time,
+                            "graphLayer": GraphLayer.CORRESPONDENCE.value,
                         }
 
                         if ref["type"] == "REPLIES_TO":
@@ -274,17 +286,17 @@ class FalkorGraphService:
                             MATCH (src:Letter {normCode: $srcNorm}), (dst:Letter {normCode: $dstNorm})
                             MERGE (src)-[e:REPLIES_TO {owner_document_id: $ownerDocumentId}]->(dst)
                             ON CREATE SET e.source = $source, e.createdAt = $createdAt
-                            SET e.updatedAt = $updatedAt
+                            SET e.updatedAt = $updatedAt, e.graph_layer = $graphLayer
                             """
                         else:
                             rel_query = """
                             MATCH (src:Letter {normCode: $srcNorm}), (dst:Letter {normCode: $dstNorm})
                             MERGE (src)-[e:CITES {owner_document_id: $ownerDocumentId}]->(dst)
                             ON CREATE SET e.source = $source, e.createdAt = $createdAt
-                            SET e.updatedAt = $updatedAt
+                            SET e.updatedAt = $updatedAt, e.graph_layer = $graphLayer
                             """
 
-                        self._execute(rel_query, rel_payload)
+                        self._execute(rel_query, rel_payload, layer=GraphLayer.CORRESPONDENCE)
                     except FalkorGraphError as e:
                         logger.warning("Failed to process reference %s: %s", ref["normCode"], str(e))
                         continue
@@ -336,6 +348,7 @@ class FalkorGraphService:
                                 "desiredNormCodes": desired,
                                 "ownerDocumentId": owner_document_id,
                             },
+                            layer=GraphLayer.CORRESPONDENCE,
                         )
                     except FalkorGraphError as e:
                         logger.warning(
@@ -384,6 +397,7 @@ class FalkorGraphService:
             "MATCH (l:Letter {normCode: $normCode})<-[e]-(:Letter) "
             "RETURN count(e)",
             {"normCode": norm_code},
+            read_only=True,
         )
         # Defensive parse: a driver/test double may return None or a shape
         # without result rows. Unknown dependency count means we cannot prove the
@@ -407,12 +421,14 @@ class FalkorGraphService:
             self._execute(
                 "MATCH (l:Letter {normCode: $normCode})-[e]->(:Letter) DELETE e",
                 {"normCode": norm_code},
+                layer=GraphLayer.CORRESPONDENCE,
             )
             return True
 
         self._execute(
             "MATCH (l:Letter {normCode: $normCode}) DETACH DELETE l",
             {"normCode": norm_code},
+            layer=GraphLayer.CORRESPONDENCE,
         )
         logger.info("FalkorDB deleted letter node normCode=%s and its edges", norm_code)
         return True
@@ -455,6 +471,7 @@ class FalkorGraphService:
             result = self._execute(
                 "MATCH (letter:Letter {normCode:$norm}) RETURN DISTINCT letter.normCode AS normCode, toString(letter.createdAt) AS createdAt",
                 {"norm": norm},
+                read_only=True,
             )
         else:
             # For depth > 0, include root and neighbors
@@ -470,6 +487,7 @@ class FalkorGraphService:
                 ORDER BY createdAt ASC
                 """,
                 {"norm": norm},
+                read_only=True,
             )
 
         return self._parse_rows(result)
@@ -488,7 +506,7 @@ class FalkorGraphService:
         else:
             query = "MATCH (src:Letter)-[:CITES|REPLIES_TO]->(:Letter {normCode:$norm}) RETURN DISTINCT src.normCode AS normCode ORDER BY normCode ASC"
 
-        return self._parse_rows(self._execute(query, {"norm": norm}))
+        return self._parse_rows(self._execute(query, {"norm": norm}, read_only=True))
 
     def debug_get_letter_raw(self, norm_code: str) -> Optional[Dict[str, Any]]:
         """
@@ -506,6 +524,7 @@ class FalkorGraphService:
         result = self._execute(
             "MATCH (letter:Letter {normCode:$norm}) RETURN letter",
             {"norm": norm},
+            read_only=True,
         )
 
         rows = self._parse_rows(result)
@@ -522,7 +541,7 @@ class FalkorGraphService:
         if not self.enabled:
             return 0
 
-        result = self._execute("MATCH (n:Letter) RETURN count(n) AS count")
+        result = self._execute("MATCH (n:Letter) RETURN count(n) AS count", read_only=True)
         rows = self._parse_rows(result)
         if rows:
             return int(rows[0].get("count", 0))
@@ -534,7 +553,8 @@ class FalkorGraphService:
             return []
 
         result = self._execute(
-            f"MATCH (letter:Letter) RETURN letter.normCode AS normCode LIMIT {limit}"
+            f"MATCH (letter:Letter) RETURN letter.normCode AS normCode LIMIT {limit}",
+            read_only=True,
         )
 
         return self._parse_rows(result)
@@ -566,9 +586,16 @@ class FalkorGraphService:
         *,
         suppress_error_log: bool = False,
         read_only: Optional[bool] = None,
+        layer: Optional[GraphLayer] = None,
     ) -> Any:
         """
         Execute a Cypher query against FalkorDB.
+
+        ``layer`` names the layer a write belongs to (contract or
+        correspondence). A write that names anything of the other layer, or
+        nothing at all, raises ``GraphLayerViolation`` before anything is sent
+        (``services/graph_layers.py``). Every production statement passes
+        either ``layer=`` or ``read_only=True``.
 
         CRITICAL CONSTRAINTS:
         - Only ONE Cypher statement per call (no multiple statements with ;)
@@ -576,9 +603,11 @@ class FalkorGraphService:
         - For variable-length paths: minimum_hops must be <= maximum_hops
         - When querying with depth=0, only match the root node (no path traversal)
         """
-        client = self._get_client()
-
         cypher_stripped = cypher.strip()
+        if layer is not None:
+            assert_layer_write(cypher_stripped, layer)
+
+        client = self._get_client()
 
         # Count semicolons to detect multiple statements
         semicolon_count = cypher_stripped.count(";")

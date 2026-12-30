@@ -13,6 +13,10 @@ const OrganizationsPage = lazyWithRetry(() => import("./pages/OrganizationsPage"
 const ProjectsPage = lazyWithRetry(() => import("./pages/ProjectsPage"));
 const DocumentsPage = lazyWithRetry(() => import("./pages/DocumentsPage"));
 const ExtractionReviewQueuePage = lazyWithRetry(() => import("./pages/ExtractionReviewQueuePage"));
+const DecisionDocumentsPage = lazyWithRetry(() => import("./pages/DecisionDocumentsPage"));
+const LetterStatementsPage = lazyWithRetry(() => import("./pages/LetterStatementsPage"));
+const EventRegisterPage = lazyWithRetry(() => import("./pages/EventRegisterPage"));
+const PotentialClaimsPage = lazyWithRetry(() => import("./pages/PotentialClaimsPage"));
 const EnhancedDocumentsPage = lazyWithRetry(
   () => import("./pages/EnhancedDocumentsPage"),
 );
@@ -144,6 +148,7 @@ const AppRoutes = () => (
         <Route path="documents" element={<DocumentsPage />} />
         <Route path="documentsearch" element={<EnhancedDocumentsPage />} />
         <Route path="extraction-reviews" element={<ExtractionReviewQueuePage />} />
+        <Route path="decision-documents" element={<DecisionDocumentsPage />} />
         <Route path="tags" element={<TagsPage />} />
         <Route path="profile" element={<ProfilePage />} />
         <Route path="users" element={<UsersPage />} />
@@ -389,6 +394,30 @@ const AppRoutes = () => (
           element={
             <RoleGuard path="/contracts/timeline" fallback="/overview">
               <ContractTimelinePage />
+            </RoleGuard>
+          }
+        />
+        <Route
+          path="event-register"
+          element={
+            <RoleGuard path="/event-register" fallback="/overview">
+              <EventRegisterPage />
+            </RoleGuard>
+          }
+        />
+        <Route
+          path="potential-claims"
+          element={
+            <RoleGuard path="/potential-claims" fallback="/overview">
+              <PotentialClaimsPage />
+            </RoleGuard>
+          }
+        />
+        <Route
+          path="letter-statements"
+          element={
+            <RoleGuard path="/letter-statements" fallback="/overview">
+              <LetterStatementsPage />
             </RoleGuard>
           }
         />

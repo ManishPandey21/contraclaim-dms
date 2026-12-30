@@ -137,7 +137,12 @@ def test_no_production_cypher_reads_a_removed_letter_property() -> None:
 
 def test_global_letter_properties_is_identity_plus_write_metadata() -> None:
     """Pins the contract the reader test is derived from."""
-    assert GLOBAL_LETTER_PROPERTIES == frozenset({"normCode", "createdAt", "lastUpdated"})
+    # `graph_layer` is the same constant on every Letter node (it says the node
+    # records what a party wrote, not what the contract provides), so it is
+    # safe on a node shared across documents and tenants.
+    assert GLOBAL_LETTER_PROPERTIES == frozenset(
+        {"normCode", "createdAt", "lastUpdated", "graph_layer"}
+    )
     assert not (GLOBAL_LETTER_PROPERTIES & REMOVED_LETTER_PROPERTIES)
 
 

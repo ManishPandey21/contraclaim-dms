@@ -14,6 +14,7 @@ from ..contract_scope_resolver import (
 )
 from ..document_relationship_service import DocumentRelationshipService
 from ..evidence_graph_service import EvidenceGraphService
+from ..evidence_standing import ASSESSMENT_FLAG, classify_link, is_assessment
 from .matrix_evidence_authority import matrix_clause_fence
 from .matrix_registry import MATRIX_COLLECTIONS
 from .permission_receipts import VERIFIED, rejoinder_permission_states
@@ -308,6 +309,14 @@ class ArbitrationContextBuilder:
                 len(source_ledger),
                 current_user=current_user,
                 include_review_sources=include_unverified_graph_links,
+                context_warnings=context_warnings,
+            )
+        )
+        source_ledger.extend(
+            await self._event_register_sources(
+                draft,
+                len(source_ledger),
+                current_user=current_user,
                 context_warnings=context_warnings,
             )
         )
@@ -1215,6 +1224,103 @@ class ArbitrationContextBuilder:
             out.append(ledger_row)
         return out
 
+    async def _event_register_sources(
+        self,
+        draft: Dict[str, Any],
+        offset: int,
+        *,
+        current_user: Any,
+        context_warnings: List[str],
+    ) -> List[Dict[str, Any]]:
+        """Evidence-grade entries of the event register, through the one reading service.
+
+        Nothing is read unless drafting is switched on for this project
+        (`reading.drafting_reads_register`). The reading service applies the
+        register's own organisation, project, permission and pilot-list checks
+        with the drafter's user, returns only what a second person has verified
+        against its page, and words every entry as the statement of the party
+        that made it. A party's position may assist the chronology; it is never
+        offered as a source for a fact.
+        """
+        org_id, project_id = str(draft.get("organization_id") or ""), str(draft.get("project_id") or "")
+        if not org_id or not project_id:
+            return []
+        from ..event_register import reading as register_reading
+        from ..event_register.service import RegisterNotFound
+        from ..event_register.store import RegisterError
+        from ..policy_service import PolicyService
+
+        if not register_reading.drafting_reads_register(org_id, project_id):
+            return []
+        draft_type = str(getattr(draft.get("draft_type"), "value", draft.get("draft_type")) or "")
+        purpose = draft_type if draft_type in {"statement_of_defence", "rejoinder"} else "statement_of_claim"
+        try:
+            read = await register_reading.RegisterReadingService(
+                self.db, policy_service=PolicyService(db=self.db)
+            ).read(current_user, org_id=org_id, project_id=project_id, purpose=purpose)
+        except HTTPException as exc:
+            # Not permitted to read the register: the draft goes on without it, and says so.
+            context_warnings.append(
+                f"Event register entries were not read for this draft ({exc.detail})."
+            )
+            return []
+        except (RegisterNotFound, RegisterError) as exc:
+            context_warnings.append(f"Event register entries were not read for this draft ({exc}).")
+            return []
+        out: List[Dict[str, Any]] = []
+        for entry in read["entries"]:
+            party_case = entry["attribution"] == register_reading.PARTY_CASE
+            citation = entry["citation"]
+            page = citation.get("page_number")
+            ledger_row = {
+                "source_key": f"S{offset + len(out) + 1}",
+                "source_id": entry["entry_id"],
+                "source_type": "register_development",
+                "allowed_use": "chronology",
+                "permitted_uses": ["chronology"] if party_case else ["chronology", "fact"],
+                "label": condense(f"{entry['event_code']}: {entry['event_title'] or 'Register event'}", 180),
+                "citation": f"{entry['event_code']} ({entry['date'] or entry['document_date'] or 'undated'})",
+                # The attributed sentence, never the bare summary.
+                "snippet": condense(entry["text"], 650),
+                "page_numbers": [page] if page else [],
+                "clause_number": None,
+                "letter_no": None,
+                "verification_status": "verified",
+                "is_user_supplied": False,
+                "source_origin": "event_register",
+                "quality_flags": [],
+                "metadata": {
+                    "event_code": entry["event_code"],
+                    "event_uuid": entry["event_uuid"],
+                    "development_id": entry["entry_id"],
+                    "attribution": entry["attribution"],
+                    "statement_of": entry["statement_of"],
+                    "standing": entry["standing"],
+                    "reading": read["reading"],
+                    # Authority is re-resolved from this in `_annotate_source_quality`.
+                    "source_document_id": citation.get("document_id"),
+                },
+                "source_hash": "",
+            }
+            ledger_row["source_hash"] = source_hash(ledger_row)
+            out.append(ledger_row)
+        if out:
+            context_warnings.append(
+                "Event register entries are statements of the party named in each. A party's position is that "
+                "party's case and is not an established fact."
+            )
+        left_out = read["not_included"]["not_evidence_grade"]
+        if left_out:
+            context_warnings.append(
+                f"{left_out} event register entr{'y is' if left_out == 1 else 'ies are'} not yet verified by a "
+                "second person and were not read for this draft."
+            )
+        if read["truncated"]:
+            context_warnings.append(
+                f"Only the first {len(out)} of {read['total']} event register entries were read for this draft."
+            )
+        return out
+
     async def _load_chronology_event(self, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         event_id = row.get("chronology_event_id")
         chronology_id = row.get("chronology_id")
@@ -2074,13 +2180,22 @@ class ArbitrationContextBuilder:
                 # No document behind it - manual evidence, no jurisdiction.
                 else link.get("evidence_text")
             )
+            # A relationship a person made or approved is that person's
+            # assessment, not an established fact (services/evidence_standing).
+            # It may assist the chronology; it is not a source for a fact, which
+            # must rest on the underlying document.
+            standing = link.get("standing") or classify_link(link)
+            assessment = is_assessment(standing)
             row = {
                 "source_key": f"S{idx}",
                 "source_id": str(link.get("link_group_id") or link.get("_id")),
                 "source_type": "event_link",
                 "allowed_use": "chronology",
-                "permitted_uses": ["chronology", "fact"],
-                "label": f"{link.get('source_type')} {link.get('relation_type')} {link.get('target_type')}",
+                "permitted_uses": ["chronology"] if assessment else ["chronology", "fact"],
+                "label": (
+                    f"{link.get('source_type')} {link.get('relation_type')} {link.get('target_type')}"
+                    + (f" [{standing.get('label')}]" if assessment else "")
+                ),
                 "citation": link.get("relation_type"),
                 "snippet": condense(evidence_text, 650),
                 "page_numbers": [],
@@ -2089,8 +2204,15 @@ class ArbitrationContextBuilder:
                 "verification_status": link.get("status") or "verified",
                 "is_user_supplied": False,
                 "source_origin": "evidence_graph",
-                "quality_flags": [],
-                "metadata": {"link_group_id": link.get("link_group_id"), "relation_type": link.get("relation_type")},
+                "quality_flags": [ASSESSMENT_FLAG] if assessment else [],
+                "standing": standing,
+                "metadata": {
+                    "link_group_id": link.get("link_group_id"),
+                    "relation_type": link.get("relation_type"),
+                    "standing": standing.get("standing"),
+                    "assessed_by": standing.get("assessed_by"),
+                    "reviewed_by": standing.get("reviewed_by"),
+                },
                 "source_hash": "",
             }
             row["source_hash"] = source_hash(row)
@@ -2164,6 +2286,7 @@ class ArbitrationContextBuilder:
         origin_map = {
             "case_document_index": "documents",
             "case_chronology_matrix": "chronology",
+            "event_register": "chronology",
             "case_clause_matrix": "clauses",
             "case_issue_matrix": "issues",
             "case_claim-matrix": "claims",
@@ -2266,5 +2389,10 @@ class ArbitrationContextBuilder:
             row["evidence_strength"] = "strong" if not flags else ("medium" if flags == ["missing_snippet"] else "needs_review")
         if any("user_supplied" in row.get("quality_flags", []) for row in rows):
             context_warnings.append("Manual fact sources are not independent evidence and require legal review.")
+        if any(ASSESSMENT_FLAG in row.get("quality_flags", []) for row in rows):
+            context_warnings.append(
+                "Source ledger includes evidence register relationships that are assessments by named people. "
+                "A reviewed assessment is not an established or adjudicated fact; examine the underlying documents."
+            )
         if any("unverified_ai_suggestion" in row.get("quality_flags", []) for row in rows):
             context_warnings.append("Source ledger includes unverified AI graph suggestions.")

@@ -44,6 +44,7 @@ import {
   Eye,
   ListTree,
   ClipboardCheck,
+  Gavel,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import useRBAC from "@/hooks/useRBAC";
@@ -104,6 +105,12 @@ const Sidebar = () => {
       icon: <ClipboardCheck size={20} />,
       label: "Extraction Review",
       permission: "dms.document.review_extraction",
+    },
+    {
+      path: "/decision-documents",
+      icon: <Gavel size={20} />,
+      label: "Decision Documents",
+      permission: "dms.document.view",
     },
     //{ path: "/reference/663c9a72a3b039f4cd364bcf", icon: <FileSearch size={20} />, label: "Reference Page" },
 

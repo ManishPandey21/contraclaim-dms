@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ...models.contract_clause import ContractClause
+from ..graph_layers import EXTRACTED_NOT_AUTHORISED, LAYER_PROPERTY, GraphLayer, assert_layer_write
 
 logger = logging.getLogger(__name__)
 
@@ -162,12 +163,22 @@ class ClauseGraphService:
         for node in model.nodes:
             statements.append((
                 f"MERGE (n:{node.label} {{key: $key}}) SET n += $props",
-                {"key": node.key, "props": node.props_dict()},
+                {
+                    "key": node.key,
+                    "props": {
+                        **node.props_dict(),
+                        LAYER_PROPERTY: GraphLayer.CONTRACT_AUTHORITY.value,
+                        # Written at extraction, before review: a reading of
+                        # the file. The authorised graph is authority_graph.py.
+                        "authority_state": EXTRACTED_NOT_AUTHORISED,
+                    },
+                },
             ))
         for edge in model.edges:
             statements.append((
-                f"MATCH (a {{key: $from}}) MATCH (b {{key: $to}}) MERGE (a)-[:{edge.rel}]->(b)",
-                {"from": edge.from_key, "to": edge.to_key},
+                f"MATCH (a {{key: $from}}) MATCH (b {{key: $to}}) "
+                f"MERGE (a)-[r:{edge.rel}]->(b) SET r.{LAYER_PROPERTY} = $layer",
+                {"from": edge.from_key, "to": edge.to_key, "layer": GraphLayer.CONTRACT_AUTHORITY.value},
             ))
         return statements
 
@@ -183,6 +194,10 @@ class ClauseGraphService:
         if run is None:
             return 0
         statements = self.to_statements(model)
+        # This writer builds the contract layer only. Every statement is
+        # checked before the first one runs, so a refused batch writes nothing.
+        for cypher, _params in statements:
+            assert_layer_write(cypher, GraphLayer.CONTRACT_AUTHORITY)
         for cypher, params in statements:
             result = run(cypher, params)
             if hasattr(result, "__await__"):

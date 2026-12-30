@@ -109,6 +109,36 @@ class ClaimAssessmentService:
             max_iterations=3,
         )
 
+    async def _register_reading(self, claim: Dict[str, Any], current_user: Any) -> Optional[Dict[str, Any]]:
+        """Verified register entries of the events linked to this claim, kept with the assessment.
+
+        Read through the one reading service, and only where drafting is
+        switched on for the project. The entries are statements of the parties
+        named; they are stored beside the assessment for the assessor to read
+        and are not put to the contract question, which stays about the clauses.
+        """
+        from fastapi import HTTPException
+
+        from .event_register import reading
+        from .event_register.service import RegisterNotFound
+        from .event_register.store import RegisterError
+        from .policy_service import PolicyService
+
+        org_id, project_id = str(claim.get("organization_id") or ""), str(claim.get("project_id") or "")
+        if not reading.drafting_reads_register(org_id, project_id):
+            return None
+        db = await self._get_db()
+        try:
+            read = await reading.RegisterReadingService(db, policy_service=PolicyService(db=db)).read(
+                current_user, org_id=org_id, project_id=project_id, purpose="claim_assessment",
+                claim_id=str(claim.get("_id")),
+            )
+        except HTTPException as exc:
+            return {"read": False, "reason": str(exc.detail)}
+        except (RegisterNotFound, RegisterError) as exc:
+            return {"read": False, "reason": str(exc)}
+        return {"read": True, **read}
+
     async def assess(
         self, claim: Dict[str, Any], current_user: Any, retrieval_service: Any
     ) -> Dict[str, Any]:
@@ -122,6 +152,8 @@ class ClaimAssessmentService:
                 out.append(item.model_dump() if hasattr(item, "model_dump") else dict(item))
             return out
 
+        register_reading = await self._register_reading(claim, current_user)
+
         record = ClaimAssessment(
             claim_id=str(claim.get("_id")),
             organization_id=claim.get("organization_id"),
@@ -133,6 +165,9 @@ class ClaimAssessmentService:
             trace=_dump(getattr(response, "trace", None)),
             created_by=getattr(current_user, "id", None),
         ).model_dump(by_alias=True)
+
+        if register_reading is not None:
+            record["register_reading"] = register_reading
 
         db = await self._get_db()
         await db.claim_assessments.insert_one(record)

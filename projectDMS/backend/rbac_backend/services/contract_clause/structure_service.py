@@ -502,6 +502,9 @@ class ContractStructureService:
             "special_condition_items_unverified": sum(1 for item in items if not item["verified"]),
             "item_numbers_not_found": gaps,
         }
+        from .authority_graph import reconcile_after_change
+
+        summary["authority_graph"] = await reconcile_after_change(self.db, [document_id])
         await self._audit("contract_structure.confirmed", current_user, scope, "contract_document",
                           document_id, reason, summary)
         return summary
@@ -560,6 +563,9 @@ class ContractStructureService:
             }},
         )
         summary["document_id"] = document_id
+        from .authority_graph import reconcile_after_change
+
+        summary["authority_graph"] = await reconcile_after_change(self.db, [document_id])
         await self._audit(
             "contract_structure.general_conditions_rebuilt", current_user,
             {"org_id": org_id, "project_id": project_id, "contract_id": contract_id},
@@ -698,6 +704,11 @@ class ContractStructureService:
             "before": {key: item.get(key) for key in keys},
             "after": {key: fields[key] for key in keys},
         })
+        from .authority_graph import reconcile_after_change
+
+        # A verified item is an amendment link in the authority graph; one
+        # whose verification was withdrawn or whose target changed is not.
+        await reconcile_after_change(self.db, [item.get("document_id")])
         return {**item, **fields}
 
     async def classify_item(self, current_user, *, modification_id: str, classification: str, reason: str,
