@@ -323,6 +323,23 @@ approvals:
     approved_on: "2026-12-25"
     expires_on: "2026-12-31"
     evidence: "This record has effect only through the owner's own merge of it on the release branch."
+  # The KNPCC-05 event register pilot release adds the real-MongoDB suites of
+  # the graph, evidence, conflict and event register changes (#226 to #253) to
+  # the CI must-run step. This record also brings to release/contraclaim-rc1
+  # the ledger entry and production pointer already on main (#229, #230, #231),
+  # so that the branch names the release running now (3d2ae266).
+  - id: gov-2026-12-29-event-register-pilot-release-rc1
+    kind: governance_change
+    scope:
+      paths:
+        - .github/workflows/ci.yml
+    reason: "Add the real-MongoDB suites of the event register and related changes to the must-run CI step, in the KNPCC-05 event register pilot release."
+    baseline_sha: 3d2ae2667635ab7482be16c36c0ccebf9c22b5ca
+    reviewed_change: "#226 and #232 to #254, through the release pull request into release/contraclaim-rc1 that follows this record"
+    approved_by: ManishPandey21
+    approved_on: "2026-12-29"
+    expires_on: "2027-01-15"
+    evidence: "This record has effect only through the owner's own merge of it on the release branch."
 
 # One entry per production release tag: who brings the release back to main,
 # through which PR, and whether that is done. Status:
