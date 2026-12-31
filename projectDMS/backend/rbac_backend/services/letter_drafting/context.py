@@ -29,6 +29,7 @@ def condense_text(value: Optional[str], width: int = 600) -> Optional[str]:
     return shorten(normalized, width=width, placeholder="...")
 
 
+from ..evidence_standing import HAND_ENTERED
 from ..publication_policy import consumable_fact_text, consumable_summary
 from .clause_checker import normalize_cited_clause, parent_and_item
 
@@ -577,7 +578,7 @@ class DraftContextBuilder:
     async def _register_sources(
         self, org_id: str, project_id: str, warnings: List[str]
     ) -> List[SourceEvidence]:
-        """Key dates / variation / bank-guarantee register rows as fact evidence."""
+        """Key dates / variation / bank-guarantee register rows: typed by a person, so to be referred to, not proof."""
         if self.db is None or not org_id or not project_id:
             return []
         scope = {"organization_id": org_id, "project_id": project_id}
@@ -610,7 +611,7 @@ class DraftContextBuilder:
                     label=f"Key date: {row.get('title') or row.get('milestone_ref') or 'milestone'}",
                     text=text,
                     snippet=condense_text(text, 240),
-                    metadata={"register": "key_dates", "date": date},
+                    metadata={"register": "key_dates", "date": date, **HAND_ENTERED},
                 )
             )
         for row in await _rows("variations", "created_at"):
@@ -635,7 +636,7 @@ class DraftContextBuilder:
                     label=f"Variation {row.get('variation_number') or ''}".strip(),
                     text=text,
                     snippet=condense_text(text, 240),
-                    metadata={"register": "variations"},
+                    metadata={"register": "variations", **HAND_ENTERED},
                 )
             )
         for row in await _rows("bank_guarantees", "bg_expiry_date"):
@@ -663,7 +664,7 @@ class DraftContextBuilder:
                     label=f"Bank guarantee {row.get('bg_number') or ''}".strip(),
                     text=text,
                     snippet=condense_text(text, 240),
-                    metadata={"register": "bank_guarantees", "expiry": expiry},
+                    metadata={"register": "bank_guarantees", "expiry": expiry, **HAND_ENTERED},
                 )
             )
         return sources
