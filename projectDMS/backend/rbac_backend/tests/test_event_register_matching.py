@@ -117,3 +117,52 @@ def test_the_allow_list_decides_which_projects_are_processed_and_read():
     assert scope.reading_allowed("org-a", "p1", settings(True, "org-a:p1"))
     assert not scope.reading_allowed("org-a", "p2", settings(True, "org-a:p1"))
     assert scope.reading_allowed("org-a", "p2", settings(True, ""))
+
+
+# What the first trial on real letters showed. The wording is invented.
+def _meeting(proposition: str, day: str = "2026-05-14", **fields):
+    return _statement(proposition, event_type="meeting", dates=[{"date_type": "occurrence", "value": day}], **fields)
+
+
+def _event(category: str, statement):
+    return matching.profile_of(
+        {"event_uuid": "e1", "title": statement["proposition"], "category": category},
+        [{"assertion_id": "a0", "citation": {"document_id": "L1"}, "development_date": "2026-05-14"}], {"a0": statement})
+
+
+def test_the_issue_of_a_letter_is_never_joined_with_another_event():
+    issued = _statement("Contractor issued letter ABC/KN/2026/117", kind="record", event_type="letter_issued")
+    profile = _event("letter_issued", issued)
+    assert matching.decide(matching.statement_features(issued), [profile]).event_uuid is None
+    # And nothing else is attached to it, however alike the words are.
+    alike = matching.statement_features(_statement("Contractor issued letter ABC/KN/2026/117", event_type="letter"))
+    decision = matching.decide(alike, [profile])
+    assert decision.event_uuid is None and decision.candidates == ()
+
+
+def test_two_accounts_of_a_meeting_on_one_date_are_one_event_and_another_date_is_another():
+    profile = _event("meeting", _meeting("Contractor states: a meeting was held on 14.05.2026 on invitation"))
+    told = "Employer states: the parties met and a meeting was held on 14.05.2026 at the site office"
+    assert matching.decide(matching.statement_features(_meeting(told)), [profile]).event_uuid == "e1"
+    later = matching.statement_features(_meeting(told.replace("14.05", "21.05"), "2026-05-21"))
+    assert matching.decide(later, [profile]).event_uuid is None
+
+
+def test_a_cited_memorandum_or_an_earlier_meeting_does_not_date_the_position():
+    cited = _statement("Contractor disputes the Memorandum dated 03.06.2024",
+                       dates=[{"date_type": "document", "value": "2024-06-03", "text_as_written": "03.06.2024"}])
+    assert matching.development_date(cited, "2026-06-01")["development_date"] == date(2026, 6, 1)
+    told = [{"date_type": "occurrence", "value": "2026-05-14", "text_as_written": "14.05.2026"}]
+    conveyed = _statement("Employer notifies: with reference to the discussions held on 14.05.2026, conveys its decision", dates=told)
+    assert matching.development_date(conveyed, "2026-06-01")["date_type"] == "document"
+    stopped = _statement("Contractor alleges: work was stopped on 14.05.2026", dates=told)
+    assert matching.development_date(stopped, "2026-06-01")["development_date"] == date(2026, 5, 14)
+    met = _meeting("Employer states: a meeting was held on 14.05.2026")
+    met["dates"] = told
+    assert matching.development_date(met, "2026-06-01")["development_date"] == date(2026, 5, 14)
+
+
+def test_a_title_ends_at_a_word():
+    title = matching.event_title({"proposition": "Contractor alleges: " + "delayed handover " * 20})
+    assert len(title) <= 161 and title.endswith(("delayed…", "handover…"))
+    assert matching.event_title({"proposition": "Contractor alleges: a short matter"}) == "Contractor alleges: a short matter"

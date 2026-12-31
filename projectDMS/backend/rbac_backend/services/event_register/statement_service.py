@@ -83,6 +83,16 @@ def _iso_date(value: Any) -> Optional[str]:
     return text[:10] if re.match(r"\d{4}-\d{2}-\d{2}", text) else (text or None)
 
 
+def _same_words(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+    """Whether two readings of one revision cite the same words: one place lies within the other."""
+    ca, cb = a.get("citation") or {}, b.get("citation") or {}
+    if ca.get("page_number") != cb.get("page_number") or (a.get("kind") == "record") != (b.get("kind") == "record"):
+        return False
+    first, last = int(ca.get("start") or 0), int(ca.get("end") or 0)
+    start, end = int(cb.get("start") or 0), int(cb.get("end") or 0)
+    return (start <= first and last <= end) or (first <= start and end <= last)
+
+
 class StatementService:
     def __init__(self, db: Any, policy_service: Any = None, proposer: Optional[Proposer] = None,
                  model_name: Optional[str] = None, prompt_version: Optional[str] = None,
@@ -174,7 +184,7 @@ class StatementService:
                 "what the Contract provides is read from its authorised clauses"
             )
         out: Dict[str, Any] = {"document_id": evidence.document_id, "canonical_revision": evidence.canonical_revision,
-                               "recorded": 0, "already_recorded": 0, "carried_forward": 0, "made_stale": 0,
+                               "recorded": 0, "already_recorded": 0, "carried_forward": 0, "made_stale": 0, "read_again": 0,
                                "model_proposals": None, "unavailable": None}
         if evidence.status != EVIDENCE_PUBLISHED or not evidence.pages:
             out["unavailable"] = (f"The page text of this document is not available to read (evidence {evidence.status}). "
@@ -225,6 +235,22 @@ class StatementService:
                 "citation.canonical_revision": {"$lt": source["canonical_revision"]},
             })
         ]
+        # The same revision read before by an earlier version of the rules. What a person wrote or checked at a
+        # place stands, and the new reading does not repeat it; the rest gives way to the new reading.
+        older = [
+            row async for row in self.db[ASSERTIONS].find({
+                **key, "citation.document_id": evidence.document_id, "state": RecordState.ACTIVE.value,
+                "citation.canonical_revision": source["canonical_revision"],
+                "extraction.extractor_version": {"$ne": statements.EXTRACTOR_VERSION},
+                "origin": {"$in": [Origin.RULE.value, Origin.PERSON.value]},
+            })
+        ]
+        stands = [row for row in older if row.get("origin") == Origin.PERSON.value
+                  or row.get("review_state") not in (None, ReviewState.UNREVIEWED.value)]
+        rows = [row for row in rows if not any(
+            _same_words(row, kept) and (kept.get("review_state") != ReviewState.REJECTED.value
+                                        or kept.get("stance") == row.get("stance")) for kept in stands)]
+        given_way = [row for row in older if row not in stands]
         # The same words on the same page keep the checks people already made.
         carried: Dict[Any, Dict[str, Any]] = {}
         for old in earlier:
@@ -250,6 +276,25 @@ class StatementService:
                 if old:
                     replaced[old["assertion_id"]] = row["assertion_id"]
         now = _now()
+        for old in given_way:
+            new_id = next((row["assertion_id"] for row in rows if _same_words(row, old) and row["kind"] == old.get("kind")),
+                          None)
+            gone = {"state": RecordState.SUPERSEDED.value, "superseded_by_assertion_id": new_id,
+                    "replaced_by_extractor": f"{statements.EXTRACTOR_ID}@{statements.EXTRACTOR_VERSION}"}
+            updated = await self.db[ASSERTIONS].update_one(
+                {**key, "assertion_id": old["assertion_id"], "state": RecordState.ACTIVE.value,
+                 "review_state": {"$in": [None, ReviewState.UNREVIEWED.value]}},
+                {"$set": {**gone, "updated_at": now}},
+            )
+            if updated.modified_count:
+                out["read_again"] += 1
+                await self.store._revise(
+                    key, "assertion", old["assertion_id"],
+                    await self.store._next_revision(key, "assertion", old["assertion_id"]), "superseded_by_newer_rules",
+                    actor_id=actor_id, origin=Origin.RULE.value,
+                    reason=f"The letter was read again by version {statements.EXTRACTOR_VERSION} of the rules",
+                    before={"state": RecordState.ACTIVE.value}, after=gone,
+                )
         for old in earlier:
             new_id = replaced.get(old["assertion_id"])
             change = ({"state": RecordState.SUPERSEDED.value, "superseded_by_assertion_id": new_id} if new_id
