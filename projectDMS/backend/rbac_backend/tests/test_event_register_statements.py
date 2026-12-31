@@ -456,3 +456,85 @@ def test_switched_on_without_a_model_it_says_so_and_uses_the_rules(monkeypatch) 
     monkeypatch.setattr(generator.LLMGenerator, "available", property(lambda self: True))
     service = build_statement_service(object())
     assert service.proposer is not None and service.prompt_version == "letter_statements_prompt.v1"
+
+
+# --------------------------------------------------------------------------- #
+# What the first trial on real letters showed. The wording below is invented.
+# --------------------------------------------------------------------------- #
+def _document(document_id: str, sender: str, number: str) -> Dict[str, Any]:
+    return {"document_id": document_id, "canonical_revision": 1, "canonical_sha256": "c" * 64, "sender": sender,
+            "recipient": "The addressee", "letter_no": number, "letter_date": "2026-06-01"}
+
+
+def _read(sentence: str, sender: str = "ABC Infra", number: str = "ABC/1") -> List[Dict[str, Any]]:
+    rows = extract_statements(_document("T1", sender, number), [PageText(1, 0, sentence)], ROLES)["statements"]
+    return [row for row in rows if row["kind"] == "position"]
+
+
+@pytest.mark.parametrize("sentence", [
+    "The disputes notified by the Contractor were referred to the Board under Clause 20.",
+    "Notice of Contract Disputes in respect of Section 4 of the Works, for your record.",
+    "The Employer refers to the mechanism for resolution of disputes between the Parties to the Contract.",
+])
+def test_the_noun_dispute_is_a_subject_and_not_a_stance(sentence) -> None:
+    assert [row["stance"] for row in _read(sentence)] == []
+
+
+@pytest.mark.parametrize("sentence, sender, stance", [
+    ("The Contractor specifically disputes the measurement recorded for Pier 14.", "ABC Infra", "disputes"),
+    ("The Contractor respectfully disagrees with the assessment made for Pier 14.", "ABC Infra", "disputes"),
+    ("The Circular dated 03.06.2024 has no application to the present Contract.", "ABC Infra", "disputes"),
+    ("The Contractor has considered the Employer's proposal and, in good faith, agrees to attend the joint survey.",
+     "ABC Infra", "undertakes"),
+    ("The Contractor's attendance shall not be construed as an acceptance of the revised programme.",
+     "ABC Infra", "reserves"),
+    ("The Employer has neither rejected nor accepted the proposal for the revised alignment.",
+     "Metro Rail Corporation Limited", "denies"),
+    ("The Employer hereby conveys its decision on the proposal for the revised alignment.",
+     "Metro Rail Corporation Limited", "notifies"),
+])
+def test_what_a_party_does_in_so_many_words_gives_the_stance(sentence, sender, stance) -> None:
+    assert [row["stance"] for row in _read(sentence, sender)] == [stance]
+
+
+def test_the_writer_telling_what_the_other_side_did_is_not_the_writers_own_act() -> None:
+    sentence = "The Contractor disputes the measurement recorded for Pier 14 of the viaduct."
+    assert [row["stance"] for row in _read(sentence)] == ["disputes"]
+    assert _read(sentence, "Metro Rail Corporation Limited", "MRC/1") == []
+
+
+def test_the_standard_closing_is_kept_and_marked_and_a_particular_reservation_is_not_marked() -> None:
+    closing = _read("This letter is issued without prejudice to the Contractor's rights under the Contract and at law.")
+    assert [(row["stance"], statements.GENERAL_RESERVATION in row["review_flags"]) for row in closing] == [("reserves", True)]
+    particular = _read("The Contractor reserves its right to claim the cost of idle plant at Pier 14.")
+    assert [(row["stance"], statements.GENERAL_RESERVATION in row["review_flags"]) for row in particular] == [("reserves", False)]
+
+
+def test_part_of_a_file_number_is_not_a_date() -> None:
+    assert statements.find_dates("The Memorandum No. F.1/2/2024-ABC is not applicable to this Contract.") == []
+    found = statements.find_dates("The Memorandum No. F.1/2/2024-ABC dated 03.06.2024 is not applicable.")
+    assert [item["value"] for item in found] == ["2024-06-03"]
+
+
+def test_a_meeting_that_took_place_is_a_meeting_and_one_still_to_come_is_not() -> None:
+    held = _read("The Employer invited the Contractor to a meeting, which was held on 14.05.2026 at the site office.")
+    assert [(row["event_type"], [d["value"] for d in row["dates"]]) for row in held] == [("meeting", ["2026-05-14"])]
+    assert held[0]["proposition"].split(":")[0].endswith("states")
+    assert not any(row["event_type"] == "meeting" for row in _read(
+        "The progress meeting will be held on 14.05.2026 at the site office of the Employer."))
+
+
+def test_the_letterhead_and_the_salutation_are_not_part_of_the_statement() -> None:
+    page = ("ABC INFRA LIMITED REGD OFFICE NEW DELHI Dear Sir, "
+            "The Contractor specifically disputes the measurement recorded for Pier 14.")
+    rows = _read(page)
+    assert len(rows) == 1
+    citation = rows[0]["citation"]
+    assert page[citation["start"]:citation["end"]] == (
+        "The Contractor specifically disputes the measurement recorded for Pier 14.")
+
+
+def test_a_letter_number_broken_by_the_scan_still_gives_the_letters_own_record() -> None:
+    rows = extract_statements(_document("T1", "XYZ Consultants", "XYZ/ENG/2026/01917"),
+                              [PageText(1, 0, "Ref: XYZ/ENG /2026/ 01917\n\nThe programme is under review.")], ROLES)["statements"]
+    assert [row["event_type"] for row in rows if row["kind"] == "record"] == ["letter_issued"]

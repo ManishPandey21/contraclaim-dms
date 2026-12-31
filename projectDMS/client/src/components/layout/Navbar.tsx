@@ -18,10 +18,12 @@ const Navbar = ({ compact = false }: { compact?: boolean }) => {
       data-compact={compact || undefined}
       className={`bg-white border-b border-gray-200 ${compact ? "py-1 px-4" : "py-3 px-6"}`}
     >
-      <div className={`flex items-center justify-between ${compact ? "flex-nowrap gap-x-3" : "flex-wrap gap-3"}`}>
+      <div className={`flex items-center justify-between ${compact ? "flex-nowrap gap-x-3" : "flex-wrap gap-3 xl:flex-nowrap"}`}>
         <TenantScopeBar />
 
-        <div className={`ml-auto flex items-center ${compact ? "shrink-0 gap-1" : "flex-wrap gap-2 sm:gap-4"}`}>
+        {/* From a laptop width up the bar is one row whatever is selected: the selectors give
+            way (TenantScopeBar) instead of the search field dropping to a second row. */}
+        <div className={`ml-auto flex items-center ${compact ? "shrink-0 gap-1" : "flex-wrap gap-2 sm:gap-4 xl:shrink-0 xl:flex-nowrap"}`}>
           {/* On a compact bar the search field gives way before the bar wraps onto a second row. */}
           <div className={`relative min-w-56 flex-1 sm:flex-none ${compact ? "hidden 2xl:block" : ""}`}>
             <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">

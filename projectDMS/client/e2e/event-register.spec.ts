@@ -283,4 +283,31 @@ test.describe("Event register workflow", () => {
     }
     await shot(page, "06-phone-event-open");
   });
+
+  test("the menu's Event Register link opens the register", async ({ page }) => {
+    const state = new RegisterState();
+    await mockApi(page, state);
+    await page.goto("/overview");
+    const link = page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Event Register" });
+    await link.click();
+    await expect(page).toHaveURL(/\/event-register$/);
+    await expect(page.getByRole("heading", { name: "Event register", level: 1 })).toBeVisible();
+    await expect(link).toHaveAttribute("aria-current", "page");
+    await expect(page.getByTestId("event-EVT-A1-000001")).toBeVisible();
+    await link.scrollIntoViewIfNeeded();
+    await page.getByRole("heading", { name: "Event register", level: 1 }).hover();
+    await shot(page, "09-menu-link-register-open");
+  });
+
+  test("on a project where the register is off, the link opens a page that says so", async ({ page }) => {
+    const state = new RegisterState();
+    await mockApi(page, state);
+    // The server's own answer while the switch is off for the selected project.
+    await page.route("**/api/event-register/**", (route) =>
+      json(route, { detail: "The event register is not switched on for this project" }, 404));
+    await page.goto("/overview");
+    await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Event Register" }).click();
+    await expect(page.getByRole("status")).toContainText("The event register is not switched on for this project.");
+    await shot(page, "10-menu-link-register-off");
+  });
 });

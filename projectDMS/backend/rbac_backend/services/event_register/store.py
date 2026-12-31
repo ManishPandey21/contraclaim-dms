@@ -648,6 +648,67 @@ class RegisterStore:
             changed += 1
         return changed
 
+    async def _worked_on(self, key: Mapping[str, str], event: Mapping[str, Any]) -> bool:
+        """Whether a person reviewed, corrected, merged into or linked this event."""
+        if event.get("review_state") not in (None, ReviewState.UNREVIEWED.value) or event.get("human_edited_fields"):
+            return True
+        uuid = event["event_uuid"]
+        if await self.db[EVENTS].find_one({**key, "merged_into_event_uuid": uuid}, {"_id": 1}):
+            return True
+        return bool(
+            await self.db[RECORD_LINKS].find_one({**key, "event_uuid": uuid, "state": RecordState.ACTIVE.value}, {"_id": 1})
+            or await self.db[POTENTIAL_CLAIMS].find_one({**key, "event_uuids": uuid}, {"_id": 1}))
+
+    async def replace_reading(self, key: Mapping[str, str], assertion_id: str, *,
+                              run_id: Optional[str]) -> Dict[str, Any]:
+        """Newer rules read the same words again: the place of the earlier statement is given up.
+
+        A development nobody worked on is superseded, and its event is
+        withdrawn when nothing is left in it. Where a person reviewed or
+        edited the development or its event, it stays in the reading, stale
+        and flagged, for that person to decide. Nothing is deleted.
+        """
+        out: Dict[str, Any] = {"replaced": 0, "stale": 0, "events": []}
+        reason = "The letter was read again by newer rules"
+        rows = [d async for d in self.db[DEVELOPMENTS].find(
+            {**key, "assertion_id": assertion_id, "state": RecordState.ACTIVE.value})]
+        for row in rows:
+            now, identifier = _now(), row["development_id"]
+            event = await self.db[EVENTS].find_one({**key, "event_uuid": row["event_uuid"]})
+            kept = bool(row.get("review_state") not in (None, ReviewState.UNREVIEWED.value)
+                        or row.get("human_edited_fields") or not event or await self._worked_on(key, event))
+            state = RecordState.STALE.value if kept else RecordState.SUPERSEDED.value
+            change: Dict[str, Any] = {"$set": {"state": state, "updated_at": now, "run_id": run_id}}
+            if kept:
+                change["$addToSet"] = {"review_flags": "read_again"}
+            else:
+                change["$set"]["superseded_at"] = now
+            updated = await self.db[DEVELOPMENTS].update_one(
+                {**key, "development_id": identifier, "state": RecordState.ACTIVE.value,
+                 "review_state": row.get("review_state")}, change)
+            if not updated.modified_count:
+                raise RegisterConflict("The development changed while the letter was being read again")
+            await self._revise(key, "development", identifier, await self._next_revision(key, "development", identifier),
+                               "flagged_stale" if kept else "superseded_by_newer_rules", actor_id=None,
+                               origin=Origin.RULE.value, reason=reason,
+                               before={"state": row.get("state")}, after={"state": state})
+            out["stale" if kept else "replaced"] += 1
+            out["events"].append(str(row["event_uuid"]))
+            if kept or await self.db[DEVELOPMENTS].find_one(
+                    {**key, "event_uuid": row["event_uuid"],
+                     "state": {"$in": [RecordState.ACTIVE.value, RecordState.STALE.value]}}, {"_id": 1}):
+                continue
+            revision = await self._following(key, "event", row["event_uuid"], event)
+            gone = {"state": RecordState.WITHDRAWN.value, "withdrawn_at": now, "withdrawal_reason": reason}
+            closed = await self.db[EVENTS].update_one(
+                {**key, "event_uuid": row["event_uuid"], "state": RecordState.ACTIVE.value, "revision": event.get("revision")},
+                {"$set": {**gone, "revision": revision, "updated_at": now}})
+            if closed.modified_count:
+                await self._revise(key, "event", row["event_uuid"], revision, "withdrawn", actor_id=None,
+                                   origin=Origin.RULE.value, reason=reason,
+                                   before={"state": event.get("state")}, after=gone)
+        return out
+
     async def carry_forward(self, key: Mapping[str, str], *, earlier: Mapping[str, Any], later: Mapping[str, Any],
                             run_id: Optional[str]) -> int:
         """The same statement on an unchanged page of a new revision: its place and its review carry over."""

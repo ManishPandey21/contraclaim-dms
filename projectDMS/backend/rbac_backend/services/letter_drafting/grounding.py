@@ -5,8 +5,9 @@ sentence of the draft is classified; a sentence that states a fact must be
 backed by an independent source passage that carries the same specifics
 (numbers, dates, references) and most of the same content words. The sender's
 own letter backs only statements attributed to the sender, never a statement
-of fact. A citation alone does not make a sentence supported: the cited
-clause's text must overlap the sentence.
+of fact. The same holds for an earlier letter and for a party's position. A
+citation alone does not make a sentence supported: the cited clause's text must
+overlap the sentence.
 
 This is a lexical check. It cannot judge meaning, so it is tuned to refuse
 rather than accept: a sentence it cannot match is ``unsupported``, and a
@@ -425,6 +426,10 @@ def analyse(draft: str, inputs: GroundingInputs) -> List[GroundingStatement]:
             # about what a clause provides, never one about what happened.
             provision = bool(clauses) or bool(_PROVISION.search(claim_text))
             pool = [p for p in evidence if provision or not (p.source and p.source.source_type == "contract_clause")]
+            # An earlier letter or a party's position can be referred to; it proves
+            # nothing, so it backs no statement of fact.
+            unproven = [p for p in pool if p.source and p.source.allowed_use == "history_only"]
+            pool = [p for p in pool if not (p.source and p.source.allowed_use == "history_only")]
             passage, score = _best(words, specifics, pool + user)
             contradiction = _contradiction(specifics, passage) if passage and specifics and score >= PARTIAL_AT * 0.9 else None
             if contradiction:
@@ -435,9 +440,9 @@ def analyse(draft: str, inputs: GroundingInputs) -> List[GroundingStatement]:
                 status = "partially_supported"
             else:
                 status = "unsupported"
-                only_sender, s_score = _best(words, specifics, sender)
+                only_sender, s_score = _best(words, specifics, sender + unproven)
                 if s_score >= SUPPORTED_AT:
-                    classification = "unverified_assertion"  # the sender's claim restated as fact
+                    classification = "unverified_assertion"  # somebody's claim restated as fact
             statements.append(_statement(
                 sentence, classification=classification, status=status, material=True,
                 contradiction=contradiction, requires_confirmation=status in {"unsupported", "partially_supported"},
