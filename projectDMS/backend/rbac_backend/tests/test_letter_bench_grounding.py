@@ -182,10 +182,17 @@ def test_framing_lines_and_positions_are_not_facts() -> None:
     assert [s.status for s in statements] == ["not_applicable"]
 
 
-@pytest.mark.parametrize("metadata", [{}, {"register": "event_register", "attribution": "party_case"}])
-def test_an_earlier_letter_or_a_partys_position_backs_no_statement_of_fact(metadata) -> None:
+@pytest.mark.parametrize(
+    "allowed_use, metadata",
+    [
+        ("history_only", {}),  # an earlier letter
+        ("history_only", {"register": "event_register", "attribution": "party_case"}),  # a party's position
+        ("fact", {"register": "variations", "quality_flags": ["assessment_not_established"]}),  # a typed register value
+    ],
+)
+def test_what_was_said_or_typed_in_backs_no_statement_of_fact(allowed_use, metadata) -> None:
     words = "The access road to Station 4 was handed over 46 days late."
-    said = SourceEvidence(source_id="said", source_type="context_document", allowed_use="history_only", label="Said",
+    said = SourceEvidence(source_id="said", source_type="context_document", allowed_use=allowed_use, label="Said",
                           text=words, metadata=metadata)
     [refused] = analyse(words, GroundingInputs(sources=[said]))
     assert refused.status == "unsupported" and refused.requires_confirmation

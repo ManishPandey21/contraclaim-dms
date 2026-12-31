@@ -802,6 +802,7 @@ def _fact_source() -> SimpleNamespace:
         allowed_use="fact",
         source_type="context_document",
         clause_number=None,
+        metadata={},
     )
 
 

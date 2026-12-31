@@ -1533,3 +1533,19 @@ async def test_an_account_with_no_organisation_selected_is_told_when_selecting_o
     assert (await service.availability_for(superadmin("sa2"))).select_organization is False  # not a pilot user
     # An account with its own organisation is answered for that organisation.
     assert (await service.availability_for(_user("user9"))).select_organization is False
+
+
+async def test_a_letter_opens_for_the_represented_party_on_record(monkeypatch) -> None:
+    service, db, _ = _bench(monkeypatch, StubLLM())
+    role = lambda: service._default_role(ORG, PROJECT)  # noqa: E731
+    assert await role() == "contractor"
+    db.letters.docs.append({"organization_id": ORG, "project_id": PROJECT, "strategy_role": "engineer"})
+    assert await role() == "engineer"
+    db.project_engagements.docs.append(
+        {"organization_id": "other-org", "project_id": PROJECT, "represented_party": "contractor"}
+    )
+    assert await role() == "engineer"  # another organisation's record says nothing about this one
+    db.project_engagements.docs.append(
+        {"organization_id": ORG, "project_id": PROJECT, "represented_party": "employer"}
+    )
+    assert await role() == "employer"

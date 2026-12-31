@@ -16,12 +16,15 @@ from types import SimpleNamespace
 import pytest
 
 from rbac_backend.models.letter_drafting import (
+    DraftContextBundle,
     DraftRunCreateRequest,
     IncomingLetterAnalysis,
     SourceEvidence,
 )
 from rbac_backend.services.contract_scope_resolver import ProjectEvidenceUniverse
+from rbac_backend.services.evidence_standing import HAND_ENTERED, may_support_a_fact
 from rbac_backend.services.letter_drafting.context import DraftContextBuilder
+from rbac_backend.services.letter_drafting.generator import format_sources_for_prompt
 from rbac_backend.services.letter_drafting.incoming_analyzer import IncomingLetterAnalyzer
 from rbac_backend.services.letter_drafting.planning import PlanningSheetBuilder
 
@@ -291,8 +294,31 @@ async def test_register_sources_cover_key_dates_variations_bgs():
     assert any(label.startswith("Key date:") for label in labels)
     assert any(label.startswith("Variation") for label in labels)
     assert any(label.startswith("Bank guarantee") for label in labels)
-    assert all(s.allowed_use == "fact" for s in sources)
     assert not warnings
+    # Somebody typed these values: they are offered as such, never as proof.
+    assert not any(may_support_a_fact(s.allowed_use, s.metadata) for s in sources)
+    prompt = format_sources_for_prompt(sources)
+    assert "context_document/fact" not in prompt
+    assert prompt.count("entered in a project register by a person - refer to it, not proof") == 3
+    assert "4500000" in prompt  # still there to refer to
+
+
+def test_a_plan_rests_on_records_and_not_on_typed_register_values():
+    typed = SourceEvidence(
+        source_id="typed", source_type="context_document", allowed_use="fact", label="Key date: Section 1",
+        text="Section 1 completion 01-03-2026", metadata={"register": "key_dates", **HAND_ENTERED},
+    )
+    record = typed.model_copy(
+        update={"source_id": "record", "label": "Approval letter", "text": "The Engineer approved 01-03-2026.", "metadata": {}}
+    )
+    context = DraftContextBundle(threshold_inputs={})
+    letter = SimpleNamespace(subject="Completion", recipient="The Engineer")
+    sheet, rows, *_ = PlanningSheetBuilder().build(
+        letter=letter, request=DraftRunCreateRequest(points="Confirm the date"), role="contractor", context=context,
+        sources=[typed, record], analysis=None,
+    )
+    assert sheet.factual_basis == ["The Engineer approved 01-03-2026."]
+    assert [row.source_ids for row in rows] == [["record"]]
 
 
 @pytest.mark.asyncio

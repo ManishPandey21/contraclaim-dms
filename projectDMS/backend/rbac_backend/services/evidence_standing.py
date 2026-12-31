@@ -23,10 +23,12 @@ __all__ = [
     "ASSESSMENT_FLAG",
     "ASSESSMENT_RELATIONS",
     "ASSESSMENT_STANDINGS",
+    "HAND_ENTERED",
     "RETIRED_RELATIONS_FOR_NEW_LINKS",
     "Standing",
     "classify_link",
     "is_assessment",
+    "may_support_a_fact",
 ]
 
 
@@ -51,6 +53,13 @@ ASSESSMENT_STANDINGS = frozenset(
 
 #: Quality flag a consumer sets on a source that is an assessment.
 ASSESSMENT_FLAG = "assessment_not_established"
+
+#: What a value a person typed into a project register is: that person's reading.
+#: A date, amount or status in a register is established by its document only.
+HAND_ENTERED: Mapping[str, Any] = {
+    "standing": Standing.HUMAN_GENERATED_ASSESSMENT.value,
+    "quality_flags": [ASSESSMENT_FLAG],
+}
 
 #: Relationship types that state a conclusion about cause, support, default or
 #: effect. Whoever verifies one is agreeing with a reading, not checking that a
@@ -126,6 +135,15 @@ def _origin(first: Mapping[str, Any]) -> str:
     if _value(first.get("status")) == "ai_suggested" and not first.get("created_by"):
         return "system"
     return "person" if first.get("created_by") else "system"
+
+
+def may_support_a_fact(allowed_use: Optional[str], metadata: Optional[Mapping[str, Any]]) -> bool:
+    """Whether a drafting source may back a statement of fact.
+
+    What a party said earlier, and what somebody typed into a register, can be
+    referred to as such. Neither proves that it is so.
+    """
+    return allowed_use != "history_only" and ASSESSMENT_FLAG not in ((metadata or {}).get("quality_flags") or [])
 
 
 def classify_link(
