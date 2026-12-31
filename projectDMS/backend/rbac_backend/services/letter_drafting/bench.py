@@ -577,13 +577,22 @@ class LetterBenchService:
             return True  # never delete a board because a lookup failed
 
     async def _default_role(self, organization_id: str, project_id: Optional[str]) -> str:
-        """Draft as the party this project last drafted as; contractor when unknown."""
+        """The party this organisation represents on the project, as an authorised person recorded it.
+
+        Without a record: the party the project last drafted as, else the contractor.
+        """
+        roles = ["contractor", "engineer", "employer"]
         try:
+            engagement = await self.db.project_engagements.find_one(
+                {"organization_id": organization_id, "project_id": project_id, "represented_party": {"$in": roles}}
+            )
+            if engagement:
+                return str(engagement["represented_party"])
             previous = await self.db.letters.find_one(
                 {
                     "organization_id": organization_id,
                     "project_id": project_id,
-                    "strategy_role": {"$in": ["contractor", "engineer", "employer"]},
+                    "strategy_role": {"$in": roles},
                 },
                 sort=[("updated_at", -1)],
             )
