@@ -175,9 +175,13 @@ const Sidebar = () => {
     // ── Contract registers ──
     { path: "/contracts/master", icon: <FileSignature size={20} />, label: "Contract Master" },
     { path: "/key-dates", icon: <CalendarClock size={20} />, label: "Key Dates" },
-    { path: "/hindrances", icon: <OctagonAlert size={20} />, label: "Hindrance & Constraint Register" },
     { path: "/bank-guarantees", icon: <Landmark size={20} />, label: "Bank Guarantee Register" },
     { path: "/insurance", icon: <ShieldCheck size={20} />, label: "Insurance Management" },
+    // The Master Contractual Event Register. Offered to anyone who may view the
+    // chronology (the route's own permission). The register is switched on per
+    // project on the server; on a project where it is off the page says so.
+    { path: "/event-register", icon: <ScrollText size={20} />, label: "Event Register" },
+    { path: "/hindrances", icon: <OctagonAlert size={20} />, label: "Hindrance & Constraint Register" },
     { path: "/ipc-bills", icon: <FileSignature size={20} />, label: "IPC / Bill Register" },
     { path: "/variations", icon: <GitCompareArrows size={20} />, label: "Variation Register" },
 
@@ -188,14 +192,6 @@ const Sidebar = () => {
       path: "/chronology",
       icon: <ClipboardList size={20} />,
       label: "Chronology Builder",
-    },
-    // The Master Contractual Event Register. Offered to anyone who may view the
-    // chronology (the route's own permission). The register is switched on per
-    // project on the server; on a project where it is off the page says so.
-    {
-      path: "/event-register",
-      icon: <ScrollText size={20} />,
-      label: "Event Register",
     },
     {
       path: "/arbitration",

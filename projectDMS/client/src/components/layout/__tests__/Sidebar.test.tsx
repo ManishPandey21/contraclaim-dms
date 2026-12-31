@@ -45,10 +45,24 @@ describe("Sidebar: Event Register link", () => {
     expect(menu.getByRole("link", { name: "Event Register" })).toHaveAttribute("href", "/event-register");
   });
 
-  it("places it straight after the Chronology Builder", () => {
-    const menu = renderSidebar(["dms.chronology.view"]);
+  it("lists the contract registers in the agreed sequence, with the Event Register between Insurance and Hindrance", () => {
+    const menu = renderSidebar([
+      "dms.document.view",
+      "dms.chronology.view",
+      "dms.hindrance.view",
+    ]);
     const labels = menu.getAllByRole("link").map((link) => link.textContent);
-    expect(labels.indexOf("Event Register")).toBe(labels.indexOf("Chronology Builder") + 1);
+    const start = labels.indexOf("Contract Master");
+    expect(labels.slice(start, start + 8)).toEqual([
+      "Contract Master",
+      "Key Dates",
+      "Bank Guarantee Register",
+      "Insurance Management",
+      "Event Register",
+      "Hindrance & Constraint Register",
+      "IPC / Bill Register",
+      "Variation Register",
+    ]);
   });
 
   it("hides it from a person without that permission", () => {
