@@ -581,3 +581,37 @@ def test_security_pinned_packages_agree_across_requirements_files(package: str) 
         f"{pinned}. An advisory fixed in one file leaves the others installable "
         f"at the vulnerable version, and only backend/rbac_backend is scanned"
     )
+
+
+def test_csp_connect_src_names_the_hosts_the_application_calls() -> None:
+    """Script on the page may send data only to the application and its file store."""
+    text = HTTPD_CONF.read_text(encoding="utf-8")
+    match = re.search(r"connect-src\s+([^;]+);", text)
+    assert match, "httpd.conf CSP must declare connect-src explicitly"
+    sources = match.group(1).split()
+    for scheme_only in ("https:", "wss:", "http:", "ws:", "*", "data:"):
+        assert scheme_only not in sources, (
+            f"connect-src must not allow {scheme_only} (script on the page could "
+            "then send what it reads to any host)"
+        )
+    assert "'self'" in sources
+    # web.contraclaim.com calls the API on its own hostname.
+    assert "https://api.contraclaim.com" in sources
+    # Presigned file URLs are fetched from the bucket's global or regional host.
+    assert "https://*.s3.amazonaws.com" in sources
+    assert "https://*.s3.ap-south-1.amazonaws.com" in sources
+    for source in sources:
+        assert source == "'self'" or source.startswith(("https://", "wss://")), source
+
+
+def test_the_gateway_passes_the_notification_socket_to_the_backend() -> None:
+    text = HTTPD_CONF.read_text(encoding="utf-8")
+    assert re.search(r"^LoadModule\s+proxy_wstunnel_module\s", text, re.M), (
+        "the gateway needs mod_proxy_wstunnel to carry /ws"
+    )
+    socket_rule = re.search(r"^ProxyPass\s+/ws/\s+ws://backend:8000/ws/\s*$", text, re.M)
+    catch_all = re.search(r"^ProxyPass\s+/\s+http://client", text, re.M)
+    assert socket_rule and catch_all
+    assert socket_rule.start() < catch_all.start(), "the first matching ProxyPass wins"
+    nginx = NGINX_CONF.read_text(encoding="utf-8")
+    assert re.search(r"proxy_set_header\s+Upgrade\s+\$http_upgrade\s*;", nginx)

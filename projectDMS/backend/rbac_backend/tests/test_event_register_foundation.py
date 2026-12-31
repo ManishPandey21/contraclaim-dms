@@ -329,7 +329,8 @@ class _FakeDb(dict):
 
 def test_migration_is_registered_in_order_and_touches_only_new_collections() -> None:
     versions = [item.version for item in catalog.MIGRATIONS]
-    assert versions == sorted(versions) and versions[-1] == migration.VERSION
+    # In order, and present: later migrations may follow it.
+    assert versions == sorted(versions) and migration.VERSION in versions
     assert {index["collection"] for index in store.INDEXES} <= set(store.COLLECTIONS)
     names = [index["name"] for index in store.INDEXES]
     assert len(names) == len(set(names)) and all(name.startswith("reg_") for name in names)

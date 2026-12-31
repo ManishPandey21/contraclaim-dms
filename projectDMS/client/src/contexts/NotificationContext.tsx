@@ -1,10 +1,16 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { create } from "zustand";
 import useWebSocket from "react-use-websocket";
 
 import { API_BASE_URL } from "../config/api";
 import { NotificationCategory, NotificationItem } from "../types/api";
 import enhancedApi from "../services/enhanced-api";
+import {
+  SESSION_ENDED_EVENT,
+  knownSessionMode,
+  sessionEnded,
+  sessionMode,
+} from "../services/session-manager";
 
 interface NotificationState {
   notifications: NotificationItem[];
@@ -23,6 +29,15 @@ interface NotificationState {
 
 function resolveWebSocketUrl(): string | null {
   if (typeof window === "undefined") return null;
+  // Renewable sessions: the socket is authenticated by the session cookie the
+  // browser sends with the handshake. Nothing goes in the address.
+  if (knownSessionMode() === "renewable") {
+    if (sessionEnded()) return null;
+    const origin = API_BASE_URL.startsWith("http")
+      ? new URL(API_BASE_URL)
+      : new URL(window.location.origin);
+    return `${origin.protocol === "https:" ? "wss:" : "ws:"}//${origin.host}/ws/notifications`;
+  }
   const token = window.localStorage.getItem("accessToken");
   if (!token) return null;
 
@@ -107,7 +122,22 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
 }));
 
 export const useWebSocketNotifications = () => {
-  const socketUrl = useMemo(resolveWebSocketUrl, []);
+  const [sessionTick, setSessionTick] = useState(0);
+  useEffect(() => {
+    // Sign-in, renewal after an interruption and the end of a session each
+    // change whether, and as whom, the socket may connect.
+    const bump = () => setSessionTick((tick) => tick + 1);
+    let live = true;
+    void sessionMode().then(() => live && bump());
+    window.addEventListener(SESSION_ENDED_EVENT, bump);
+    window.addEventListener("auth-state-changed", bump);
+    return () => {
+      live = false;
+      window.removeEventListener(SESSION_ENDED_EVENT, bump);
+      window.removeEventListener("auth-state-changed", bump);
+    };
+  }, []);
+  const socketUrl = useMemo(resolveWebSocketUrl, [sessionTick]);
   const { fetchNotifications, refreshUnreadCount } =
     useNotificationStore.getState();
 

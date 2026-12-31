@@ -44,7 +44,7 @@ as the record of what was planned on 2026-11-15.
 
 | Question | Measured? | Where |
 |---|---|---|
-| Do all 22 migrations apply to an empty MongoDB? | Yes, in a cloud development container, not staging | `docs/GATE_6_FRESH_INSTALL_EVIDENCE.md` |
+| Do all 23 migrations apply to an empty MongoDB? | Yes, in a cloud development container, not staging | `docs/GATE_6_FRESH_INSTALL_EVIDENCE.md` |
 | Do the three Bench migrations apply on top of a release-line database? | **Rehearsed only** (section 2) | this document |
 | Do they apply on a copy of production data? | **No** | check B |
 | Does the Bench work with the real language model? | **No.** Every test so far used a fake model | check C |

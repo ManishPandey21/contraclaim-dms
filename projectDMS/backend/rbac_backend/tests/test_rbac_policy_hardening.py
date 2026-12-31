@@ -730,7 +730,7 @@ def test_step_up_token_is_action_bound() -> None:
 
 def test_step_up_token_is_user_bound() -> None:
     service = StepUpService()
-    token = service.create_token(user_id="user-1", action="*")
+    token = service.create_token(user_id="user-1", action="billing.plan.manage")
 
     with pytest.raises(HTTPException) as exc:
         service.verify_token(token=token, user_id="user-2", action="billing.plan.manage")

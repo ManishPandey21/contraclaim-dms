@@ -551,8 +551,14 @@ export const useLetterWorkflow = () => {
   );
 
   const completeLetter = useCallback(
-    async (id: string) => {
-      await api.post(`/letters/${id}/complete`, {}, headerFor(id));
+    async (id: string, options?: { stepUpToken?: string }) => {
+      // The final approval is given with a password re-check; the page asks
+      // for it when the server says so and passes the proof here.
+      await api.post(
+        `/letters/${id}/complete`,
+        {},
+        options?.stepUpToken ? { headers: { "X-Step-Up-Token": options.stepUpToken } } : headerFor(id)
+      );
       await fetchLetters();
     },
     [fetchLetters, headerFor]

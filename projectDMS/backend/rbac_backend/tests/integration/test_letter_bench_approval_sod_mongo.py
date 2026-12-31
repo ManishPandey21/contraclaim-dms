@@ -179,6 +179,17 @@ def _token(persona: str) -> str:
                       settings.SECRET_KEY, algorithm=settings.ALGORITHM)
 
 
+def _final_approval_proof(persona: str) -> Dict[str, str]:
+    """What the browser holds once the person has re-entered their password to give the last signature."""
+    from rbac_backend.services.step_up_service import LETTER_FINAL_APPROVAL_ACTION, StepUpService
+
+    return {
+        "X-Step-Up-Token": StepUpService().create_token(
+            user_id=f"user-{persona}", action=LETTER_FINAL_APPROVAL_ACTION
+        )
+    }
+
+
 def _app() -> FastAPI:
     from rbac_backend.routers import letter_bench, letter_drafting, letters, notifications
 
@@ -200,8 +211,11 @@ class Env:
         #: Runs after the real Bench check, inside approve/export/issue.
         self.after_check: Optional[Hook] = None
 
-    async def call(self, persona: str, method: str, path: str, **kwargs: Any) -> httpx.Response:
+    async def call(self, persona: str, method: str, path: str, *, proof: bool = True, **kwargs: Any) -> httpx.Response:
         headers = {"Authorization": f"Bearer {_token(persona)}"}
+        if proof:
+            headers.update(_final_approval_proof(persona))
+        headers.update(kwargs.pop("headers_extra", {}))
         if PERSONAS[persona]["projects"]:
             headers["X-Proj-Id"] = PERSONAS[persona]["projects"][0]
         else:
@@ -212,9 +226,10 @@ class Env:
             headers["X-Proj-Id"] = PROJ
         return await self._client.request(method, path, headers=headers, **kwargs)
 
-    async def approve(self, persona: str, stage: str, run_id: str = "bench-1", **extra: Any) -> httpx.Response:
+    async def approve(self, persona: str, stage: str, run_id: str = "bench-1", *, proof: bool = True,
+                      **extra: Any) -> httpx.Response:
         return await self.call(persona, "POST", f"/api/letters/{LETTER}/drafting/runs/{run_id}/approve-stage",
-                               json={"stage": stage, **extra})
+                               proof=proof, json={"stage": stage, **extra})
 
     async def run(self, run_id: str = "bench-1") -> Dict[str, Any]:
         return await self.db.letter_draft_runs.find_one({"run_id": run_id})
@@ -428,6 +443,44 @@ def test_a_withdrawn_source_holds_every_later_stage(monkeypatch) -> None:
             response = await env.approve("reviewer_a", "reviewer")
             assert response.status_code == 409 and "no longer available" in response.text, response.text
             assert await env.stages() == ["drafter"]
+
+    _run(scenario)
+
+
+# --------------------------------------------------------------------------- #
+# The last signature is given with the approver's password, re-entered
+# --------------------------------------------------------------------------- #
+def test_the_final_stage_needs_the_approvers_password_proof_and_the_earlier_stages_do_not(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            assert (await env.approve("drafter", "drafter", proof=False)).status_code == 200
+            assert (await env.approve("reviewer_a", "reviewer", proof=False)).status_code == 200
+
+            refused = await env.approve("approver", "final", proof=False)
+            assert refused.status_code == 403 and "Step-up" in refused.text, refused.text
+            assert await env.stages() == ["drafter", "reviewer"]
+
+            # Proof given by somebody else is not this approver's proof.
+            borrowed = await env.call(
+                "approver", "POST", f"/api/letters/{LETTER}/drafting/runs/bench-1/approve-stage",
+                proof=False, headers_extra=_final_approval_proof("reviewer_a"), json={"stage": "final"},
+            )
+            assert borrowed.status_code == 403, borrowed.text
+            assert await env.stages() == ["drafter", "reviewer"]
+
+            assert (await env.approve("approver", "final")).status_code == 200
+            assert await env.stages() == ["drafter", "reviewer", "final"]
+
+    _run(scenario)
+
+
+def test_someone_who_may_not_give_the_final_stage_is_refused_for_that_and_not_asked_for_a_password(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            assert (await env.approve("drafter", "drafter")).status_code == 200
+            assert (await env.approve("reviewer_a", "reviewer")).status_code == 200
+            refused = await env.approve("drafter", "final", proof=False)
+            assert refused.status_code == 403 and "Step-up" not in refused.text, refused.text
 
     _run(scenario)
 

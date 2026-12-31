@@ -5,7 +5,9 @@ from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisco
 
 from ..core.config import settings
 from ..core.database import get_db
-from ..core.security import principal_from_access_token
+from ..core.security import principal_from_access_token, principal_from_session_access_token
+from ..core.csrf import origin_is_trusted
+from ..core.session_cookies import access_cookie_name
 from ..dependencies import get_notification_service
 from ..utils.notification_service import NotificationService
 
@@ -16,6 +18,7 @@ logger = logging.getLogger(__name__)
 #: is unavailable, the WebSocket counterpart of the HTTP path's 503.
 UNAUTHENTICATED_CLOSE = 4401
 TRY_AGAIN_LATER_CLOSE = 1013
+POLICY_VIOLATION_CLOSE = 1008
 
 
 @router.websocket("/notifications")
@@ -27,9 +30,14 @@ async def websocket_notifications(
     """WebSocket endpoint for real-time notifications.
 
     Authentication strategy:
-      * Preferred: token query parameter containing the JWT access token
-      * Production: HttpOnly auth cookie set by the API login flow
+      * The HttpOnly auth cookie set by the API login flow, and nothing else
       * Development only: user_id query parameter when ALLOW_DEV_HEADERS=True
+
+    A ``token`` query parameter is refused outright, valid or not, and even
+    beside a valid cookie: a URL is written to access logs and kept in browser
+    history, so a credential must never travel in one. Refusing the handshake
+    (rather than ignoring the parameter) keeps a client that still sends one
+    from working by accident.
 
     A token opens the socket exactly when it would authenticate an HTTP request:
     ``principal_from_access_token`` is the check ``get_current_user`` runs (token
@@ -37,12 +45,35 @@ async def websocket_notifications(
     account is refused as ``get_current_active_user`` refuses it. The connection
     is keyed by the resolved principal's id, never by an unchecked token claim.
     """
-    token = websocket.query_params.get("token") or websocket.cookies.get(settings.AUTH_COOKIE_NAME)
+    if "token" in websocket.query_params:
+        logger.warning("WebSocket refused: a credential was sent in the URL")
+        await websocket.close(code=UNAUTHENTICATED_CLOSE)
+        return
+
+    # A page on another site can open a socket to this one; the browser says
+    # which page is asking. A client that states no origin is not a browser
+    # page and holds no cookie of ours.
+    origin = websocket.headers.get("origin")
+    if origin and not origin_is_trusted(
+        origin,
+        host=websocket.headers.get("host", ""),
+        scheme="https" if websocket.url.scheme == "wss" else "http",
+    ):
+        logger.warning("WebSocket refused: opened from another origin")
+        await websocket.close(code=POLICY_VIOLATION_CLOSE)
+        return
+
+    renewable = bool(settings.AUTH_REFRESH_SESSIONS_ENABLED)
+    token = websocket.cookies.get(access_cookie_name() if renewable else settings.AUTH_COOKIE_NAME)
     user_id: Optional[str] = None
 
     if token:
         try:
-            principal = await principal_from_access_token(token, db)
+            if renewable:
+                authenticated = await principal_from_session_access_token(token, db)
+                principal = authenticated[0] if authenticated else None
+            else:
+                principal = await principal_from_access_token(token, db)
         except HTTPException as exc:
             logger.error("WebSocket auth unavailable: %s", exc.detail)
             await websocket.close(code=TRY_AGAIN_LATER_CLOSE)

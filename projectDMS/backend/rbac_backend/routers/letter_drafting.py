@@ -41,10 +41,10 @@ from ..models.letter_drafting import (
     UserDirectionRequest,
 )
 from ..services.letter_drafting import DraftRunService
+from ..services.step_up_service import LETTER_FINAL_APPROVAL_ACTION, require_step_up
 from ..services.letter_drafting.engines import DraftEngineSelector, canonical_request_hash
 from ..services.letter_drafting.langgraph_engine import LangGraphDraftingEngine
 from ..services.policy_service import PolicyService
-from ..services.step_up_service import require_step_up
 from ..utils.error_handler import handle_exceptions
 from ..utils.rate_limiter import RateLimiter
 
@@ -583,17 +583,29 @@ async def accept_draft(
     return await service.accept_draft(letter_id, run_id, current_user)
 
 
+def _final_approval_proof(request: Request, current_user: CurrentUser):
+    """The password re-check the service asks for once it knows the final stage is this person's to give."""
+
+    async def _confirm() -> None:
+        await require_step_up(request, current_user, action=LETTER_FINAL_APPROVAL_ACTION)
+
+    return _confirm
+
+
 @router.post("/runs/{run_id}/approve", response_model=DraftRunResponse)
 @handle_exceptions
 async def approve_draft_run(
     letter_id: str,
     run_id: str,
+    request: Request,
     service: DraftRunService = Depends(get_draft_run_service),
     current_user: CurrentUser = Depends(get_current_user),
 ):
     """Advance the next pending stage of the drafter -> reviewer -> final
     approval chain (legacy single-approve endpoint)."""
-    return await service.approve_run(letter_id, run_id, current_user)
+    return await service.approve_run(
+        letter_id, run_id, current_user, confirm_final=_final_approval_proof(request, current_user)
+    )
 
 
 @router.post("/runs/{run_id}/approve-stage", response_model=DraftRunResponse)
@@ -602,14 +614,18 @@ async def approve_draft_stage(
     letter_id: str,
     run_id: str,
     payload: ApproveStageRequest,
+    request: Request,
     service: DraftRunService = Depends(get_draft_run_service),
     current_user: CurrentUser = Depends(get_current_user),
 ):
     """Record one stage of the drafter -> reviewer -> final approval chain.
 
     Stages run in order, each with its own permission and a different actor
-    (separation of duties); only the final stage locks and approves the draft."""
-    return await service.approve_stage(letter_id, run_id, payload, current_user)
+    (separation of duties); only the final stage locks and approves the draft,
+    and it alone asks the approver to prove their password first."""
+    return await service.approve_stage(
+        letter_id, run_id, payload, current_user, confirm_final=_final_approval_proof(request, current_user)
+    )
 
 
 @router.post("/runs/{run_id}/export", response_model=DraftRunResponse)

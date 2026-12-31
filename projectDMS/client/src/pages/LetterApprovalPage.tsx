@@ -1,3 +1,5 @@
+import { useStepUp } from "@/hooks/useStepUp";
+import { LETTER_FINAL_APPROVAL_ACTION, isStepUpCancelled, runWithStepUp } from "@/services/step-up";
 import { requestErrorText } from "@/services/active-scope";
 import React, { useCallback, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
@@ -23,6 +25,7 @@ const LetterApprovalPage = () => {
     sendBackLetter,
   } = useLetterWorkflow();
   const { toast } = useToast();
+  const { requestToken, StepUpDialog } = useStepUp();
 
   const letter = useMemo(
     () => letters.find((entry) => entry.id === id),
@@ -40,9 +43,19 @@ const LetterApprovalPage = () => {
       if (!id) return;
       const { status } = updatedLetter;
       try {
-        if (status === 'Completed') await completeLetter(id);
+        if (status === 'Completed') {
+          await runWithStepUp(
+            requestToken,
+            LETTER_FINAL_APPROVAL_ACTION,
+            'Confirm final approval',
+            (stepUpToken) => (stepUpToken ? completeLetter(id, { stepUpToken }) : completeLetter(id)),
+            'Enter your password to give the final approval for this letter.'
+          );
+        }
         else await sendBackLetter(id, status === 'Rejected' ? { reject: true } : { comment: note });
       } catch (error: unknown) {
+        // Closing the password prompt is a change of mind, not a failure.
+        if (isStepUpCancelled(error)) return;
         const [title, fallback] =
           status === 'Completed'
             ? ['Completion failed', 'Unable to complete letter.']
@@ -63,7 +76,7 @@ const LetterApprovalPage = () => {
         navigate(`/letters/${id}/review`);
       }
     },
-    [id, completeLetter, sendBackLetter, navigate, toast]
+    [id, completeLetter, sendBackLetter, navigate, toast, requestToken]
   );
 
   const handleCancel = () => {
@@ -114,6 +127,7 @@ const LetterApprovalPage = () => {
           />
         </CardContent>
       </Card>
+      {StepUpDialog}
     </div>
   );
 };

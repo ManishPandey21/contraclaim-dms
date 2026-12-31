@@ -22,7 +22,7 @@ Addresses complex conversation logic while maintaining security and performance.
 
 
 
-from fastapi import APIRouter, Depends, HTTPException, Body, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Body, Query, Request, status
 
 
 
@@ -58,6 +58,7 @@ from ..core.database import get_db
 
 from ..services.letter_service import CorruptLetterError, InvalidLetterIdError, LetterService
 from ..services.letter_drafting.service import DraftRunService
+from ..services.step_up_service import LETTER_FINAL_APPROVAL_ACTION, require_step_up
 
 
 
@@ -3066,6 +3067,7 @@ async def complete_letter(
 
     current_user: CurrentUser = Depends(get_current_user),
     selection: ActiveScope = Depends(correspondence_scope),
+    request: Request = None,
 ):
 
 
@@ -3081,6 +3083,10 @@ async def complete_letter(
     _enforce_letter_separation_of_duties(letter, current_user)
     _enforce_letter_transition(letter, "Completed")
 
+    # The final approver signs the letter as it stands. Once they are known
+    # to be allowed to, and the letter is at the right stage, they prove it
+    # is them at the keyboard before anything is recorded.
+    await require_step_up(request, current_user, action=LETTER_FINAL_APPROVAL_ACTION)
     await DraftRunService(controller.letter_service.db).approve_legacy_workflow_stage(
         letter_id,
         "final",

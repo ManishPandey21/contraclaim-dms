@@ -86,7 +86,8 @@ import { joinApiUrl } from "@/config/api";
 import {
   ensureValidToken,
   refreshToken,
-  logoutAndRedirect,
+  redirectToLoginAfterSessionExpiry,
+  sessionIsOnlyUnreachable,
 } from "@/services/auth";
 import { authenticatedFetch } from "@/services/http";
 import { listSubTagsBatch } from "@/services/tags-api";
@@ -1203,10 +1204,16 @@ const DocumentsPage = () => {
             headers: retryHeaders,
           });
         } catch {
-          toast.error("Export failed: session expired", {
-            description: "Please log in again.",
-          });
-          logoutAndRedirect("/login");
+          if (sessionIsOnlyUnreachable()) {
+            toast.error("Export failed: can't reach the server", {
+              description: "You are still signed in. Please try again in a moment.",
+            });
+          } else {
+            toast.error("Export failed: session expired", {
+              description: "Please log in again.",
+            });
+          }
+          redirectToLoginAfterSessionExpiry();
           return;
         }
       }

@@ -1369,7 +1369,7 @@ def test_require_step_up_compares_against_the_principals_generation():
 
     from rbac_backend.services.step_up_service import StepUpService, require_step_up
 
-    token = StepUpService().create_token(user_id="u-1", action="*", credential_version=1)
+    token = StepUpService().create_token(user_id="u-1", action="x", credential_version=1)
     request = SimpleNamespace(headers={"x-step-up-token": token})
     asyncio.run(require_step_up(request, SimpleNamespace(id="u-1", credential_version=1), action="x"))
     with pytest.raises(HTTPException):
@@ -1380,7 +1380,7 @@ def test_legacy_step_up_token_only_valid_at_generation_0():
     from rbac_backend.services.step_up_service import StepUpService
 
     service = StepUpService()
-    legacy = service.create_token(user_id="u-1", action="*")  # minted as generation 0
+    legacy = service.create_token(user_id="u-1", action="a")  # minted as generation 0
     service.verify_token(token=legacy, user_id="u-1", action="a", credential_version=0)
     with pytest.raises(HTTPException):
         service.verify_token(token=legacy, user_id="u-1", action="a", credential_version=1)

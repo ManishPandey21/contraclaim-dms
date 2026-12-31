@@ -24,7 +24,7 @@ from ..core.security import create_access_token
 from ..services.authentication_service import AuthenticationService
 from ..services.credential_fields import CREDENTIAL_VERSION_CLAIM, credential_version
 from ..services.oidc_service import OidcError, OidcService, resolve_or_provision_user
-from .auth import _set_auth_cookie
+from .auth import _set_auth_cookie, access_token_ttl_seconds
 from ..utils.error_handler import BaseDomainError
 
 logger = logging.getLogger(__name__)
@@ -97,8 +97,20 @@ async def sso_callback(
         logger.error("OIDC callback failed: %s", exc)
         raise HTTPException(status_code=502, detail="SSO sign-in failed")
 
+    redirect = RedirectResponse(settings.OIDC_POST_LOGIN_REDIRECT or "/", status_code=307)
+    redirect.delete_cookie(_STATE_COOKIE, path="/")
+    redirect.delete_cookie(_NONCE_COOKIE, path="/")
+    if settings.AUTH_REFRESH_SESSIONS_ENABLED:
+        from .auth_sessions import open_session
+
+        if user.get("disabled") or user.get("_id") is None:
+            raise HTTPException(status_code=403, detail="This account is not active")
+        await open_session(db, user, request, redirect, auth_method="sso")
+        return redirect
+
     user_id = str(user.get("_id") or user.get("id") or "")
-    expires = timedelta(minutes=60)
+    ttl_seconds = access_token_ttl_seconds()
+    expires = timedelta(seconds=ttl_seconds)
     auth_service = AuthenticationService()
     session_id = await auth_service.create_user_session(
         user_id,
@@ -110,15 +122,11 @@ async def sso_callback(
         {
             "sub": user.get("email"),
             "user_id": user_id,
-            "roles": user.get("roles", []),
             "session_id": session_id,
             CREDENTIAL_VERSION_CLAIM: credential_version(user),
         },
         expires_delta=expires,
     )
 
-    redirect = RedirectResponse(settings.OIDC_POST_LOGIN_REDIRECT or "/", status_code=307)
-    _set_auth_cookie(redirect, token, 3600)
-    redirect.delete_cookie(_STATE_COOKIE, path="/")
-    redirect.delete_cookie(_NONCE_COOKIE, path="/")
+    _set_auth_cookie(redirect, token, ttl_seconds)
     return redirect

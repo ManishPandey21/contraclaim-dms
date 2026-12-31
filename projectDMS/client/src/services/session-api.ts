@@ -1,4 +1,5 @@
 import { publicApi } from "./http";
+import { adoptSession, sessionMode, type SessionState } from "./session-manager";
 
 export interface LoginPayload {
   email: string;
@@ -6,8 +7,12 @@ export interface LoginPayload {
 }
 
 export interface LoginResponse {
-  access_token: string;
+  /** Earlier scheme only. Renewable sessions never hand a token to script. */
+  access_token?: string;
   token_type?: string;
+  /** True once the browser holds the session cookies. */
+  signed_in?: boolean;
+  user?: { id?: string; email?: string };
 }
 
 export interface SessionProfile {
@@ -40,6 +45,21 @@ let profileCache:
   | null = null;
 let profileInFlight: Promise<SessionProfile> | null = null;
 
+let lastKnown: { id?: string; email?: string } | null = null;
+
+/**
+ * Who was last seen signed in on this page, kept in memory only. It outlives
+ * the profile cache so that the sign-in prompt can name the account after the
+ * session has ended; a deliberate sign-out forgets it.
+ */
+export function lastKnownUser(): { id?: string; email?: string } | null {
+  return lastKnown;
+}
+
+export function forgetLastKnownUser() {
+  lastKnown = null;
+}
+
 export function clearSessionProfileCache() {
   profileCache = null;
   profileInFlight = null;
@@ -49,9 +69,18 @@ export async function loginWithPassword(
   payload: LoginPayload
 ): Promise<LoginResponse> {
   clearSessionProfileCache();
+  if ((await sessionMode()) === "renewable") {
+    const { data } = await publicApi.post<{ user?: LoginResponse["user"]; session: SessionState }>(
+      "/auth/login",
+      payload
+    );
+    clearSessionProfileCache();
+    adoptSession(data.session);
+    return { signed_in: true, user: data.user };
+  }
   const { data } = await publicApi.post<LoginResponse>("/login", payload);
   clearSessionProfileCache();
-  return data;
+  return { ...data, signed_in: Boolean(data?.access_token) };
 }
 
 export async function getCurrentUserProfile(options?: {
@@ -74,6 +103,7 @@ export async function getCurrentUserProfile(options?: {
       withCredentials: true,
     });
 
+    lastKnown = { id: data?.id, email: data?.email };
     profileCache = {
       value: data,
       cachedAt: Date.now(),

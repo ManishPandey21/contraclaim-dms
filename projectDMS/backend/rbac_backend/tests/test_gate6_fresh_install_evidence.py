@@ -36,10 +36,11 @@ MIGRATIONS = RBAC_BACKEND / "migrations"
 #: measurement. R-A8Q Stage B applied 19 to the empty `contraclaim_staging` on
 #: 2026-09-08; run `gate6-20261114t222928z-9390` of scripts/gate6_fresh_install.sh
 #: applied all 22 to an empty, disposable mongo:8.0 on 2026-11-14; run
-#: `gate6-20261227t102829z-23517` applied all 23 on 2026-12-27. All three are
+#: `gate6-20261227t102829z-23517` applied all 23 on 2026-12-27; run
+#: `gate6-20261230t153821z-10936` applied all 24 on 2026-12-30. All four are
 #: recorded in docs/GATE_6_FRESH_INSTALL_EVIDENCE.md.
-MIGRATIONS_PROVEN_ON_A_FRESH_DATABASE = 23
-FRESH_INSTALL_RUN_ID = "gate6-20261227t102829z-23517"
+MIGRATIONS_PROVEN_ON_A_FRESH_DATABASE = 24
+FRESH_INSTALL_RUN_ID = "gate6-20261230t153821z-10936"
 
 
 def _gate6_bullets():

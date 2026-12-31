@@ -1,6 +1,7 @@
 import axios from "axios";
 import { API_BASE_URL } from "../config/api";
 import { activeScopeHeaders } from "./active-scope";
+import { csrfToken } from "./session-manager";
 
 const SAFE_METHODS = ["GET", "HEAD", "OPTIONS", "TRACE"];
 
@@ -66,10 +67,10 @@ export const installCsrfFetchInterceptor = () => {
       headers.delete("Authorization");
     }
     if (!SAFE_METHODS.includes(method)) {
-      const csrfToken = readCookie("cc_csrf_token");
-      if (csrfToken) {
+      const csrfValue = csrfToken();
+      if (csrfValue) {
         if (!headers.has("X-CSRF-Token")) {
-          headers.set("X-CSRF-Token", csrfToken);
+          headers.set("X-CSRF-Token", csrfValue);
         }
       }
     }
@@ -122,7 +123,7 @@ export const fetchApiFileBlob = async (url: string): Promise<Blob> => {
 };
 
 export const ensureCsrfToken = async () => {
-  if (typeof window === "undefined" || readCookie("cc_csrf_token")) {
+  if (typeof window === "undefined" || csrfToken()) {
     return;
   }
   try {
@@ -158,10 +159,10 @@ export const createHttpClient = () => {
       }
     }
     if (!SAFE_METHODS.includes(method)) {
-      const csrfToken = readCookie("cc_csrf_token");
-      if (csrfToken) {
+      const csrfValue = csrfToken();
+      if (csrfValue) {
         config.headers = config.headers || {};
-        config.headers["X-CSRF-Token"] = csrfToken;
+        config.headers["X-CSRF-Token"] = csrfValue;
       }
     }
     // The navbar selection travels with every API request (see active-scope.ts).

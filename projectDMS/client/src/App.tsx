@@ -7,6 +7,7 @@ import AppRoutes from "./routes";
 import { ErrorBoundary } from "@/components/error-boundary/ErrorBoundary";
 import NavigatorSetter from "@/components/routing/NavigatorSetter";
 import RouteIndexingBoundary from "@/components/seo/RouteIndexingBoundary";
+import SessionEndedDialog from "@/components/auth/SessionEndedDialog";
 
 const queryClient = new QueryClient();
 
@@ -19,6 +20,7 @@ const App = () => (
         <BrowserRouter>
           <RouteIndexingBoundary />
           <NavigatorSetter />
+          <SessionEndedDialog />
           <AppRoutes />
         </BrowserRouter>
       </ErrorBoundary>
