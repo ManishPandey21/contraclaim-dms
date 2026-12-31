@@ -26,6 +26,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Set
 from ...models.event_register import DevelopmentKind, RecordState, ReviewState
 from . import matching, register_graph, scope
 from .extraction import extractor_for
+from .statements import GENERAL_RESERVATION
 from .store import (
     ASSERTIONS,
     DEVELOPMENTS,
@@ -182,6 +183,18 @@ class RunProcessor:
                 {**key, "citation.document_id": document_id, "citation.canonical_revision": {"$lt": revision},
                  "state": RecordState.ACTIVE.value})
         }
+        # The same revision read again by newer rules: what the old reading placed gives way before the new
+        # reading is placed, except where a person has worked on it.
+        for old_id in sorted([a["assertion_id"] async for a in self.db[ASSERTIONS].find(
+            {**key, "citation.document_id": document_id, "citation.canonical_revision": revision,
+             "state": RecordState.SUPERSEDED.value, "replaced_by_extractor": {"$ne": None}})]):
+            if dry_run:
+                count("would_read_again")
+                continue
+            outcome = await self.store.replace_reading(key, old_id, run_id=run.get("run_id"))
+            touched.extend(outcome["events"])
+            count("developments_replaced_by_newer_rules", outcome["replaced"])
+            count("developments_marked_stale", outcome["stale"])
         for old_id in sorted(earlier_ids):
             old = await self.db[ASSERTIONS].find_one({**key, "assertion_id": old_id})
             if not old:
@@ -205,6 +218,10 @@ class RunProcessor:
         owner = str(run.get("run_id") or "run")
         for assertion in current:
             assertion_id = assertion["assertion_id"]
+            if GENERAL_RESERVATION in (assertion.get("review_flags") or []):
+                # The standard closing of a letter stays on record as its statement. It is not an event.
+                count("closing_reservations_kept_as_statements")
+                continue
             dates = matching.development_date(assertion, document.get("date"))
             placed = [d async for d in self.db[DEVELOPMENTS].find(
                 {**key, "assertion_id": assertion_id, "state": {"$in": _PLACED}})]
@@ -229,7 +246,7 @@ class RunProcessor:
             event_uuid = placement.get("event_uuid") or decision.event_uuid
             if not event_uuid:
                 event = await self.store.create_event(
-                    key, title=str(assertion.get("proposition") or "")[:300], origin=assertion.get("origin"),
+                    key, title=matching.event_title(assertion), origin=assertion.get("origin"),
                     category=assertion.get("event_type"), seed_assertion_id=assertion_id,
                     review_flags=list(decision.flags),
                 )

@@ -277,6 +277,8 @@ class ChronologyAssertion(_Record):
     review_flags: List[str] = Field(default_factory=list)
     state: RecordState = RecordState.ACTIVE
     superseded_by_assertion_id: Optional[str] = None
+    #: The version of the rules whose reading of the same revision took this statement's place.
+    replaced_by_extractor: Optional[str] = None
     #: The statement of an earlier revision whose review this one carries (unchanged page).
     review_carried_from: Optional[str] = None
     run_id: Optional[str] = None

@@ -36,6 +36,7 @@ from . import identifiers
 __all__ = [
     "EXTRACTOR_ID",
     "EXTRACTOR_VERSION",
+    "GENERAL_RESERVATION",
     "MAX_STATEMENTS",
     "MODEL_EXTRACTOR_ID",
     "PageText",
@@ -47,12 +48,17 @@ __all__ = [
 ]
 
 EXTRACTOR_ID = "letter_statements"
-EXTRACTOR_VERSION = "1"
+#: Raised whenever the rules read a letter differently. A letter read by an earlier version can then be read again.
+EXTRACTOR_VERSION = "2"
 MODEL_EXTRACTOR_ID = "letter_statements_model"
 #: A letter that yields more than this is cut here and flagged, not processed further.
 MAX_STATEMENTS = 400
 
 _MIN_LEN, _MAX_LEN = 25, 1200
+
+#: Flag of the standard closing ("This letter is issued without prejudice to ..."). It is kept as a statement
+#: of the letter, because a party may need to show the reservation. It is not an event of the project.
+GENERAL_RESERVATION = "general_reservation"
 
 
 @dataclass(frozen=True)
@@ -143,6 +149,20 @@ def _year(raw: str) -> int:
     return value if value > 99 else 2000 + value
 
 
+_NUMBER_BEFORE = re.compile(r"(?P<head>[A-Za-z0-9]+)[./\-]$")
+_NUMBER_AFTER = re.compile(r"^(?:[/\-][A-Za-z]|[./\-]\d(?!\d?[./\-]\d))")
+
+
+def _inside_a_number(text: str, start: int, end: int) -> bool:
+    """Whether what looks like a date is part of a file or letter number, as "1/2/2024" is in "F.1/2/2024-ABC"."""
+    head = _NUMBER_BEFORE.search(text[max(0, start - 20):start])
+    if head and head.group("head").lower() not in {"dt", "dtd", "dated", "date", "on"} and not _DATE.search(
+        text[max(0, start - 12):start]
+    ):
+        return True
+    return bool(_NUMBER_AFTER.match(text[end:end + 8]))
+
+
 def find_dates(text: str) -> List[Dict[str, Any]]:
     """Dates written in a statement, each with what kind of date its wording makes it.
 
@@ -151,6 +171,8 @@ def find_dates(text: str) -> List[Dict[str, Any]]:
     """
     found: List[Dict[str, Any]] = []
     for match in _DATE.finditer(text):
+        if match.group("numeric") and _inside_a_number(text, match.start(), match.end()):
+            continue
         precision, value = "exact", None
         try:
             if match.group("numeric"):
@@ -254,6 +276,42 @@ def _trim(text: str, start: int, end: int) -> Tuple[int, int]:
     return start, end
 
 
+_CAPITALS = re.compile(r"^[^A-Za-z]*[A-Z][A-Z&.\-']{2,}[^A-Za-z]*$")
+_SALUTATION = re.compile(r"\bDear\s+(?:Sirs?|Madam)(?:\s*/\s*(?:Sirs?|Madam))?\s*[,:]?\s+(?=[A-Z])")
+_COPY_LIST = re.compile(r"\s(?:copy to|enclosures?|encl\.?)\s*:", re.I)
+
+
+def _without_letterhead(text: str, start: int, end: int) -> Tuple[int, int]:
+    """The sentence without the letterhead, salutation or copy list a page's text runs into it.
+
+    A letterhead is recognised by its capitals: at least three words in
+    capitals at the start of the sentence, which are most of the words up to
+    the last of them. A sentence that only stresses a word or two in capitals
+    is left as it is.
+    """
+    salutation = None
+    for salutation in _SALUTATION.finditer(text, start, end):
+        pass
+    if salutation:
+        start = salutation.end()
+    words = list(re.finditer(r"\S+", text[start:min(end, start + 260)]))
+    capitals, letters, cut = 0, 0, 0
+    for word in words:
+        if not re.search(r"[A-Za-z]", word.group(0)):
+            continue
+        letters += 1
+        if _CAPITALS.match(word.group(0)):
+            capitals += 1
+            if capitals >= 3 and capitals / letters >= 0.6:
+                cut = word.end()
+    if cut and start + cut < end:
+        start += cut
+    copied = _COPY_LIST.search(text, start, end)
+    if copied:
+        end = copied.start()
+    return _trim(text, start, end)
+
+
 # --------------------------------------------------------------------------- #
 # Cues
 # --------------------------------------------------------------------------- #
@@ -261,19 +319,70 @@ def _cue(pattern: str) -> "re.Pattern[str]":
     return re.compile(pattern, re.I)
 
 
+#: A party named as the one who acts. Where the writer's role is known, a cue whose named party is not on the
+#: writer's side is the writer telling what someone else did, and is not taken as the writer's own act.
+_ACTOR = (r"\b(?:(?P<we>we)|(?:the\s+)?(?P<who>contractor|joint venture|jv|employer|authority|engineer|general consultant|gc))"
+          r"(?:\s*\([^)]{1,20}\))?\s+")
+#: The words that may stand between the party and what it does. "not", "neither" and "never" are left out on purpose.
+_ADVERB = r"(?:(?:hereby|herewith|also|further|therefore|accordingly|again|strongly|do|does|has|have|\w+ly)\s+){0,3}"
+_SIDE = {
+    PartyRole.CONTRACTOR.value: frozenset({"contractor", "joint venture", "jv"}),
+    PartyRole.EMPLOYER.value: frozenset({"employer", "authority"}),
+    # The Engineer or General Consultant also writes on behalf of the Employer.
+    PartyRole.ENGINEER.value: frozenset({"engineer", "general consultant", "gc", "employer", "authority"}),
+}
+
+
+def _acts(verbs: str) -> str:
+    return _ACTOR + _ADVERB + verbs
+
+
+#: A meeting, inspection or hearing the writer says took place, with its date in the sentence.
+_MEETING_HELD = _cue(r"\b(?:meeting|joint inspection|site visit|hearing)\b.{0,60}?\b(?:was |were )?(?:held|conducted|convened)\b"
+                     r".{0,40}?\b(?:on|dated)\s+\d{1,2}(?:st|nd|rd|th)?[./\- ]")
+_NOT_YET = _cue(r"\b(?:will|shall|to|may) be (?:held|conducted|convened)\b")
+
 #: Checked in this order; the first that matches gives the stance. ``strong``
 #: cues say what the writer is doing in so many words; ``weak`` ones are read
-#: from the wording and start with a lower confidence.
-_CUES: Tuple[Tuple[str, "re.Pattern[str]", bool], ...] = (
-    (Stance.DENIES.value, _cue(r"\b(?:we|contractor|employer|engineer|authority)\b.{0,30}\b(?:deny|denies|denied|reject|rejects|rejected|refute|refutes|refuted)\b|\bis (?:hereby )?(?:denied|rejected|refuted)\b|\b(?:do|does|cannot|can)\s*not accept\b|\bnot acceptable\b|\bstands? rejected\b"), True),
-    (Stance.DISPUTES.value, _cue(r"\b(?:dispute[sd]?|disagree[sd]?|contest(?:s|ed)?)\b|\b(?:is|are) (?:factually )?(?:incorrect|not correct|wrong|misconceived|baseless|untenable)\b|\bwithout any basis\b"), True),
-    (Stance.RESERVES.value, _cue(r"\breserv(?:e|es|ed|ing)\b.{0,40}\brights?\b|\bwithout prejudice\b"), True),
-    (Stance.ADMITS.value, _cue(r"\bwe (?:hereby )?(?:admit|acknowledge|concede)\b|\bit is (?:admitted|acknowledged|conceded)\b|\bwe accept that\b|\bwe regret (?:the|that|our)\b"), True),
-    (Stance.NOTIFIES.value, _cue(r"\b(?:hereby|this is to) (?:notify|inform|intimate|give notice)\b|\bgive(?:s)? (?:you )?notice\b|\bnotice is hereby given\b|\bthis (?:letter )?(?:is|constitutes|shall be treated as) (?:a |our )?notice\b|\bwe (?:notify|intimate)\b"), True),
-    (Stance.INSTRUCTS.value, _cue(r"\byou are (?:hereby )?(?:instructed|directed|required|advised) to\b|\bwe (?:hereby )?(?:instruct|direct)\b|\bis (?:hereby )?(?:instructed|directed) to\b"), True),
-    (Stance.REQUESTS.value, _cue(r"\b(?:we|it is) (?:hereby |once again |again )?request(?:ed)?\b|\byou are (?:hereby |once again )?requested\b|\bkindly\b|\bplease (?:arrange|issue|provide|release|approve|confirm|grant|hand ?over|expedite)\b"), True),
-    (Stance.UNDERTAKES.value, _cue(r"\bwe (?:hereby )?(?:undertake|assure|commit)\b|\bwe (?:shall|will) (?:submit|complete|resume|commence|mobili[sz]e|rectify|comply|provide|hand ?over|issue|pay|release)\b"), True),
-    (Stance.ALLEGES.value, _cue(r"\b(?:is|are|was|were|being|been) (?:delayed|held up|hindered|obstructed|stopped|suspended)\b|\bdelay(?:s|ed)? (?:by|due to|on account of|attributable to|caused by|in)\b|\bfail(?:ed|ure|s)? (?:to|of|on the part)\b|\b(?:has|have|had) not (?:yet )?(?:been )?(?:provided|handed|issued|released|paid|approved|given|made|received|completed|shifted|cleared)\b|\bnot (?:yet )?(?:been )?(?:handed over|made available|provided|issued|released|paid)\b|\battributable to\b|\bin (?:breach|default|violation)\b|\bbreach of\b|\bhindrance\b|\b(?:are|is) entitled to\b|\bwe (?:hereby )?claim\b|\bcaused by\b|\bon account of\b|\bdue to (?:the |your |non|late|delay)"), False),
+#: from the wording and start with a lower confidence. "dispute" counts only as
+#: a verb: "the disputes notified by the Contractor" is a subject, not a stance.
+_CUES: Tuple[Tuple[str, Tuple["re.Pattern[str]", ...], bool], ...] = (
+    (Stance.DENIES.value, (
+        _cue(_acts(r"(?:deny|denies|denied|reject|rejects|rejected|refute|refutes|refuted)\b")),
+        _cue(_acts(r"neither\s+(?:rejected|waived|accepted|admitted|agreed|conceded)\b")),
+        _cue(r"\bis (?:hereby )?(?:denied|rejected|refuted)\b|\b(?:do|does|cannot|can)\s*not accept\b|\bnot acceptable\b|\bstands? rejected\b"),
+    ), True),
+    (Stance.DISPUTES.value, (
+        _cue(_acts(r"(?:disputes?|disputed|contests?|contested)\b(?!\s+(?:resolution|notified|raised|referred|board|"
+                   r"review|adjudication|settlement|arising|between|under|and|or)\b)")),
+        _cue(_acts(r"disagree[sd]?\b")),
+        _cue(r"\b(?:is|are|stands?) (?:hereby |being )?(?:disputed|contested)\b"
+             r"|\b(?:is|are) (?:factually )?(?:incorrect|not correct|wrong|misconceived|baseless|untenable)\b"
+             r"|\bwithout any basis\b|\bha(?:s|ve) no application\b|\b(?:is|are) not applicable\b|\bcannot be (?:invoked|relied upon|sustained)\b"),
+    ), True),
+    (Stance.UNDERTAKES.value, (
+        _cue(_acts(r"agrees? to\b")),
+        _cue(_ACTOR + r"ha(?:s|ve) (?:considered|reviewed|noted|examined)\b[^.;]{0,200},\s*(?:and\s+)?(?:hereby\s+)?agrees? to\b"),
+        _cue(r"\bwe (?:hereby )?(?:undertake|assure|commit)\b|\bwe (?:shall|will) (?:submit|complete|resume|commence|mobili[sz]e|rectify|comply|provide|hand ?over|issue|pay|release)\b"),
+    ), True),
+    (Stance.RESERVES.value, (_cue(r"\breserv(?:e|es|ed|ing)\b.{0,40}\brights?\b|\bwithout prejudice\b"),
+        _cue(r"\bshall (?:not|neither) (?:constitute|be (?:construed|treated|deemed|regarded))\b.{0,100}\b(?:acceptance|waiver|admission)\b"),
+    ), True),
+    (Stance.ADMITS.value, (_cue(r"\bwe (?:hereby )?(?:admit|acknowledge|concede)\b|\bit is (?:admitted|acknowledged|conceded)\b|\bwe accept that\b|\bwe regret (?:the|that|our)\b"),), True),
+    (Stance.NOTIFIES.value, (
+        _cue(r"\b(?:hereby|this is to) (?:notify|inform|intimate|give notice)\b|\bgive(?:s)? (?:you )?notice\b|\bnotice is hereby given\b|\bthis (?:letter )?(?:is|constitutes|shall be treated as) (?:a |our )?notice\b|\bwe (?:notify|intimate)\b"),
+        _cue(r"\bhereby (?:convey|communicate|confirm)s?\b"),
+    ), True),
+    (Stance.INSTRUCTS.value, (_cue(r"\byou are (?:hereby )?(?:instructed|directed|required|advised) to\b|\bwe (?:hereby )?(?:instruct|direct)\b|\bis (?:hereby )?(?:instructed|directed) to\b"),), True),
+    (Stance.REQUESTS.value, (
+        _cue(r"\b(?:we|it is) (?:hereby |once again |again )?request(?:ed)?\b|\byou are (?:hereby |once again )?requested\b|\bkindly\b|\bplease (?:arrange|issue|provide|release|approve|confirm|grant|hand ?over|expedite)\b"),
+        _cue(_acts(r"(?:requests?\s+(?!for\b|of\b|dated\b)|proposes?\s+(?:that|to|an?)\b)")),
+    ), True),
+    (Stance.ALLEGES.value, (
+        _cue(r"\b(?:is|are|was|were|being|been) (?:delayed|held up|hindered|obstructed|stopped|suspended)\b|\bdelay(?:s|ed)? (?:by|due to|on account of|attributable to|caused by|in)\b|\bfail(?:ed|ure|s)? (?:to|of|on the part)\b|\b(?:has|have|had) not (?:yet )?(?:been )?(?:provided|handed|issued|released|paid|approved|given|made|received|completed|shifted|cleared)\b|\bnot (?:yet )?(?:been )?(?:handed over|made available|provided|issued|released|paid)\b|\battributable to\b|\bin (?:breach|default|violation)\b|\bbreach of\b|\bhindrance\b|\b(?:are|is) entitled to\b|\bwe (?:hereby )?claim\b|\bcaused by\b|\bon account of\b|\bdue to (?:the |your |non|late|delay)"),
+        _cue(r"\b(?:has|have|had) neither\b"),
+        _MEETING_HELD,
+    ), False),
 )
 _STRONG_ALLEGATION = _cue(r"\bfail(?:ed|ure)\b|\bin (?:breach|default)\b|\bbreach of\b|\battributable to\b|\bwe (?:hereby )?claim\b|\bentitled to\b|\bdelay(?:s|ed)? (?:by|due to|on account of|attributable to|caused by)\b")
 #: The writer repeats what someone else said. Taken only when the same sentence answers it.
@@ -282,6 +391,14 @@ _REPORTED = _cue(
     r"|\bas (?:alleged|claimed|contended|stated) (?:by|in)\b|\byour (?:contention|allegation|claim|statement) that\b"
     r"|\bit (?:has been|is) (?:alleged|contended|claimed) (?:by|in)\b|\bvide your letter\b.{0,80}\b(?:stated|alleged|claimed|contended)\b"
 )
+#: "You rely on ... to conclude that ...": what follows is the other side's conclusion, up to where the writer answers.
+_THEIR_CONCLUSION = _cue(
+    r"\byou(?:r letter)?\b[^.;]{0,20}\b(?:rely|relies|relied|conclude[sd]?|contend(?:s|ed)?|assert(?:s|ed)?|maintain(?:s|ed)?)\b"
+    r".*?(?:[,;]\s*(?=however\b|but\b|which (?:we|the)\b|and (?:we|the contractor|the employer)\b)|$)"
+)
+_CLOSING_RESERVATION = _cue(
+    r"\b(?:this|the present|the above) (?:letter|communication|response|reply|notice|correspondence|submission|reservation)\b.{0,160}\bwithout prejudice\b"
+)
 _ANSWERING = frozenset({Stance.DENIES.value, Stance.DISPUTES.value, Stance.ADMITS.value})
 
 _EVENT_TYPES: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
@@ -289,31 +406,41 @@ _EVENT_TYPES: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
     ("access_handover", _cue(r"\bhand(?:ing|ed)? ?over\b|\baccess to\b|\bright of way\b|\bROW\b|\bpossession of (?:the )?site\b|\bwork ?front\b|\bencumbrance")),
     ("land_utilities", _cue(r"\butilit(?:y|ies)\b|\bshifting of\b|\bland acquisition\b|\btree cutting\b|\bforest clearance\b")),
     ("drawings_design", _cue(r"\bdrawings?\b|\bGFC\b|\bdesign\b")),
-    ("payment", _cue(r"\bpayment\b|\bIPC\b|\binterim payment\b|\binvoice\b|\bbill\b|\bretention\b|\bmobili[sz]ation advance\b")),
+    ("payment", _cue(r"\bpayment\b(?! of (?:wages|salar|minimum))|\bIPC\b|\binterim payment\b|\binvoice\b|\bbill\b|\bretention\b|\bmobili[sz]ation advance\b")),
     ("variation", _cue(r"\bvariation\b|\bchange of scope\b|\bextra item\b|\badditional work\b|\bdeviation\b")),
     ("suspension", _cue(r"\bsuspen(?:d|sion)\b|\bstoppage\b|\bstop work\b")),
     ("claim", _cue(r"\bnotice of claim\b|\bwe (?:hereby )?claim\b|\badditional (?:cost|payment)\b|\bprolongation\b|\bcompensation\b")),
     ("quality", _cue(r"\bnon-?conformance\b|\bNCR\b|\bdefect|\brectif|\bquality\b")),
-    ("approval", _cue(r"\bapproval\b|\bconsent\b|\bno objection\b|\bNOC\b")),
+    ("approval", _cue(r"(?<!with the )(?<!with its )(?<!with )\bapproval\b|\bconsent\b|\bno objection\b|\bNOC\b")),
     ("termination", _cue(r"\bterminat")),
     ("progress", _cue(r"\bprogress\b|\bprogramme\b|\bmilestone\b|\bslow\b")),
 )
 
 
-def _classify(sentence: str) -> Optional[Tuple[str, bool]]:
+def _writers_own(match: "re.Match[str]", role: str) -> bool:
+    """Whether the party a cue names is on the writer's side. Unknown roles decide nothing."""
+    who = match.groupdict().get("who")
+    side = _SIDE.get(role)
+    return not who or side is None or who.lower() in side
+
+
+def _classify(sentence: str, role: str = "") -> Optional[Tuple[str, bool]]:
     reported = bool(_REPORTED.search(sentence))
-    for stance, pattern, strong in _CUES:
-        if not pattern.search(sentence):
+    own = _THEIR_CONCLUSION.sub(" ", " ".join(sentence.split()))
+    for stance, patterns, strong in _CUES:
+        if not any(_writers_own(match, role) for pattern in patterns for match in pattern.finditer(own)):
             continue
         if reported and stance not in _ANSWERING:
             continue
         if stance == Stance.ALLEGES.value:
-            strong = bool(_STRONG_ALLEGATION.search(sentence))
+            strong = bool(_STRONG_ALLEGATION.search(own))
         return stance, strong
     return None
 
 
-def _event_type(sentence: str) -> Optional[str]:
+def _event_type(sentence: str, stance: Optional[str] = None) -> Optional[str]:
+    if stance == Stance.ALLEGES.value and _MEETING_HELD.search(sentence) and not _NOT_YET.search(sentence):
+        return "meeting"
     for name, pattern in _EVENT_TYPES:
         if pattern.search(sentence):
             return name
@@ -334,10 +461,11 @@ def _who(party: Mapping[str, Any]) -> str:
     return str(party.get("party_label") or "The writer")
 
 
-def _proposition(party: Mapping[str, Any], stance: str, sentence: str) -> str:
+def _proposition(party: Mapping[str, Any], stance: str, sentence: str, event_type: Optional[str] = None) -> str:
     """A short restatement that always names whose statement it is. Never shown as the source's words."""
     body = " ".join(sentence.split())
-    text = f"{_who(party)} {_VERB.get(stance, 'states')}: {body}"
+    verb = "states" if event_type == "meeting" else _VERB.get(stance, "states")
+    text = f"{_who(party)} {verb}: {body}"
     return text if len(text) <= 300 else text[:299].rstrip() + "…"
 
 
@@ -406,15 +534,22 @@ def _letter_record(document: Mapping[str, Any], pages: Sequence[PageText], party
     number = str(document.get("letter_no") or "").strip()
     if len(number) < 4:
         return None
+    # Page text may break a number or space it differently. Its letters and digits must all be there, in order.
+    parts = re.findall(r"[A-Za-z0-9]+", number)
+    spaced = re.compile(r"(?<![A-Za-z0-9])" + r"[\s\-_/.]{0,4}".join(map(re.escape, parts)) + r"(?![A-Za-z0-9])", re.I)
     for page in pages:
         at = page.text.find(number)
+        written = number
         if at < 0:
-            continue
+            loose = spaced.search(page.text)
+            if not loose:
+                continue
+            at, written = loose.start(), loose.group(0)
         recipient = str(document.get("recipient") or "").strip()
         dated = str(document.get("letter_date") or "").strip()
         text = f"{_who(party)} issued letter {number}" + (f" dated {dated}" if dated else "") + (
             f" to {recipient}" if recipient else "")
-        row = _statement(document, page, at, at + len(number), kind=AssertionKind.RECORD.value, stance=None,
+        row = _statement(document, page, at, at + len(written), kind=AssertionKind.RECORD.value, stance=None,
                          party=party, party_flags=party_flags, origin=Origin.RULE.value, extractor=EXTRACTOR_ID,
                          confidence=0.9, event_type="letter_issued", proposition=text[:300])
         if dated:
@@ -440,11 +575,11 @@ def extract_statements(document: Mapping[str, Any], pages: Sequence[PageText],
     truncated = False
     for page in pages:
         for raw_start, raw_end in _sentences(page.text):
-            start, end = _trim(page.text, raw_start, raw_end)
+            start, end = _without_letterhead(page.text, *_trim(page.text, raw_start, raw_end))
             sentence = page.text[start:end]
             if not (_MIN_LEN <= len(sentence) <= _MAX_LEN) or _SKIP_LINE.match(sentence):
                 continue
-            found = _classify(sentence)
+            found = _classify(sentence, str(party.get("party_role") or ""))
             if not found:
                 continue
             stance, strong = found
@@ -453,10 +588,13 @@ def extract_statements(document: Mapping[str, Any], pages: Sequence[PageText],
                 break
             confidence = (0.8 if strong else 0.55) + (0.05 if _DATE.search(sentence) else 0.0)
             extra = ["admission_needs_review"] if stance == Stance.ADMITS.value else []
+            if stance == Stance.RESERVES.value and _CLOSING_RESERVATION.search(" ".join(sentence.split())):
+                extra.append(GENERAL_RESERVATION)
+            event_type = _event_type(sentence, stance)
             statements.append(_statement(
                 document, page, start, end, kind=AssertionKind.POSITION.value, stance=stance, party=party,
                 party_flags=party_flags, origin=Origin.RULE.value, extractor=EXTRACTOR_ID, confidence=confidence,
-                event_type=_event_type(sentence), proposition=_proposition(party, stance, sentence), extra_flags=extra,
+                event_type=event_type, proposition=_proposition(party, stance, sentence, event_type), extra_flags=extra,
             ))
         if truncated:
             break
