@@ -68,6 +68,13 @@ const chronologyTargets = [
 
 const renderPanel = () => render(<MemoryRouter><LinkedRecordsPanel documentId={DOC} /></MemoryRouter>);
 
+/** Link is enabled once an effect has set the role of the chosen record; a click before that does nothing. */
+async function clickLink(user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement) {
+  const button = within(dialog).getByRole("button", { name: /^Link$/ });
+  await waitFor(() => expect(button).toBeEnabled());
+  await user.click(button);
+}
+
 describe("LinkedRecordsPanel reverse lookup and Link to Record", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -198,7 +205,7 @@ describe("LinkedRecordsPanel reverse lookup and Link to Record", () => {
     await user.click(await within(dialog).findByRole("radio", { name: "PM-110 · Pier P4 piling" }));
     const programmeRoles = Array.from((within(dialog).getByLabelText("Relationship role") as HTMLSelectElement).options).map((o) => o.value);
     expect(programmeRoles).toEqual(["correspondence", "programme_record", "progress_evidence", "supporting_document"]);
-    await user.click(within(dialog).getByRole("button", { name: /^Link$/ }));
+    await clickLink(user, dialog);
     await waitFor(() => expect(relationshipApi.batchLinkDocuments).toHaveBeenCalledWith(
       "programme_milestone", "pm-1", [{ document_id: DOC, relationship_role: "correspondence" }],
     ));
@@ -208,7 +215,7 @@ describe("LinkedRecordsPanel reverse lookup and Link to Record", () => {
     // The source role is provenance: never offered as a linkable role.
     const roleOptions = Array.from((within(dialog).getByLabelText("Relationship role") as HTMLSelectElement).options).map((o) => o.value);
     expect(roleOptions).toEqual(["correspondence", "supporting_document"]);
-    await user.click(within(dialog).getByRole("button", { name: /^Link$/ }));
+    await clickLink(user, dialog);
     await waitFor(() => expect(relationshipApi.batchLinkDocuments).toHaveBeenLastCalledWith(
       "chronology_event", "ev-1", [{ document_id: DOC, relationship_role: "correspondence" }],
     ));
@@ -224,7 +231,8 @@ describe("LinkedRecordsPanel reverse lookup and Link to Record", () => {
     await user.click(screen.getByRole("button", { name: /Link to Record/ }));
     const dialog = await screen.findByRole("dialog");
     await user.click(await within(dialog).findByRole("radio", { name: "VO-001" }));
-    expect(within(dialog).getByText("Already linked")).toBeInTheDocument();
+    // The role, and with it the mark, is set by an effect after the record is chosen.
+    expect(await within(dialog).findByText("Already linked")).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Link" })).toBeDisabled();
   });
 
@@ -257,7 +265,7 @@ describe("LinkedRecordsPanel reverse lookup and Link to Record", () => {
     await user.selectOptions(within(dialog).getByLabelText("Register"), "delay_event");
     await user.click(await within(dialog).findByRole("radio", { name: "HIN-0001" }));
     expect(within(dialog).getByLabelText("Relationship role")).toHaveValue("correspondence");
-    await user.click(within(dialog).getByRole("button", { name: /^Link$/ }));
+    await clickLink(user, dialog);
     await waitFor(() => expect(relationshipApi.batchLinkDocuments).toHaveBeenCalledWith(
       "delay_event", "hin-1", [{ document_id: DOC, relationship_role: "correspondence" }],
     ));
