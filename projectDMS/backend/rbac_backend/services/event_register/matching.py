@@ -37,18 +37,23 @@ __all__ = [
     "decide",
     "development_date",
     "development_kind",
+    "event_title",
     "profile_of",
     "score",
     "statement_features",
 ]
 
-MATCHER_VERSION = "statement_match.v1"
+MATCHER_VERSION = "statement_match.v2"
 #: A statement is attached at or above this score, given a content signal and a clear lead.
 ATTACH_AT = 0.60
 #: Below ``ATTACH_AT`` but at or above this, the event is recorded as a possible duplicate.
 CANDIDATE_AT = 0.40
 #: What a shared named particular adds.
 NAMED = 0.20
+#: What two accounts of a meeting held on the same date add. One meeting is one event, whoever tells of it.
+SAME_MEETING = 0.50
+#: The issue of a letter is its own event: it is never joined with another letter's, however alike they read.
+OWN_ACT = "letter_issued"
 #: The lead the best candidate needs over the next one.
 MARGIN = 0.15
 
@@ -162,6 +167,8 @@ class EventProfile:
     source_documents: FrozenSet[str] = frozenset()
     category: str = ""
     dates: Tuple[date, ...] = ()
+    #: Dates the event's statements themselves give for something that happened.
+    stated_dates: FrozenSet[date] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -179,6 +186,11 @@ class MatchDecision:
                 "candidates": [dict(c) for c in self.candidates]}
 
 
+def _stated(assertion: Mapping[str, Any]) -> FrozenSet[date]:
+    return frozenset(d for m in assertion.get("dates") or [] if (m or {}).get("date_type") == "occurrence"
+                     and (m or {}).get("precision", "exact") == "exact" for d in [_as_date((m or {}).get("value"))] if d)
+
+
 def statement_features(assertion: Mapping[str, Any]) -> Dict[str, Any]:
     links, cited = _links(assertion.get("references") or [])
     dates = [d for d in (_as_date((m or {}).get("value")) for m in assertion.get("dates") or []) if d]
@@ -193,6 +205,7 @@ def statement_features(assertion: Mapping[str, Any]) -> Dict[str, Any]:
         "cited": cited,
         "event_type": str(assertion.get("event_type") or ""),
         "dates": tuple(dates),
+        "stated_dates": _stated(assertion),
         "document_id": str((assertion.get("citation") or {}).get("document_id") or ""),
     }
 
@@ -207,6 +220,7 @@ def profile_of(event: Mapping[str, Any], developments: Iterable[Mapping[str, Any
     dates: List[date] = []
     particulars: Set[str] = set()
     named: Set[str] = set()
+    stated: Set[date] = set()
     for development in developments:
         found = _as_date(development.get("development_date"))
         if found:
@@ -224,6 +238,7 @@ def profile_of(event: Mapping[str, Any], developments: Iterable[Mapping[str, Any
         particulars |= features["particulars"]
         named |= features["named_particulars"]
         words |= features["words"]
+        stated |= features["stated_dates"]
     particulars |= _particulars(event.get("title"), clauses)
     named |= _named_particulars(event.get("title"), clauses)
     return EventProfile(
@@ -231,6 +246,7 @@ def profile_of(event: Mapping[str, Any], developments: Iterable[Mapping[str, Any
         clause_numbers=frozenset(clauses), links=frozenset(links), particulars=frozenset(particulars),
         named_particulars=frozenset(named), source_documents=frozenset(documents),
         category=str(event.get("category") or ""), dates=tuple(sorted(dates)),
+        stated_dates=frozenset(stated),
     )
 
 
@@ -262,6 +278,12 @@ def score(features: Mapping[str, Any], profile: EventProfile) -> Tuple[float, Tu
     if features["event_type"] and features["event_type"] == profile.category:
         total += 0.10
         reasons.append("same kind of event")
+    same_meeting = bool(features["event_type"] == profile.category == "meeting"
+                        and (features.get("stated_dates") or frozenset()) & profile.stated_dates)
+    if same_meeting:
+        total += SAME_MEETING
+        content = True
+        reasons.append("the same meeting date")
     shared_named = (features.get("named_particulars") or frozenset()) & profile.named_particulars
     if shared_named:
         total += NAMED
@@ -295,7 +317,7 @@ def score(features: Mapping[str, Any], profile: EventProfile) -> Tuple[float, Tu
             total -= 0.15
             reasons.append("dates more than 180 days apart")
     mine, theirs = features.get("particulars") or frozenset(), profile.particulars
-    if mine and theirs and not (mine & theirs) and not same_record:
+    if mine and theirs and not (mine & theirs) and not same_record and not same_meeting:
         content = False
         reasons.append("names different particulars: " + ", ".join(sorted(mine)) + " against " + ", ".join(sorted(theirs)))
     return max(0.0, min(total, 1.0)), tuple(reasons), content
@@ -303,6 +325,9 @@ def score(features: Mapping[str, Any], profile: EventProfile) -> Tuple[float, Tu
 
 def decide(features: Mapping[str, Any], profiles: Sequence[EventProfile]) -> MatchDecision:
     """Where one statement belongs among the project's events."""
+    if features["event_type"] == OWN_ACT:
+        return MatchDecision(event_uuid=None, score=0.0, reasons=("the issue of a letter is its own event",))
+    profiles = [profile for profile in profiles if profile.category != OWN_ACT]
     ranked = sorted(
         ((value, reasons, content, profile.event_uuid)
          for profile in profiles
@@ -363,6 +388,25 @@ def development_kind(assertion: Mapping[str, Any]) -> str:
     return DevelopmentKind.OTHER.value
 
 
+#: "during the meeting held on 04.05.2026": when that meeting was, not when the thing now stated happened.
+_BACKGROUND = r"\b(?:meeting|discussions?|inspection|visit|hearing)\b[^.;]{0,60}?"
+_TITLE_LEN = 160
+
+
+def event_title(assertion: Mapping[str, Any]) -> str:
+    """A new event's title: the statement's restatement, cut at a word so that it reads as a heading."""
+    text = " ".join(str(assertion.get("proposition") or "").split())
+    if len(text) <= _TITLE_LEN:
+        return text
+    return text[:_TITLE_LEN].rsplit(" ", 1)[0].rstrip(" ,;:-") + "…"
+
+
+def _is_background(assertion: Mapping[str, Any], mention: Mapping[str, Any]) -> bool:
+    written = str(mention.get("text_as_written") or "")
+    return bool(written and str(assertion.get("event_type") or "") != "meeting" and re.search(
+        _BACKGROUND + re.escape(written), str(assertion.get("proposition") or ""), re.I))
+
+
 _DATE_ORDER = ("occurrence", "notified", "received", "period_start", "document")
 
 
@@ -372,15 +416,22 @@ def development_date(assertion: Mapping[str, Any], document_date: Any = None) ->
     The date the thing happened is preferred to the date it was written about.
     Where the statement gives no date, the letter's own date is used and said
     to be the document date. Two different occurrence dates are not chosen
-    between: the first is used and ``ambiguous_date`` is raised.
+    between: the first is used and ``ambiguous_date`` is raised. The date of a
+    letter or memorandum a party cites, and the date of a meeting it only
+    refers back to, are not the date of what the party states.
     """
     by_type: Dict[str, List[date]] = {}
     for mention in assertion.get("dates") or []:
         found = _as_date((mention or {}).get("value"))
-        if found and (mention or {}).get("precision", "exact") != "not_stated":
+        if found and (mention or {}).get("precision", "exact") != "not_stated" and not (
+            mention.get("date_type") == "occurrence" and document_date and _is_background(assertion, mention)
+        ):
             by_type.setdefault(str(mention.get("date_type")), []).append(found)
     in_statement = by_type.get("document") or []
-    letter_date = _as_date(document_date) or (in_statement[0] if in_statement else None)
+    own_date = _as_date(document_date)
+    if own_date and _value(assertion.get("kind")) == "position":
+        by_type.pop("document", None)
+    letter_date = own_date or (in_statement[0] if in_statement else None)
     flags: List[str] = []
     for date_type in _DATE_ORDER:
         values = by_type.get(date_type) or []

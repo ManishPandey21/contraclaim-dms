@@ -12,10 +12,12 @@ from __future__ import annotations
 
 from typing import Any, Awaitable, Callable, Dict, Mapping, Optional
 
+from .statements import EXTRACTOR_ID, EXTRACTOR_VERSION
+
 __all__ = ["DEFAULT_EXTRACTOR", "Extractor", "extractor_for", "register_extractor"]
 
 #: The name runs are queued under: the letter statement extractor of Phase 2.
-DEFAULT_EXTRACTOR = "letter_statements@1"
+DEFAULT_EXTRACTOR = f"{EXTRACTOR_ID}@{EXTRACTOR_VERSION}"
 
 #: ``await extractor(db, key, document, run)`` records the statements of the
 #: run's revision and returns how many it recorded as new.

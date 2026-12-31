@@ -502,3 +502,65 @@ def test_model_proposals_are_gated_and_a_failed_model_leaves_the_rules_result(mo
             assert [item["origin"] for item in listed].count("ai_model") == 1
 
     _run(scenario)
+
+
+def test_a_letter_read_by_older_rules_is_read_again_and_what_a_person_did_stands(monkeypatch) -> None:
+    """The version of the rules changes, the letter does not."""
+    async def scenario() -> None:
+        from types import SimpleNamespace
+
+        from rbac_backend.services.event_register import extraction, statements
+        from rbac_backend.services.event_register.processor import RunProcessor
+
+        closing = PAGE_2 + " This letter is issued without prejudice to our rights under the Contract."
+        config = SimpleNamespace(EVENT_REGISTER_ENABLED=True, EVENT_REGISTER_SCOPES="*",
+                                 EVENT_REGISTER_RUN_LEASE_SECONDS=60, EVENT_REGISTER_RUN_MAX_ATTEMPTS=2)
+
+        async with _env(monkeypatch) as env:
+            await _seed_letters(env, publish=False)
+            await _publish_evidence(env.db, LETTER_ID, ORG, PROJECT, "run-1", [_page(1, PAGE_1), _page(2, closing)])
+            head = await env.db.document_extraction_heads.find_one({"document_id": str(LETTER_ID)})
+
+            async def run(version: str) -> Dict[str, int]:
+                monkeypatch.setattr(statements, "EXTRACTOR_VERSION", version)
+                name = f"{statements.EXTRACTOR_ID}@{version}"
+                monkeypatch.setitem(extraction._EXTRACTORS, name, extraction._EXTRACTORS[extraction.DEFAULT_EXTRACTOR])
+                return await RunProcessor(env.db, settings=config).process({
+                    **KEY, "run_id": f"run-{version}", "document_id": str(LETTER_ID), "extractor": name,
+                    "canonical_revision": head["canonical_revision"], "dry_run": False})
+
+            first = await run("older")
+            assert first["closing_reservations_kept_as_statements"] == 1
+            assert first["events_opened"] == first["developments_appended"] == 6
+            rows = [row async for row in env.db.chronology_assertions.find(KEY)]
+            assert len(rows) == 7 and all(row["state"] == "active" for row in rows)
+            denied = next(row for row in rows if row.get("stance") == "denies")
+            requested = next(row for row in rows if row.get("stance") == "requests")
+            # One statement is reviewed; of another, only the place in the register is.
+            assert (await call(env, "POST", f"/statements/{denied['assertion_id']}/review", json={})).status_code == 200
+            await env.db.event_developments.update_one(
+                {"assertion_id": requested["assertion_id"]}, {"$set": {"review_state": "reviewed", "reviewed_by": "user-orgadmin"}})
+
+            second = await run("newer")
+            rows = {row["assertion_id"]: row async for row in env.db.chronology_assertions.find(KEY)}
+            assert len(rows) == 13  # six read again, the reviewed one not repeated, nothing deleted
+            assert rows[denied["assertion_id"]]["state"] == "active"
+            assert [row["assertion_id"] for row in rows.values() if row.get("stance") == "denies"] == [denied["assertion_id"]]
+            old = rows[requested["assertion_id"]]
+            assert old["state"] == "superseded" and rows[old["superseded_by_assertion_id"]]["stance"] == "requests"
+
+            assert second["developments_replaced_by_newer_rules"] == 4 and second["developments_marked_stale"] == 1
+            developments = [row async for row in env.db.event_developments.find(KEY)]
+            states = sorted(row["state"] for row in developments)
+            assert states == ["active"] * (len(developments) - 5) + ["stale"] + ["superseded"] * 4
+            stale = next(row for row in developments if row["state"] == "stale")
+            assert stale["assertion_id"] == requested["assertion_id"] and "read_again" in stale["review_flags"]
+            # An event left empty leaves the reading and stays on record.
+            withdrawn = {row["event_uuid"] async for row in env.db.contractual_events.find({**KEY, "state": "withdrawn"})}
+            assert withdrawn == {row["event_uuid"] for row in developments if row["state"] == "superseded"}
+
+            third = await run("newer")
+            assert third.get("developments_appended", 0) == 0 and third.get("events_opened", 0) == 0
+            assert await env.db.chronology_assertions.count_documents(KEY) == 13
+
+    _run(scenario)
