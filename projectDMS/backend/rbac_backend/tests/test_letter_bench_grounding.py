@@ -180,3 +180,20 @@ def test_framing_lines_and_positions_are_not_facts() -> None:
         inputs,
     )
     assert [s.status for s in statements] == ["not_applicable"]
+
+
+@pytest.mark.parametrize("metadata", [{}, {"register": "event_register", "attribution": "party_case"}])
+def test_an_earlier_letter_or_a_partys_position_backs_no_statement_of_fact(metadata) -> None:
+    words = "The access road to Station 4 was handed over 46 days late."
+    said = SourceEvidence(source_id="said", source_type="context_document", allowed_use="history_only", label="Said",
+                          text=words, metadata=metadata)
+    [refused] = analyse(words, GroundingInputs(sources=[said]))
+    assert refused.status == "unsupported" and refused.requires_confirmation
+    assert refused.classification == "unverified_assertion"  # somebody's claim restated as fact
+    # The same words in a record do back it, and beside a record the record is what is cited.
+    record = said.model_copy(update={"source_id": "record", "allowed_use": "fact", "metadata": {}})
+    [backed] = analyse(words, GroundingInputs(sources=[said, record]))
+    assert backed.status == "supported" and backed.source_id == "record"
+    # Reported as that party's statement, it stands.
+    [reported] = analyse(f"The Contractor states that {words[0].lower()}{words[1:]}", GroundingInputs(sources=[said]))
+    assert reported.classification == "contractor_assertion" and reported.status == "supported"
