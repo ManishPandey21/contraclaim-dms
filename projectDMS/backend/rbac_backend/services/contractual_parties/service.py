@@ -59,6 +59,7 @@ __all__ = ["ContractualPartyService", "CONFIRMED", "IDENTIFICATION_FIELD"]
 IDENTIFICATION_FIELD = "party_identification"
 #: A person chose the party (or said the name is no registered party).
 CONFIRMED = "confirmed"
+_LETTERS_SHOWN = 50
 _SIDES = {"sender": "from", "recipient": "to"}
 _SLUG = re.compile(r"[^a-z0-9]+")
 _DOMAIN = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+$")
@@ -616,7 +617,7 @@ class ContractualPartyService:
                     "party_key": found.get("party_key"), "party_label": found.get("party_label"),
                     "party_role": found.get("party_role"), "method": found.get("method"), "score": found.get("score"),
                     "candidates": found.get("candidates") or [], "flags": set(), "as_written": {}, "letters": 0,
-                    "example_document_ids": [],
+                    "example_document_ids": [], "letters_sample": [],
                 })
                 group["flags"].update(found.get("flags") or [])
                 text = "" if label is None else " ".join(str(label).split())[:300]
@@ -624,6 +625,11 @@ class ContractualPartyService:
                 group["letters"] += 1
                 if len(group["example_document_ids"]) < 3:
                     group["example_document_ids"].append(str(document["_id"]))
+                if len(group["letters_sample"]) < _LETTERS_SHOWN:
+                    # For a person who answers for one letter: which letters these are.
+                    group["letters_sample"].append({"document_id": str(document["_id"]),
+                                                    "letter_no": document.get("letterNo"),
+                                                    "date": _iso_day(document.get("date"))})
         rows = []
         for group in groups.values():
             rows.append({**group, "flags": sorted(group["flags"]),

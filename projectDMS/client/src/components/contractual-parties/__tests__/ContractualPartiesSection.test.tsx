@@ -143,10 +143,44 @@ describe("ContractualPartiesSection", () => {
     const panel = await screen.findByTestId("party-reconciliation-preview");
     fireEvent.click(within(panel).getAllByRole("button", { name: "Confirm party" })[0]);
     expect(screen.getByLabelText("The party")).toHaveValue("northbank-jv");
+    // Keeping the spelling is a choice the person makes; it is off until ticked.
+    const keep = screen.getByRole("checkbox");
+    expect(keep).not.toBeChecked();
+    fireEvent.click(keep);
     fireEvent.change(screen.getByLabelText(/Reason \(at least/), { target: { value: "Scan damage, same letterhead" } });
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(partiesApi.confirmDocumentParty).toHaveBeenCalledWith(SCOPE, "doc-9", {
-      side: "sender", party_key: "northbank-jv", save_as_alias: true, reason: "Scan damage, same letterhead" }));
+      side: "sender", party_key: "northbank-jv", save_as_alias: true, reason: "Scan damage, same letterhead", capacity: null }));
+  });
+
+  it("lets a person choose the letter and the capacity a party with two roles wrote it in", async () => {
+    partiesApi.confirmDocumentParty.mockResolvedValue({ alias_saved: false, letters_identified_again: 0 });
+    partiesApi.previewPartyReconciliation.mockResolvedValue(preview({
+      mappings: [group({ state: "matched", party_key: "alpine-delta", party_label: "Alpine-Delta JV", party_role: "general_consultant",
+        candidates: [], flags: ["several_roles_held"], as_written: [{ text: "Alpine-Delta JV", letters: 2 }], letters: 2,
+        normalised: "alpine delta jv", example_document_ids: ["doc-1", "doc-2"],
+        letters_sample: [{ document_id: "doc-1", letter_no: "AD/61", date: "2026-03-15" },
+          { document_id: "doc-2", letter_no: "AD/62", date: "2026-03-18" }] })],
+      proposed_for_confirmation: [], unresolved: [],
+    }));
+    show();
+    await screen.findByTestId("contractual-party-northbank-jv");
+    fireEvent.click(screen.getByRole("button", { name: /preview matching/i }));
+    const panel = await screen.findByTestId("party-reconciliation-preview");
+    fireEvent.click(within(panel).getByRole("button", { name: "Set for a letter" }));
+    // A name already registered is not offered for saving again.
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    // A party with one role is not asked for a capacity.
+    expect(screen.queryByLabelText("Capacity on this letter")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("The party"), { target: { value: "alpine-delta" } });
+    fireEvent.change(screen.getByLabelText("Letter"), { target: { value: "doc-2" } });
+    expect(within(screen.getByLabelText("Letter")).getByText("AD/62, 2026-03-18")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Capacity on this letter"), { target: { value: "engineers_representative" } });
+    fireEvent.change(screen.getByLabelText(/Reason \(at least/), { target: { value: "Signed under the delegation" } });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(partiesApi.confirmDocumentParty).toHaveBeenCalledWith(SCOPE, "doc-2", {
+      side: "sender", party_key: "alpine-delta", save_as_alias: false, reason: "Signed under the delegation",
+      capacity: "engineers_representative" }));
   });
 
   it("merges one entry into another and offers no change to an account that may not manage", async () => {

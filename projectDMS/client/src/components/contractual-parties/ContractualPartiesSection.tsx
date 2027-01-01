@@ -322,12 +322,18 @@ const ReasonDialog: React.FC<{
   description: string;
   action: string;
   choices?: { label: string; options: { value: string; label: string }[] };
+  /** Which letter the answer is for, when it is for one letter. */
+  letters?: { value: string; label: string }[];
+  /** The roles the chosen party is registered in; asked only when there is more than one. */
+  capacities?: (choice: string) => { value: string; label: string }[];
   tick?: string;
   open: boolean;
   onClose: () => void;
-  run: (values: { reason: string; choice: string; ticked: boolean }) => Promise<unknown>;
+  run: (values: { reason: string; choice: string; ticked: boolean; letter: string; capacity: string }) => Promise<unknown>;
   onDone: () => void;
-}> = ({ title, description, action, choices, tick, open, onClose, run, onDone }) => {
+}> = ({ title, description, action, choices, letters, capacities, tick, open, onClose, run, onDone }) => {
+  const [letter, setLetter] = useState("");
+  const [capacity, setCapacity] = useState("");
   const [reason, setReason] = useState("");
   const [choice, setChoice] = useState("");
   const [ticked, setTicked] = useState(false);
@@ -338,7 +344,9 @@ const ReasonDialog: React.FC<{
     if (open) {
       setReason("");
       setChoice(choices?.options[0]?.value ?? "");
-      setTicked(Boolean(tick));
+      setLetter(letters?.[0]?.value ?? "");
+      setCapacity("");
+      setTicked(false);
       setError(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -348,7 +356,7 @@ const ReasonDialog: React.FC<{
     setBusy(true);
     setError(null);
     try {
-      await run({ reason: reason.trim(), choice, ticked });
+      await run({ reason: reason.trim(), choice, ticked, letter, capacity: roles.length > 1 ? capacity : "" });
       onDone();
       onClose();
     } catch (failure) {
@@ -358,6 +366,8 @@ const ReasonDialog: React.FC<{
     }
   };
 
+  const roles = capacities ? capacities(choice) : [];
+
   return (
     <Dialog open={open} onOpenChange={(next) => !next && !busy && onClose()}>
       <DialogContent>
@@ -365,12 +375,33 @@ const ReasonDialog: React.FC<{
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
+        {letters && letters.length > 0 && (
+          <div className="space-y-1">
+            <Label htmlFor="reason-letter">Letter</Label>
+            <select id="reason-letter" className={SELECT} value={letter} onChange={(event) => setLetter(event.target.value)}>
+              {letters.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+            </select>
+          </div>
+        )}
         {choices && (
           <div className="space-y-1">
             <Label htmlFor="reason-choice">{choices.label}</Label>
-            <select id="reason-choice" className={SELECT} value={choice} onChange={(event) => setChoice(event.target.value)}>
+            <select id="reason-choice" className={SELECT} value={choice}
+              onChange={(event) => { setChoice(event.target.value); setCapacity(""); }}>
               {choices.options.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
             </select>
+          </div>
+        )}
+        {roles.length > 1 && (
+          <div className="space-y-1">
+            <Label htmlFor="reason-capacity">Capacity on this letter</Label>
+            <select id="reason-capacity" className={SELECT} value={capacity} onChange={(event) => setCapacity(event.target.value)}>
+              <option value="">As registered for the letter's date</option>
+              {roles.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+            </select>
+            <p className="text-xs text-muted-foreground">
+              This party is registered in more than one role. The choice applies to this letter only.
+            </p>
           </div>
         )}
         {tick && (
@@ -394,6 +425,10 @@ const ReasonDialog: React.FC<{
     </Dialog>
   );
 };
+
+const confirmLetters = (group: SpellingGroup) =>
+  (group.letters_sample ?? group.example_document_ids.map((id) => ({ document_id: id, letter_no: null, date: null })))
+    .map((item) => ({ value: item.document_id, label: `${item.letter_no || "No letter number"}${item.date ? `, ${item.date}` : ""}` }));
 
 const written = (group: SpellingGroup) =>
   group.as_written.map((item) => `${item.text || "(nothing written)"}${item.letters > 1 ? ` (${item.letters})` : ""}`).join("; ");
@@ -480,8 +515,10 @@ export const ContractualPartiesSection: React.FC<{
             </TableCell>
             {withAction && (
               <TableCell className="text-right">
-                {canManage && group.normalised && parties.length > 0 && (
-                  <Button size="sm" variant="outline" onClick={() => setAsk({ kind: "confirm", group })}>Confirm party</Button>
+                {canManage && parties.length > 0 && (
+                  <Button size="sm" variant="outline" onClick={() => setAsk({ kind: "confirm", group })}>
+                    {group.state === "matched" || group.state === "confirmed" ? "Set for a letter" : "Confirm party"}
+                  </Button>
                 )}
               </TableCell>
             )}
@@ -608,7 +645,7 @@ export const ContractualPartiesSection: React.FC<{
               {preview.mappings.length > 0 && (
                 <div>
                   <h4 className="text-sm font-medium">Proposed mappings</h4>
-                  {groupRows(preview.mappings, false)}
+                  {groupRows(preview.mappings, true)}
                 </div>
               )}
               {canManage && (
@@ -639,14 +676,28 @@ export const ContractualPartiesSection: React.FC<{
         description={ask?.kind === "confirm" ? `Written on ${ask.group.letters} letter(s) as ${ask.group.side}: ${written(ask.group)}` : ""}
         action="Confirm"
         choices={{ label: "The party", options: [
-          ...(ask?.kind === "confirm" ? ask.group.candidates : []).map((item) => ({ value: item.party_key, label: `${item.party_label} (closest)` })),
+          ...(ask?.kind === "confirm" ? ask.group.candidates : []).map((item) => ({ value: item.party_key,
+            label: `${item.party_label} (${ask?.kind === "confirm" && ask.group.party_key === item.party_key ? "as matched" : "closest"})` })),
           ...parties.filter((item) => !(ask?.kind === "confirm" && ask.group.candidates.some((candidate) => candidate.party_key === item.party_key)))
             .map((item) => ({ value: item.party_key, label: `${item.party_label} (${roleLabel(item.party_role)})` })),
         ] }}
-        tick="Save this spelling as a name of the party, so every letter written this way resolves to it. Without this, only one letter is confirmed."
+        letters={ask?.kind === "confirm" ? confirmLetters(ask.group) : undefined}
+        capacities={(choice) => {
+          const party = parties.find((item) => item.party_key === choice);
+          if (!party) return [];
+          const held = new Set<string>([party.party_role,
+            ...(party.appointments ?? []).filter((item) => item.active !== false).map((item) => item.role)]);
+          held.delete("unidentified");
+          return [...held].map((value) => ({ value, label: roleLabel(value as ContractualRole) }));
+        }}
+        tick={ask?.kind === "confirm" && ask.group.normalised && (ask.group.state === "proposed" || ask.group.state === "unresolved")
+          ? "Also save this spelling as a name of the party, so every letter written this way resolves to it. Leave this off when the name belongs to one letter only, such as a member company of a joint venture."
+          : undefined}
         onClose={() => setAsk(null)}
-        run={({ reason, choice, ticked }) => confirmDocumentParty(scope, ask?.kind === "confirm" ? ask.group.example_document_ids[0] : "", {
-          side: ask?.kind === "confirm" ? ask.group.side : "sender", party_key: choice, save_as_alias: ticked, reason })}
+        run={({ reason, choice, ticked, letter, capacity }) => confirmDocumentParty(
+          scope, letter || (ask?.kind === "confirm" ? ask.group.example_document_ids[0] : ""), {
+            side: ask?.kind === "confirm" ? ask.group.side : "sender", party_key: choice, save_as_alias: ticked, reason,
+            capacity: (capacity || null) as ContractualRole | null })}
         onDone={() => { toast.success("Confirmed"); void refresh(); }}
       />
       <ReasonDialog

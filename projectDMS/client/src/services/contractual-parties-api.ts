@@ -109,6 +109,8 @@ export interface SpellingGroup {
   as_written: { text: string; letters: number }[];
   letters: number;
   example_document_ids: string[];
+  /** Up to 50 of the group's letters, for an answer given for one letter. */
+  letters_sample?: { document_id: string; letter_no: string | null; date: string | null }[];
 }
 
 export interface ReconciliationPreview {
