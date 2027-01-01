@@ -70,6 +70,10 @@ RULES = (
 _PARTY = {
     "employer": "The Employer",
     "engineer": "The Engineer",
+    "engineers_representative": "The Engineer's Representative",
+    "general_consultant": "The General Consultant",
+    "project_management_consultant": "The Project Management Consultant",
+    "designer": "The Designer",
     "contractor": "The Contractor",
     "subcontractor": "The Subcontractor",
     "authority": "The Authority",

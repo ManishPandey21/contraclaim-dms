@@ -213,6 +213,10 @@ class Settings(BaseSettings):
     # (Phase 8). Off by default. It publishes only for a project the register
     # processes, and only from the register's own records.
     EVENT_REGISTER_GRAPH: bool = Field(default=False, validation_alias="EVENT_REGISTER_GRAPH")
+    # The project's contractual parties, their representatives and each
+    # letter's sender and recipient as nodes and edges of the correspondence
+    # layer (services/contractual_parties/party_graph.py). Off by default.
+    CONTRACTUAL_PARTY_GRAPH: bool = Field(default=False, validation_alias="CONTRACTUAL_PARTY_GRAPH")
     # The background worker that carries out queued register runs. Off by
     # default; set on one worker service only.
     START_EVENT_REGISTER_WORKERS: bool = Field(default=False, validation_alias="START_EVENT_REGISTER_WORKERS")

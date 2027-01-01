@@ -97,6 +97,27 @@ def linked_record_key(organization_id: Any, project_id: Any, target_type: Any, t
 _RECORD_SOURCES = {"claim": ("claims", ("claim_ref", "title")), "variation": ("variations", ("variation_number", "description"))}
 
 
+def _party_edge(label: str, own: str, edge: str, party: Any, organization_id: Any, project_id: Any) -> List[Statement]:
+    """Join a node of this layer to the project's party it names, when that party has a node.
+
+    The party node belongs to the correspondence layer and is matched by its
+    key and layer, never created or changed here. The edge is replaced each
+    time, so a corrected attribution leaves no edge to the earlier party. With
+    no party key, or no party node yet, the attribution stays a property.
+    """
+    statements: List[Statement] = [(f"MATCH (n:{label} {{key: $key}})-[r:{edge}]->() DELETE r", {"key": own})]
+    if party:
+        statements.append((
+            f"MATCH (n:{label} {{key: $key}}) MATCH (p {{key: $party}}) WHERE p.{LAYER_PROPERTY} = $party_layer "
+            f"MERGE (n)-[r:{edge}]->(p) SET r = $props",
+            {"key": own, "party": f"{_scope(organization_id, project_id)}:party:{party}",
+             "party_layer": GraphLayer.CORRESPONDENCE.value,
+             # Whose statement it is. Not that the statement is correct.
+             "props": {LAYER_PROPERTY: _LAYER.value, "nature": "attribution"}},
+        ))
+    return statements
+
+
 def _iso(value: Any) -> Optional[str]:
     return value.isoformat() if hasattr(value, "isoformat") else (str(value) if value else None)
 
@@ -172,6 +193,7 @@ def plan_event(
             "merged_into_event_uuid": event.get("merged_into_event_uuid"),
         }},
     ))
+    statements.extend(_party_edge("ContractualEvent", own, "ORIGINATED_BY", originator["key"], organization_id, project_id))
     if state == RecordState.MERGED.value:
         # A merged event keeps its node, so an old reference still resolves, and points at the event it joined.
         target = event.get("merged_into_event_uuid")
@@ -247,6 +269,7 @@ def plan_event(
                 "review_state": development.get("review_state") or "unreviewed",
             }},
         ))
+        statements.extend(_party_edge("EventDevelopment", dkey, "STATED_BY", speaker["key"], organization_id, project_id))
     for link in record_links:
         if link.get("state") != RecordState.ACTIVE.value or str(link.get("event_uuid")) != str(event_uuid):
             continue

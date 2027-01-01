@@ -32,7 +32,7 @@ import inspect
 import logging
 import re
 from datetime import date, datetime, timezone
-from typing import Any, Awaitable, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Union
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 from ...core.permissions import Permissions
 from ...models.event_register import (
@@ -124,7 +124,9 @@ class StatementService:
             raise RegisterNotFound("The event register is not switched on for this project")
 
     async def _party_roles(self, key: Mapping[str, str]) -> List[Dict[str, Any]]:
-        return [row async for row in self.db[PARTY_ROLES].find(dict(key)).sort([("party_label", 1)])]
+        # A record merged into another party is history: its names now belong to that party.
+        return [row async for row in self.db[PARTY_ROLES].find(dict(key)).sort([("party_label", 1)])
+                if not row.get("merged_into_party_key")]
 
     # ------------------------------------------------------------------ #
     # Taking statements from a letter
@@ -199,6 +201,10 @@ class StatementService:
             "canonical_revision": int(evidence.canonical_revision or 0),
             "canonical_sha256": (evidence.manifest or {}).get("canonical_sha256"),
             "sender": document.get("from"),
+            # The party a person confirmed, or the project's registered names resolved, for this letter's sender.
+            "sender_party_key": (((document.get("party_identification") or {}).get("sender") or {}).get("party_key")
+                                 if ((document.get("party_identification") or {}).get("sender") or {}).get("state")
+                                 in {"matched", "confirmed"} else None),
             "recipient": document.get("to"),
             "letter_no": document.get("letterNo"),
             "letter_date": _iso_date(document.get("date")),
@@ -582,37 +588,16 @@ class StatementService:
                                          actor_id=_actor(current_user), origin=Origin.RULE.value, after=row)
         return {"proposed": added, "total": len(await self._party_roles(key))}
 
-    async def set_party_role(self, current_user: Any, *, org_id: str, project_id: str, party_key: str,
-                             party_label: str, party_role: str, aliases: Sequence[str], reason: str) -> Dict[str, Any]:
-        """Record who a named party is under the Contract. Audited; earlier values stay in the history."""
-        key = self.store.key(org_id, project_id)
-        await self._authorize(current_user, key, Permissions.CHRONOLOGY_ADMIN)
-        if party_role not in {item.value for item in PartyRole}:
-            raise RegisterError("Unknown role")
-        slug = _SLUG.sub("-", str(party_key).lower()).strip("-")[:200]
-        label = " ".join(str(party_label).split())[:300]
-        if not slug or not label:
-            raise RegisterError("A party needs a key and a name")
-        names = sorted({" ".join(str(alias).split())[:300] for alias in [label, *aliases] if str(alias).strip()})
-        mine = {statements.normalise_party(name) for name in [slug, *names]} - {""}
-        for other in await self._party_roles(key):
-            if other.get("party_key") == slug:
-                continue
-            theirs = {statements.normalise_party(name)
-                      for name in [other.get("party_key"), other.get("party_label"), *(other.get("aliases") or [])] if name}
-            if mine & theirs:
-                raise RegisterConflict(f"'{other.get('party_label')}' already answers to one of these names")
-        actor, now = _actor(current_user), _now()
-        before = await self.db[PARTY_ROLES].find_one({**key, "party_key": slug})
-        change = {"party_label": label, "party_role": party_role, "aliases": names,
-                  "review_state": ReviewState.REVIEWED.value, "reviewed_by": actor, "reviewed_at": now, "updated_at": now}
-        await self.db[PARTY_ROLES].update_one(
-            {**key, "party_key": slug},
-            {"$set": change, "$setOnInsert": {**key, "party_key": slug, "origin": Origin.PERSON.value, "created_at": now}},
-            upsert=True,
-        )
+    async def statements_follow(self, key: Mapping[str, str], slug: str, names: Iterable[str], party_role: str,
+                                label: str, now: datetime) -> Tuple[int, int]:
+        """Make the statements of a party follow its record: ``(updated, flagged)``.
+
+        Statements nobody has checked yet take the party and its role. Checked
+        ones, and ones a person wrote, are left as read and flagged. ``names``
+        are the normalised names the party answers to.
+        """
         # Statements nobody has checked yet follow the map. Checked ones are left as read and flagged.
-        normal = sorted(mine)
+        normal = sorted(set(names))
         party = {"party_role": party_role, "party_label": label, "party_key": slug}
         followed = flagged = 0
         async for row in self.db[ASSERTIONS].find({**key, "state": RecordState.ACTIVE.value}):
@@ -633,6 +618,39 @@ class StatementService:
                 {**key, "assertion_id": row["assertion_id"], "review_state": ReviewState.UNREVIEWED.value},
                 {"$set": {"asserted_by": party, "review_flags": flags, "updated_at": now}},
             )).modified_count
+        return followed, flagged
+
+    async def set_party_role(self, current_user: Any, *, org_id: str, project_id: str, party_key: str,
+                             party_label: str, party_role: str, aliases: Sequence[str], reason: str) -> Dict[str, Any]:
+        """Record who a named party is under the Contract. Audited; earlier values stay in the history."""
+        key = self.store.key(org_id, project_id)
+        await self._authorize(current_user, key, Permissions.CHRONOLOGY_ADMIN)
+        if party_role not in {item.value for item in PartyRole}:
+            raise RegisterError("Unknown role")
+        slug = _SLUG.sub("-", str(party_key).lower()).strip("-")[:200]
+        label = " ".join(str(party_label).split())[:300]
+        if not slug or not label:
+            raise RegisterError("A party needs a key and a name")
+        names = sorted({" ".join(str(alias).split())[:300] for alias in [label, *aliases] if str(alias).strip()})
+        mine = {statements.normalise_party(name) for name in [slug, *names]} - {""}
+        for other in await self._party_roles(key):
+            if other.get("party_key") == slug:
+                continue
+            theirs = {statements.normalise_party(name)
+                      for name in [other.get("party_key"), other.get("party_label"), other.get("short_name"),
+                                   other.get("abbreviation"), *(other.get("aliases") or [])] if name}
+            if mine & theirs:
+                raise RegisterConflict(f"'{other.get('party_label')}' already answers to one of these names")
+        actor, now = _actor(current_user), _now()
+        before = await self.db[PARTY_ROLES].find_one({**key, "party_key": slug})
+        change = {"party_label": label, "party_role": party_role, "aliases": names,
+                  "review_state": ReviewState.REVIEWED.value, "reviewed_by": actor, "reviewed_at": now, "updated_at": now}
+        await self.db[PARTY_ROLES].update_one(
+            {**key, "party_key": slug},
+            {"$set": change, "$setOnInsert": {**key, "party_key": slug, "origin": Origin.PERSON.value, "created_at": now}},
+            upsert=True,
+        )
+        followed, flagged = await self.statements_follow(key, slug, mine, party_role, label, now)
         await self.store._revise(
             key, "party_role", slug, await self.store._next_revision(key, "party_role", slug),
             "role_set", actor_id=actor, origin=Origin.PERSON.value, reason=reason, before=before,
