@@ -105,7 +105,8 @@ def is_claim_related(value: Optional[str]) -> bool:
 
 def letter_reading(document: Mapping[str, Any], *, canonical_revision: Optional[int] = None) -> Optional[Dict[str, Any]]:
     """What one letter's extracted metadata says, or ``None`` when it says nothing usable."""
-    snapshot = document.get("metadata") if isinstance(document.get("metadata"), Mapping) else {}
+    stored = document.get("metadata")
+    snapshot: Mapping[str, Any] = stored if isinstance(stored, Mapping) else {}
     corrected = set(effective_human_edited_fields(document))
 
     def read(name: str, *others: str) -> Optional[str]:
