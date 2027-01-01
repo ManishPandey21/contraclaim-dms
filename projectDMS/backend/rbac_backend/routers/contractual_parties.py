@@ -87,6 +87,8 @@ class PartyBody(_Body):
     abbreviation: Optional[str] = Field(None, max_length=40)
     aliases: List[str] = Field(default_factory=list, max_length=100)
     email_domains: List[str] = Field(default_factory=list, max_length=20)
+    #: How this party's own letter numbers begin. A letter whose number begins like another party's is not matched by name alone.
+    letter_number_prefixes: List[str] = Field(default_factory=list, max_length=20)
     appointments: List[AppointmentBody] = Field(default_factory=list, max_length=20)
     representatives: List[RepresentativeBody] = Field(default_factory=list, max_length=100)
     active: bool = True
@@ -114,6 +116,8 @@ class ConfirmBody(_Body):
     party_key: Optional[str] = Field(None, min_length=1, max_length=200)
     #: Keep the spelling on this letter as a name of the party for later letters.
     save_as_alias: bool = False
+    #: The role the party wrote or received this letter in, when it holds more than one.
+    capacity: Optional[str] = Field(None, pattern=_ROLE)
     reason: str = Field(..., min_length=10, max_length=2000)
 
 
@@ -218,7 +222,8 @@ async def confirm_document_party(
     try:
         return await service.confirm_document_party(
             current_user, org_id=organization_id, project_id=project_id, document_id=document_id, side=body.side,
-            party_key=body.party_key, save_as_alias=body.save_as_alias, reason=body.reason)
+            party_key=body.party_key, save_as_alias=body.save_as_alias, reason=body.reason,
+            capacity=body.capacity)
     except (BaseDomainError, HTTPException):
         raise
     except _ERRORS as exc:

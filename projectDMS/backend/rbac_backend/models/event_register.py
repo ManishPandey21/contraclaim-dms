@@ -352,6 +352,7 @@ class ProjectPartyRole(_Record):
     short_name: Optional[str] = Field(default=None, max_length=120)
     abbreviation: Optional[str] = Field(default=None, max_length=40)
     email_domains: List[str] = Field(default_factory=list, max_length=20)
+    letter_number_prefixes: List[str] = Field(default_factory=list, max_length=20)
     appointments: List[PartyAppointment] = Field(default_factory=list, max_length=20)
     representatives: List[PartyRepresentative] = Field(default_factory=list, max_length=100)
     #: ``None`` on records written before the field existed; read as active.

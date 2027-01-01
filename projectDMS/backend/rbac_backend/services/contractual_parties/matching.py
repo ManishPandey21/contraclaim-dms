@@ -124,7 +124,35 @@ def role_on(party: Mapping[str, Any], on: Any = None) -> Tuple[str, List[str]]:
     current = [str(item.get("role")) for item in roles_on(party, on)]
     if not current:
         return primary, ["outside_appointment_dates"]
-    return (primary if primary in current else current[0]), []
+    # One organisation can hold two roles at once (an Employer whose officer is the Engineer). The
+    # name on a letter does not say in which capacity it was written: a person sets that per letter.
+    return (primary if primary in current else current[0]), (["several_roles_held"] if len(set(current)) > 1 else [])
+
+
+def roles_held(party: Mapping[str, Any]) -> Set[str]:
+    """Every role a person registered for the party, at any date."""
+    held = {str(item.get("role")) for item in party.get("appointments") or [] if item.get("active") is not False}
+    held.add(str(party.get("party_role") or PartyRole.UNIDENTIFIED.value))
+    return held - {PartyRole.UNIDENTIFIED.value}
+
+
+def _reference(value: Any) -> str:
+    return "".join(ch for ch in str(value or "").upper() if ch.isalnum())
+
+
+def letter_number_owners(letter_no: Any, parties: Iterable[Mapping[str, Any]]) -> Set[str]:
+    """The parties whose registered letter number prefix the number starts with (longest prefix wins)."""
+    number = _reference(letter_no)
+    best, owners = 0, set()
+    for row in parties:
+        for prefix in row.get("letter_number_prefixes") or []:
+            normal = _reference(prefix)
+            if normal and number.startswith(normal):
+                if len(normal) > best:
+                    best, owners = len(normal), {str(row.get("party_key"))}
+                elif len(normal) == best:
+                    owners.add(str(row.get("party_key")))
+    return owners
 
 
 def _domain(text: Any) -> Optional[str]:

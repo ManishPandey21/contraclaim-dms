@@ -351,6 +351,69 @@ def test_a_person_confirms_a_spelling_and_may_save_it_as_a_name(monkeypatch) -> 
     _run(scenario)
 
 
+def test_capacity_letter_number_and_an_empty_name_are_a_persons_answer_per_letter(monkeypatch) -> None:
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            jv = (await _register(env, {**JV, "letter_number_prefixes": ["NRJV/"]}))["party_key"]
+            # One organisation, two roles: the Employer, whose officer is the Engineer.
+            employer = (await _register(env, {**EMPLOYER, "letter_number_prefixes": ["SMRC/"], "appointments": [
+                {"role": "employer"}, {"role": "engineer", "authority": "Project Director as the Engineer"}]}))["party_key"]
+            odd = ObjectId()
+            await env.db.documents.insert_one({
+                "_id": odd, "organization_id": ORG, "project_id": PROJECT, "uploadType": "letter", "status": "completed",
+                "lifecycle_state": "active", "letterNo": "SMRC/9", "from": "M/s. NORTHBANK RIVERSIDE JV", "to": None,
+                "date": "2026-03-20", "created_at": datetime.utcnow(), "updated_at": datetime.utcnow()})
+            preview = (await env.call("GET", "/reconciliation/preview")).json()
+            await env.call("POST", "/reconciliation/apply", json={"fingerprint": preview["fingerprint"], "reason": REASON})
+
+            # The name says the Contractor, the letter's own number says the Employer: nobody is matched.
+            sender = (await env.db.documents.find_one({"_id": odd}))["party_identification"]["sender"]
+            assert sender["state"] == "unresolved" and sender["party_key"] is None
+            assert "letter_number_disagrees" in sender["flags"] and sender["candidates"][0]["party_key"] == jv
+            assert (await env.db.documents.find_one({"_id": L1}))["party_identification"]["sender"]["state"] == "matched"
+            # A person's answer for that letter wins over the name and stays when the list changes.
+            chosen = await env.call("POST", f"/documents/{odd}/confirm",
+                                    json={"side": "sender", "party_key": employer, "reason": "Signed by the Employer"})
+            assert chosen.status_code == 200, chosen.text
+
+            # The name does not say in which capacity the organisation wrote.
+            first = (await env.db.documents.find_one({"_id": L1}))["party_identification"]["recipient"]
+            assert first["party_role"] == "employer" and "several_roles_held" in first["flags"]
+            as_engineer = await env.call("POST", f"/documents/{L1}/confirm", json={
+                "side": "recipient", "party_key": employer, "capacity": "engineer", "reason": "Addressed to the Engineer"})
+            assert as_engineer.status_code == 200, as_engineer.text
+            assert as_engineer.json()["recipient"]["party_role"] == "engineer"
+            # A capacity the party is not registered in is refused, and so is one with no party.
+            assert (await env.call("POST", f"/documents/{L1}/confirm", json={
+                "side": "recipient", "party_key": employer, "capacity": "contractor", "reason": REASON})).status_code == 409
+            assert (await env.call("POST", f"/documents/{L1}/confirm", json={
+                "side": "recipient", "party_key": None, "capacity": "engineer", "reason": REASON})).status_code == 422
+
+            # A letter with no name on it can be given its party, and nothing can be saved as a name from it.
+            empty = await env.call("POST", f"/documents/{odd}/confirm",
+                                   json={"side": "recipient", "party_key": jv, "reason": "Read from the letter body"})
+            assert empty.status_code == 200 and empty.json()["recipient"]["original"] is None
+            before = (await env.call("GET", f"/{jv}")).json()["aliases"]
+            refused = await env.call("POST", f"/documents/{L4}/confirm", json={
+                "side": "recipient", "party_key": jv, "save_as_alias": True, "reason": REASON})
+            assert refused.status_code == 422
+            assert (await env.call("GET", f"/{jv}")).json()["aliases"] == before
+            assert "party_identification" not in await env.db.documents.find_one({"_id": L4}) or \
+                (await env.db.documents.find_one({"_id": L4}))["party_identification"]["recipient"]["state"] != "confirmed"
+
+            # The list changes; each answer a person gave stands, and the other letters keep their own role.
+            await env.call("PUT", f"/{jv}", json={**JV, "letter_number_prefixes": ["NRJV/"], "short_name": "NBR JV",
+                                                  "reason": REASON})
+            row = await env.db.documents.find_one({"_id": odd})
+            assert row["party_identification"]["sender"]["party_key"] == employer
+            assert row["party_identification"]["recipient"]["party_key"] == jv and row["from"].startswith("M/s.")
+            assert (await env.db.documents.find_one({"_id": L1}))["party_identification"]["recipient"]["party_role"] == "engineer"
+            assert (await env.db.documents.find_one({"_id": L2}))["party_identification"]["recipient"]["party_role"] == "employer"
+            assert (await env.call("GET", f"/{jv}")).json()["letter_number_prefixes"] == ["NRJV/"]
+
+    _run(scenario)
+
+
 def test_a_letter_processed_after_registration_is_identified_and_a_contract_never_is(monkeypatch) -> None:
     async def scenario() -> None:
         async with _env(monkeypatch) as env:

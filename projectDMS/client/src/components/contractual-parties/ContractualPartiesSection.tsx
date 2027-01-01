@@ -45,10 +45,13 @@ const APPOINTED = CONTRACTUAL_ROLES.filter((item) => item.value !== "unidentifie
 const lines = (text: string) => text.split("\n").map((item) => item.trim()).filter(Boolean);
 const day = (value?: string | null) => (value ? value.slice(0, 10) : "");
 
-type Draft = Omit<ContractualPartyInput, "aliases" | "email_domains"> & { aliases: string; email_domains: string };
+type Draft = Omit<ContractualPartyInput, "aliases" | "email_domains" | "letter_number_prefixes"> & {
+  aliases: string; email_domains: string; letter_number_prefixes: string;
+};
 
 const emptyDraft = (): Draft => ({
   party_label: "", party_role: "unidentified", short_name: "", abbreviation: "", aliases: "", email_domains: "",
+  letter_number_prefixes: "",
   appointments: [], representatives: [], active: true, reason: "",
 });
 
@@ -59,6 +62,7 @@ const draftOf = (party: ContractualParty): Draft => ({
   abbreviation: party.abbreviation ?? "",
   aliases: (party.aliases ?? []).filter((alias) => alias !== party.party_label).join("\n"),
   email_domains: (party.email_domains ?? []).join("\n"),
+  letter_number_prefixes: (party.letter_number_prefixes ?? []).join("\n"),
   appointments: (party.appointments ?? []).map((item) => ({ ...item, document_ids: item.document_ids ?? [] })),
   representatives: (party.representatives ?? []).map((item) => ({ ...item, document_ids: item.document_ids ?? [] })),
   active: party.active !== false,
@@ -102,6 +106,7 @@ const PartyDialog: React.FC<{
       abbreviation: draft.abbreviation?.trim() || null,
       aliases: lines(draft.aliases),
       email_domains: lines(draft.email_domains),
+      letter_number_prefixes: lines(draft.letter_number_prefixes),
       appointments: draft.appointments.map((item) => ({
         ...item, effective_from: item.effective_from || null, effective_to: item.effective_to || null,
         authority: item.authority?.trim() || null,
@@ -173,6 +178,14 @@ const PartyDialog: React.FC<{
             <Textarea id="party-domains" rows={4} placeholder="example.com" value={draft.email_domains}
               onChange={(event) => set("email_domains", event.target.value)} />
             <p className="text-xs text-muted-foreground">A domain can suggest a party. It never decides one.</p>
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="party-letter-prefixes">How this party's letter numbers begin, one per line</Label>
+            <Textarea id="party-letter-prefixes" rows={2} value={draft.letter_number_prefixes}
+              onChange={(event) => set("letter_number_prefixes", event.target.value)} />
+            <p className="text-xs text-muted-foreground">
+              A letter whose number begins like another party's is left for a person to decide.
+            </p>
           </div>
         </div>
 

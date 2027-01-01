@@ -155,6 +155,7 @@ class ContractualPartyService:
         out.setdefault("appointments", [])
         out.setdefault("representatives", [])
         out.setdefault("email_domains", [])
+        out.setdefault("letter_number_prefixes", [])
         return out
 
     # ------------------------------------------------------------------ #
@@ -258,6 +259,8 @@ class ContractualPartyService:
             "short_name": _text(payload.get("short_name"), 120), "abbreviation": _text(payload.get("abbreviation"), 40),
             "email_domains": domains, "appointments": appointments, "representatives": people,
             "active": payload.get("active") is not False,
+            "letter_number_prefixes": sorted({text for text in (_text(item, 60) for item in
+                                                                payload.get("letter_number_prefixes") or []) if text}),
             "address_book_party_id": _text(payload.get("address_book_party_id"), 120),
         }
 
@@ -367,6 +370,13 @@ class ContractualPartyService:
     @staticmethod
     def _side(document: Mapping[str, Any], side: str, parties: Sequence[Mapping[str, Any]], now: datetime) -> Dict[str, Any]:
         found = matching.identify(document.get(_SIDES[side]), parties, on=document.get("date"))
+        if side == "sender" and found.get("state") == matching.MATCHED:
+            owners = matching.letter_number_owners(document.get("letterNo"), parties)
+            if owners and found.get("party_key") not in owners:
+                # The name says one party and the letter's own number another: a person decides.
+                found = {**found, "state": matching.UNRESOLVED, "party_key": None, "party_label": None,
+                         "party_role": PartyRole.UNIDENTIFIED.value,
+                         "flags": sorted({*found.get("flags", []), "letter_number_disagrees"})}
         # A proposal is a question for a person. It names no party until a person answers it.
         return {**found, "decided_by": "rule", "identified_at": now}
 
@@ -391,6 +401,12 @@ class ContractualPartyService:
                 row = live.get(str(wanted))
                 if row is not None:
                     role, flags = matching.role_on(row, document.get("date"))
+                    if mine.get("capacity"):
+                        # The capacity a person gave this letter stands while the party still holds that role.
+                        if mine["capacity"] in matching.roles_held(row):
+                            role, flags = mine["capacity"], [flag for flag in flags if flag != "several_roles_held"]
+                        else:
+                            flags = [*flags, "capacity_no_longer_held"]
                     out[side] = {**mine, "party_key": str(wanted), "party_label": row.get("party_label"),
                                  "party_role": role,
                                  "flags": sorted(set(flags) | ({"party_inactive"} if not matching.is_active(row) else set()))}
@@ -414,7 +430,7 @@ class ContractualPartyService:
         parties = await self._rows(key)
         now, changed = _now(), 0
         query = {**self._documents_of(key), IDENTIFICATION_FIELD: {"$exists": True}}
-        async for document in self.db.documents.find(query, {"from": 1, "to": 1, "date": 1, IDENTIFICATION_FIELD: 1}):
+        async for document in self.db.documents.find(query, {"from": 1, "to": 1, "date": 1, "letterNo": 1, IDENTIFICATION_FIELD: 1}):
             new = self._identification(document, parties, now, moved)
             if self._same(document.get(IDENTIFICATION_FIELD), new):
                 continue
@@ -468,7 +484,8 @@ class ContractualPartyService:
                 "stored": bool(stored), **_plain(shown)}
 
     async def confirm_document_party(self, current_user: Any, *, org_id: str, project_id: str, document_id: str,
-                                     side: str, party_key: Optional[str], save_as_alias: bool, reason: str) -> Dict[str, Any]:
+                                     side: str, party_key: Optional[str], save_as_alias: bool, reason: str,
+                                     capacity: Optional[str] = None) -> Dict[str, Any]:
         """A person says who the sender or the recipient of a letter is.
 
         ``party_key`` ``None`` records that the name is no registered party.
@@ -492,11 +509,22 @@ class ContractualPartyService:
                 raise RegisterConflict("This record was merged into another party; choose that party")
         elif save_as_alias:
             raise RegisterError("A name can be saved only for a party")
+        original_text = _text(original, 300)
+        if save_as_alias and (not original_text or not normalise_party(original_text)):
+            raise RegisterError("The letter has no name to save")
+        if capacity is not None:
+            if party is None:
+                raise RegisterError("A capacity can be given only with a party")
+            if capacity not in matching.roles_held(party):
+                raise RegisterConflict("This party is not registered in that role; record the appointment first")
         parties = await self._rows(key)
         held = document.get(IDENTIFICATION_FIELD) or self._identification(document, parties, now)
         before = dict(held.get(side) or {})
         role, flags = matching.role_on(party, document.get("date")) if party else (PartyRole.UNIDENTIFIED.value, [])
+        if capacity is not None:
+            role, flags = capacity, [flag for flag in flags if flag != "several_roles_held"]
         answer = {
+            "capacity": capacity,
             "original": None if original is None else str(original), "normalised": normalise_party(original),
             "state": CONFIRMED, "party_key": party["party_key"] if party else None,
             "party_label": party.get("party_label") if party else None, "party_role": role,

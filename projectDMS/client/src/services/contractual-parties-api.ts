@@ -68,6 +68,8 @@ export interface ContractualPartyInput {
   abbreviation?: string | null;
   aliases: string[];
   email_domains: string[];
+  /** How this party's own letter numbers begin. */
+  letter_number_prefixes: string[];
   appointments: PartyAppointment[];
   representatives: PartyRepresentative[];
   active: boolean;
@@ -153,7 +155,8 @@ export const applyPartyReconciliation = (scope: ProjectRef, body: { fingerprint:
 export const confirmDocumentParty = (
   scope: ProjectRef,
   documentId: string,
-  body: { side: "sender" | "recipient"; party_key: string | null; save_as_alias: boolean; reason: string },
+  body: { side: "sender" | "recipient"; party_key: string | null; save_as_alias: boolean; reason: string;
+    capacity?: ContractualRole | null },
 ) => one<{ alias_saved: boolean; letters_identified_again: number }>(
   api.post(`${base}/documents/${encodeURIComponent(documentId)}/confirm`, body, { params: scope }),
 );
