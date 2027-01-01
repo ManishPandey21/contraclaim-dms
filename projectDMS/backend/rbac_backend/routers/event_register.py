@@ -181,7 +181,8 @@ async def list_revisions(
 # --------------------------------------------------------------------------- #
 _REVIEW_STATE = "^(unreviewed|reviewed|verified|rejected)$"
 _STANCE = "^(alleges|admits|denies|disputes|reserves|requests|instructs|undertakes|notifies)$"
-_ROLE = "^(employer|engineer|contractor|subcontractor|authority|other|unidentified)$"
+_ROLE = ("^(employer|engineer|engineers_representative|general_consultant|project_management_consultant|contractor|"
+         "subcontractor|designer|authority|other|unidentified)$")
 _DATE_TYPE = "^(occurrence|document|notified|received|due|period_start|period_end)$"
 _PRECISION = "^(exact|month|approximate|not_stated)$"
 

@@ -141,6 +141,10 @@ class Document(BaseModel):
     #: recorded. The record of authority is ``decision_documents``; this only
     #: tells the reader of the document what happened to the declaration.
     decision_declaration: Optional[Dict[str, Any]] = Field(default=None)
+    #: Who the sender and the recipient are among the project's contractual
+    #: parties (services/contractual_parties). ``from`` and ``to`` stay as
+    #: read from the letter; this is stored beside them, never in their place.
+    party_identification: Optional[Dict[str, Any]] = Field(default=None)
     page_count: Optional[int] = Field(default=None)
     duplicate_status: Optional[str] = Field(default=None)
     # `lifecycle_state` is an AUTHORITY field: publication_policy treats
