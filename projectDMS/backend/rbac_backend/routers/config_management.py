@@ -12,6 +12,8 @@ import logging
 
 from pydantic import BaseSettings, Field, field_validator, model_validator, SettingsConfigDict
 
+from ..core.openai_models import DEFAULT_CHAT_MODEL
+
 logger = logging.getLogger(__name__)
 
 
@@ -100,9 +102,9 @@ class AISettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="AI_")
 
     OPENAI_API_KEY: str = Field(..., env="OPENAI_API_KEY")
-    OPENAI_MODEL_CHAT: str = Field("gpt-4-1106-preview", env="OPENAI_MODEL_CHAT")
+    OPENAI_MODEL_CHAT: str = Field(DEFAULT_CHAT_MODEL, env="OPENAI_MODEL_CHAT")
     OPENAI_MODEL_EMBEDDING: str = Field("text-embedding-3-small", env="OPENAI_MODEL_EMBEDDING")
-    OPENAI_MODEL_RESPONSES: str = Field("gpt-4.1", env="OPENAI_MODEL_RESPONSES")
+    OPENAI_MODEL_RESPONSES: str = Field(DEFAULT_CHAT_MODEL, env="OPENAI_MODEL_RESPONSES")
 
     OPENAI_CALLS_PER_MINUTE: int = Field(30, env="OPENAI_CALLS_PER_MINUTE", ge=1)
     OPENAI_CALLS_PER_DAY: int = Field(1000, env="OPENAI_CALLS_PER_DAY", ge=1)

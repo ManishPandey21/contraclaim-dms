@@ -22,6 +22,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Protocol, Tuple
 
+from ...core.openai_models import chat_settings, current_model
 from ...models.grounded_summary import GROUNDED_SUMMARY_PROMPT_VERSION, GroundedSummaryItem
 from .fact_pack import FactPack, is_assertable
 from .render import item_from_facts
@@ -418,16 +419,14 @@ class OpenAIPresentationModel:
     def __init__(self, api_key: str, model_name: str, timeout: float = 60.0) -> None:
         from openai import AsyncOpenAI  # type: ignore
 
-        self.model_name = model_name
+        self.model_name = current_model(model_name)
         self._client = AsyncOpenAI(api_key=api_key, timeout=timeout)
 
     async def complete(self, system: str, user: str) -> Tuple[str, Dict[str, Any]]:
         completion = await self._client.chat.completions.create(
-            model=self.model_name,
             messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
             response_format={"type": "json_object"},
-            temperature=0,
-            max_tokens=2500,
+            **chat_settings(self.model_name, max_tokens=2500, temperature=0),
         )
         usage = getattr(completion, "usage", None)
         choice = completion.choices[0]

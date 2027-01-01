@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from openai import AsyncOpenAI
 
 from ..config.document_processing_config import DocumentProcessingConfig
+from ..core.openai_models import chat_settings
 from ..models.ai_models import StrategyContextResponse, StrategyContextTimelineEntry
 from ..models.letter import Letter
 from .conversation_service import ConversationService
@@ -299,13 +300,15 @@ class StrategyContextService:
                 "Produce a single consolidated summary/story in paragraph form."
             )
             response = await self._ai_client.chat.completions.create(
-                model=self.config.openai_model,
                 messages=[
                     {"role": "system", "content": instructions},
                     {"role": "user", "content": user_prompt},
                 ],
-                temperature=0.2,
-                max_tokens=min(self.config.max_output_tokens or 600, 900),
+                **chat_settings(
+                    self.config.openai_model,
+                    max_tokens=min(self.config.max_output_tokens or 600, 900),
+                    temperature=0.2,
+                ),
             )
             choice = response.choices[0].message.content if response.choices else None
             if isinstance(choice, list):

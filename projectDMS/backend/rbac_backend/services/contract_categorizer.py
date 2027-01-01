@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Set
 from enum import Enum
 
+from ..core.openai_models import LIGHT_CHAT_MODEL, current_model, reasoning_can_be_off
+
 logger = logging.getLogger(__name__)
 
 class CategoryKey(str, Enum):
@@ -41,7 +43,7 @@ class ContractCategorizerConfig:
     MAX_TEXT_LENGTH = 12000
     LLM_TEMPERATURE = 0.0
     LLM_MAX_TOKENS = 300
-    DEFAULT_MODEL = "gpt-4o-mini"
+    DEFAULT_MODEL = LIGHT_CHAT_MODEL
 
 # Contract categorization taxonomy with type safety
 CATEGORY_TAXONOMY: Dict[CategoryKey, CategoryInfo] = {
@@ -145,8 +147,12 @@ class LLMService:
                 logger.warning("OpenAI API key not configured, LLM categorization disabled")
                 return
 
+            model = current_model(
+                getattr(self.settings, "OPENAI_RESPONSES_MODEL", ContractCategorizerConfig.DEFAULT_MODEL)
+            )
             self._client = ChatOpenAI(
-                model=getattr(self.settings, "OPENAI_RESPONSES_MODEL", ContractCategorizerConfig.DEFAULT_MODEL),
+                model=model,
+                reasoning_effort="none" if reasoning_can_be_off(model) else None,
                 temperature=ContractCategorizerConfig.LLM_TEMPERATURE,
                 api_key=self.settings.OPENAI_API_KEY,
                 max_tokens=ContractCategorizerConfig.LLM_MAX_TOKENS

@@ -31,6 +31,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from ....config.document_processing_config import DocumentProcessingConfig
+from ....core.openai_models import LIGHT_CHAT_MODEL, current_model
 from ....retrieval.generator import LLMGenerator
 from .deterministic import (
     DeterministicArbitrationAgent,
@@ -50,7 +51,7 @@ from ..paragraph_positions import sync_paragraph_position_projection
 logger = logging.getLogger(__name__)
 
 LLM_PROMPT_VERSION = "arbitration-agents-llm-2"
-DEFAULT_LLM_MODEL = "gpt-4o-mini"
+DEFAULT_LLM_MODEL = LIGHT_CHAT_MODEL
 
 _ISSUE_TYPES = {
     "jurisdiction",
@@ -125,7 +126,7 @@ For each source document, return one object with:
 
 
 def resolve_llm_model(options: Optional[Dict[str, Any]] = None) -> str:
-    return str(
+    return current_model(
         (options or {}).get("agent_model")
         or os.getenv("ARBITRATION_AGENT_MODEL")
         or DEFAULT_LLM_MODEL

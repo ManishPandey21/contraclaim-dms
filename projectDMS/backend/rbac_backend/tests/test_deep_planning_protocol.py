@@ -1,6 +1,8 @@
 import asyncio
 from typing import Any, Dict, List
 
+from rbac_backend.core.openai_models import DEFAULT_CHAT_MODEL
+
 
 def _make_fake_chat_response(text: str):
     class _Msg:
@@ -23,18 +25,24 @@ def test_generate_draft_with_ai_builds_expert_protocol_prompt(monkeypatch):
     Verifies:
     - System role is Expert Contract Manager with strict constraints (no placeholders, plain text).
     - User prompt contains key structural constraints and no-hallucination guidance.
-    - Temperature is set to 0.2 and model is 'gpt-4'.
+    - Temperature is set to 0.2 and model is the current default chat model.
     - Function returns stripped content text.
     """
     import rbac_backend.routers.deep_planning as dp
 
     call_args: Dict[str, Any] = {}
 
-    def fake_create(model: str, messages: List[Dict[str, str]], max_tokens: int, temperature: float):
+    def fake_create(
+        model: str,
+        messages: List[Dict[str, str]],
+        max_completion_tokens: int,
+        reasoning_effort: str,
+        temperature: float,
+    ):
         # capture call parameters for assertions
         call_args["model"] = model
         call_args["messages"] = messages
-        call_args["max_tokens"] = max_tokens
+        call_args["max_completion_tokens"] = max_completion_tokens
         call_args["temperature"] = temperature
         # return a fake letter content
         return _make_fake_chat_response("Sample Letter Content\n")
@@ -61,7 +69,7 @@ def test_generate_draft_with_ai_builds_expert_protocol_prompt(monkeypatch):
     ))
 
     # Assertions on OpenAI invocation
-    assert call_args.get("model") == "gpt-4"
+    assert call_args.get("model") == DEFAULT_CHAT_MODEL
     assert call_args.get("temperature") == 0.2
     msgs = call_args.get("messages") or []
     assert isinstance(msgs, list) and len(msgs) >= 2
@@ -107,7 +115,13 @@ QUOTED CLAUSES:
 - Clause 20.5: Remedies available to contractor
 """
 
-    def fake_create(model: str, messages: List[Dict[str, str]], max_tokens: int, temperature: float):
+    def fake_create(
+        model: str,
+        messages: List[Dict[str, str]],
+        max_completion_tokens: int,
+        reasoning_effort: str,
+        temperature: float,
+    ):
         return _make_fake_chat_response(fake_text)
 
     monkeypatch.setattr(dp.client.chat.completions, "create", fake_create)

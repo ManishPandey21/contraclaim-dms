@@ -12,6 +12,7 @@ from bson import ObjectId
 from pymongo.errors import DuplicateKeyError
 
 from ..core.database import get_database
+from ..core.openai_models import LIGHT_CHAT_MODEL, chat_settings
 from ..models.legal_word import (
     LegalWord,
     LegalWordAISuggestion,
@@ -864,7 +865,6 @@ class LegalWordService:
         try:
             client = AsyncOpenAI(api_key=api_key, timeout=30)
             response = await client.chat.completions.create(
-                model=os.getenv("LEGAL_WORD_AI_MODEL", os.getenv("OPENAI_MODEL", "gpt-4o-mini")),
                 messages=[
                     {
                         "role": "system",
@@ -876,8 +876,13 @@ class LegalWordService:
                     {"role": "user", "content": prompt},
                 ],
                 response_format={"type": "json_object"},
-                temperature=0.7,
-                max_tokens=1400,
+                **chat_settings(
+                    os.getenv("LEGAL_WORD_AI_MODEL")
+                    or os.getenv("OPENAI_MODEL")
+                    or LIGHT_CHAT_MODEL,
+                    max_tokens=1400,
+                    temperature=0.7,
+                ),
             )
             content = response.choices[0].message.content if response.choices else ""
             parsed = self._parse_ai_candidate_payload(self._normalize_ai_content(content))

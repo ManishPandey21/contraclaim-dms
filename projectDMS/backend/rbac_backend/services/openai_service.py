@@ -9,6 +9,7 @@ from typing import Any, Iterable, List, Optional
 from openai import AsyncOpenAI
 
 from ..config.document_processing_config import DocumentProcessingConfig
+from ..core.openai_models import chat_settings, current_model, responses_settings
 from ..models.document_metadata import (
     EXTRACTED_SUBTAG_OPTIONS,
     EXTRACTED_TAG_OPTIONS,
@@ -113,7 +114,6 @@ class OpenAIService:
             extraction_prompt = self._get_extraction_prompt(include_full_content=True)
 
             response = await self._client.responses.create(
-                model=self._get_model_name(),
                 input=[
                     {
                         "role": "user",
@@ -123,9 +123,10 @@ class OpenAIService:
                         ]
                     }
                 ],
-                max_output_tokens=self._max_output_tokens(),
-                temperature=0.1,
                 store=False,
+                **responses_settings(
+                    self._get_model_name(), max_tokens=self._max_output_tokens(), temperature=0.1
+                ),
             )
 
             self._raise_if_response_incomplete(response)
@@ -178,7 +179,6 @@ class OpenAIService:
             prompt = self._get_extraction_prompt(include_full_content=include_full_content)
             filename_note = f"Filename: {filename}\n\n" if filename else ""
             response = await self._client.chat.completions.create(
-                model=self._get_model_name(),
                 messages=[
                     {
                         "role": "user",
@@ -192,8 +192,9 @@ class OpenAIService:
                         ),
                     }
                 ],
-                max_tokens=self._max_output_tokens(),
-                temperature=0.1,
+                **chat_settings(
+                    self._get_model_name(), max_tokens=self._max_output_tokens(), temperature=0.1
+                ),
             )
 
             self._raise_if_choice_incomplete(response)
@@ -411,4 +412,4 @@ class OpenAIService:
 
     def _get_model_name(self) -> str:
         """Get model name from config or default"""
-        return getattr(self.config, 'openai_model', 'gpt-4o')
+        return current_model(getattr(self.config, 'openai_model', None))

@@ -8,6 +8,14 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 try:
+    from ..core.openai_models import DEFAULT_CHAT_MODEL, current_model
+except ImportError:  # pragma: no cover - top-level script compatibility
+    from core.openai_models import (  # type: ignore[no-redef]
+        DEFAULT_CHAT_MODEL,
+        current_model,
+    )
+
+try:
     from ..models.document_metadata import ParsedDocumentMetadata, ProcessingResult
 except ImportError:  # pragma: no cover - top-level script compatibility
     from models.document_metadata import ParsedDocumentMetadata, ProcessingResult
@@ -110,7 +118,7 @@ class DocumentProcessingConfig:
 
     # OpenAI Settings
     openai_api_key: Optional[str] = None
-    openai_model: str = "gpt-4o"
+    openai_model: str = DEFAULT_CHAT_MODEL
     openai_embedding_model: str = "text-embedding-3-small"
     openai_timeout: float = 60.0
     max_output_tokens: int = 4096
@@ -475,6 +483,11 @@ class DocumentProcessingConfig:
             self.ai_enabled = False
             self.use_pydantic_ai = False
         self.qdrant_api_key = _normalize_qdrant_api_key(self.qdrant_api_key)
+
+        # A server's settings can still name a model OpenAI has retired.
+        self.openai_model = current_model(self.openai_model)
+        if self.pydantic_ai_model:
+            self.pydantic_ai_model = current_model(self.pydantic_ai_model)
 
     @property
     def qdrant_url_scheme(self) -> str:

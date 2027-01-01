@@ -14,6 +14,7 @@ from langchain_core.embeddings import Embeddings
 import rbac_backend.services.falkordb_vector_service as falkordb_module
 import rbac_backend.services.openai_service as openai_module
 from rbac_backend.config.document_processing_config import DocumentProcessingConfig
+from rbac_backend.core.openai_models import DEFAULT_CHAT_MODEL
 from rbac_backend.services.falkordb_vector_service import FalkorDBVectorService
 from rbac_backend.services.langchain_vector_service import LangChainVectorService
 from rbac_backend.retrieval.correspondence_payload import build_correspondence_chunks
@@ -88,10 +89,11 @@ class _FakeOpenAIChatCompletionsAPI:
     def __init__(self, files_api: _FakeOpenAIFilesAPI) -> None:
         self._files_api = files_api
 
-    async def create(self, *, model: str, messages: list[dict[str, Any]], max_tokens: int, temperature: float) -> Any:
-        assert model == "gpt-4o"
+    async def create(self, *, model: str, messages: list[dict[str, Any]], max_completion_tokens: int, reasoning_effort: str, temperature: float) -> Any:
+        assert model == DEFAULT_CHAT_MODEL
         # OpenAIService sends max(config.max_output_tokens, 4096)
-        assert max_tokens == 4096
+        assert max_completion_tokens == 4096
+        assert reasoning_effort == "none"
         assert temperature == 0.1
 
         file_id = messages[0]["content"][1]["file"]["file_id"]
@@ -123,11 +125,13 @@ class _FakeOpenAIResponsesAPI:
         input: list[dict[str, Any]],
         max_output_tokens: int,
         temperature: float,
+        reasoning: dict[str, str],
         store: bool,
     ) -> Any:
-        assert model == "gpt-4o"
+        assert model == DEFAULT_CHAT_MODEL
         assert max_output_tokens == 4096
         assert temperature == 0.1
+        assert reasoning == {"effort": "none"}
         assert store is False
         assert input[0]["content"][0]["type"] == "input_text"
         file_part = input[0]["content"][1]
@@ -232,7 +236,7 @@ async def test_openai_service_document_round_trip_contract(tmp_path: Path, monke
 
     config = DocumentProcessingConfig(
         openai_api_key="test-openai-key",
-        openai_model="gpt-4o",
+        openai_model=DEFAULT_CHAT_MODEL,
         openai_timeout=60.0,
     )
     service = OpenAIService(config)
@@ -360,7 +364,7 @@ async def test_openai_service_document_round_trip_live(tmp_path: Path) -> None:
 
     config = DocumentProcessingConfig(
         openai_api_key=os.environ["OPENAI_API_KEY"],
-        openai_model=os.getenv("OPENAI_INTEGRATION_MODEL", "gpt-4o"),
+        openai_model=os.getenv("OPENAI_INTEGRATION_MODEL", DEFAULT_CHAT_MODEL),
         openai_timeout=float(os.getenv("OPENAI_INTEGRATION_TIMEOUT", "60")),
     )
     service = OpenAIService(config)

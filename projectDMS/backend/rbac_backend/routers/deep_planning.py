@@ -11,6 +11,7 @@ from ..core.config import settings
 from ..services.upload_streaming import read_upload_within_limit
 from ..core import templates
 from ..core.constants import OPENAI_MODELS
+from ..core.openai_models import chat_settings
 from ..services.policy_service import PolicyService
 import numpy as np
 from bson.objectid import ObjectId
@@ -648,13 +649,11 @@ async def generate_draft_with_ai(
 
         rate_limited_openai_call()
         response = client.chat.completions.create(
-            model=OPENAI_MODELS["chat"],
             messages=[
                 {"role": "system", "content": templates.CONTRACT_MANAGER_SYSTEM_PROMPT},
                 {"role": "user", "content": prompt}
             ],
-            max_tokens=2000,
-            temperature=0.2
+            **chat_settings(OPENAI_MODELS["chat"], max_tokens=2000, temperature=0.2),
         )
 
         logger.info("Successfully generated draft using Chat Completions API")
@@ -715,7 +714,6 @@ CONTENT:
 
         rate_limited_openai_call()
         request_payload = {
-            "model": OPENAI_MODELS["chat"],
             "messages": [
                 {
                     "role": "system",
@@ -723,8 +721,7 @@ CONTENT:
                 },
                 {"role": "user", "content": prompt},
             ],
-            "max_tokens": 1500,
-            "temperature": 0.3,
+            **chat_settings(OPENAI_MODELS["chat"], max_tokens=1500, temperature=0.3),
         }
         try:
             response = client.chat.completions.create(

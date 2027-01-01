@@ -117,7 +117,7 @@ def test_deep_planning_generate_draft_endpoint(monkeypatch):
 
     monkeypatch.setattr(dp.client.embeddings, "create", fake_embed_create)
 
-    def fake_chat_create(model: str, messages: List[Dict[str, str]], max_tokens: int, temperature: float):
+    def fake_chat_create(model: str, messages: List[Dict[str, str]], max_completion_tokens: int, temperature: float, **_settings):
         # Return a simple, plain-text draft content
         return _make_fake_chat_response(
             "Date: 2025-09-08\n\nSubject: Test Subject\n\nDear Sir/Madam,\n\nPurpose...\nFacts...\nPosition...\nAction...\nClosing...\n\nYours faithfully,\n"
