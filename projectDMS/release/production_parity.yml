@@ -532,3 +532,13 @@ backport_ledger:
     status: complete
     completed_by: 48c583df67712cb332a40d07e4c8de83887e06f5
     evidence: "b70f45f6 is the merge of #257 into release/contraclaim-rc1 (promoted 2026-12-30T22:06:03+05:30); #258 merged it into main"
+  # The register reading rules release of 31 December 2026. The entry lands
+  # before the tag is created, because the gate reads the ledger from the base
+  # branch. Tag name approved by the owner on 2027-01-01.
+  - release_tag: prod-register-rules-2026-12-31
+    production_sha: 8f2fe1c844f30599c810873b01adcc177b560273
+    backport_pr: "#269"
+    owner: ManishPandey21
+    status: complete
+    completed_by: 2260057448a328c2499dd77bbaec8334d325efcd
+    evidence: "8f2fe1c8 is the merge of #267 into release/contraclaim-rc1 (promoted 2026-12-31T17:10:46+05:30); #269 merged it into main"

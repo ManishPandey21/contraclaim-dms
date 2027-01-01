@@ -276,6 +276,16 @@ class DocumentService:
                 "[document_pipeline] Grounded summary skipped for %s", document_id, exc_info=True
             )
 
+    @staticmethod
+    async def _identify_contractual_parties(db: Any, document_id: Any) -> None:
+        """Never raises: who wrote a letter is reviewable later, a failed upload is not."""
+        try:
+            from .contractual_parties.service import ContractualPartyService
+
+            await ContractualPartyService(db).identify_document(document_id)
+        except Exception:
+            logger.warning("[document_pipeline] Party identification skipped for %s", document_id, exc_info=True)
+
     async def _publish_graph_and_evidence_from_current(
         self,
         *,
@@ -2598,6 +2608,10 @@ class DocumentService:
                 return False
             await db.documents.update_one({"_id": doc_oid}, {"$set": update_fields})
             logger.info("[document_pipeline] Database record updated for %s", document_id)
+            # The sender and recipient just read are matched to the project's
+            # contractual parties. The text stays as read; the match is stored
+            # beside it. Does nothing for a project with no registered party.
+            await self._identify_contractual_parties(db, document_id)
             if job_id:
                 await db.document_processing_jobs.update_one(
                     {"_id": job_id},
@@ -3448,6 +3462,10 @@ class DocumentService:
                     from .event_register.triggers import queue_run_for_document
 
                     await queue_run_for_document(db, str(document_id), trigger="metadata_correction")
+                # A corrected sender, recipient or date is matched again. A person's
+                # earlier answer stands only for the text it was given on.
+                if {"from", "to", "date"} & set(update_dict):
+                    await self._identify_contractual_parties(db, document_id)
 
             # Return the updated document
             return await self.get_document(document_id)

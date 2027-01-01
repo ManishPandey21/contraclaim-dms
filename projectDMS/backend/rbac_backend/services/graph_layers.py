@@ -81,7 +81,9 @@ LAYER_NODE_LABELS: Dict[GraphLayer, FrozenSet[str]] = {
             "PrecedenceEntry",
         }
     ),
-    GraphLayer.CORRESPONDENCE: frozenset({"Letter"}),
+    # Party, PartyRepresentative: the contractual parties of one project and the people who act for them
+    # (services/contractual_parties/party_graph.py). Never a user account and never the represented party.
+    GraphLayer.CORRESPONDENCE: frozenset({"Letter", "Party", "PartyRepresentative"}),
     GraphLayer.ADJUDICATION: frozenset({"Decision", "DecisionPassage"}),
     # LinkedRecord: a claim or a variation an event is linked to. Claims and
     # variations have no node of their own, so the register keeps a reference.
@@ -102,12 +104,15 @@ LAYER_RELATIONSHIPS: Dict[GraphLayer, FrozenSet[str]] = {
             "SUPERSEDED_BY",
         }
     ),
-    GraphLayer.CORRESPONDENCE: frozenset({"REPLIES_TO", "CITES"}),
+    GraphLayer.CORRESPONDENCE: frozenset({"REPLIES_TO", "CITES", "SENT_BY", "ADDRESSED_TO", "ACTS_FOR"}),
     # REFERS_TO: a verified passage of a decision refers to an event of the
     # register. Owned here; it is attached to an event node that already
     # exists and changes nothing in it.
     GraphLayer.ADJUDICATION: frozenset({"FOUND_IN", "AFFECTED_BY", "APPLIES", "REFERS_TO"}),
-    GraphLayer.EVENT_REGISTER: frozenset({"DEVELOPS", "CONCERNS", "MERGED_INTO", "LINKED_TO"}),
+    # STATED_BY, ORIGINATED_BY: whose statement a development is and which party an event started with. Owned
+    # here; attached to a party node that already exists (matched by key and layer) and changing nothing in it.
+    GraphLayer.EVENT_REGISTER: frozenset({"DEVELOPS", "CONCERNS", "MERGED_INTO", "LINKED_TO", "STATED_BY",
+                                          "ORIGINATED_BY"}),
 }
 
 

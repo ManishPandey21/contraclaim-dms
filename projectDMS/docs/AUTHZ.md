@@ -916,6 +916,60 @@ statement true, admitted or established, and its test asserts that. While the
 register is switched off it says so instead of showing an error. It is not in
 the sidebar yet, so that a switched-off production shows no dead entry.
 
+## Contractual Parties of a project
+
+Rules: `services/contractual_parties/` (`matching.py` what a name on a letter
+resolves to, `service.py` who may do what, `party_graph.py` the graph copy).
+The records are the party list of the section above (`project_party_roles`,
+same `party_key`, same history in `register_revisions`); these routes are a
+fuller way to keep it, not a second list. They take `organization_id` and
+`project_id` as query parameters, are authorised by `PolicyService.authorize`
+for that scope, and do **not** depend on `EVENT_REGISTER_ENABLED` or the pilot
+list, because a party list is part of registering a project.
+
+| Route | Permission | What it does |
+|---|---|---|
+| `GET /contractual-parties` | `dms.document.view` | The project's parties: names, roles in force today, appointments, representatives. |
+| `GET /contractual-parties/{party_key}` | `dms.document.view` | One party with the history of its record. |
+| `POST /contractual-parties` | `dms.chronology.admin` | Registers a party, with a reason. |
+| `PUT /contractual-parties/{party_key}` | `dms.chronology.admin` | Changes the record, with a reason. Letters already identified are brought in line. |
+| `POST /contractual-parties/{party_key}/merge` | `dms.chronology.admin` | Makes this record names of another party. The merged record is kept as history and answers to no name. |
+| `GET /contractual-parties/reconciliation/preview` | `dms.chronology.view` | What matching every letter to the list would give. Writes nothing. |
+| `POST /contractual-parties/reconciliation/apply` | `dms.chronology.admin` | Writes the previewed result. Needs the preview's fingerprint; refused (409) when the list or the letters changed since. |
+| `GET /contractual-parties/documents/{document_id}` | `dms.document.view` | Sender and recipient of one letter: the text as written and the party it resolves to. |
+| `POST /contractual-parties/documents/{document_id}/confirm` | `dms.chronology.edit`; with `save_as_alias` also `dms.chronology.admin` | A person says who the sender or recipient is, and may keep the spelling as a name of that party. |
+
+What is kept apart, by construction:
+
+- **Contractual party, role and appointment.** A party is one record per
+  project. Its role is what a person recorded. Dated appointments let one
+  party hold several roles (General Consultant and, for a period, Engineer's
+  Representative) each with the authority delegated, in the words recorded.
+- **Representative.** A named person who signs for a party. It is not a user
+  account: no request body has a field for an account, and unknown fields are
+  refused (422).
+- **Account and RBAC role.** Never read to decide a party or a role. The
+  permissions above decide only who may keep the list.
+- **Represented party.** `project_engagements` (above). Nothing here reads or
+  changes it, and no party record says which side the organisation works for.
+- **Project.** Every record and every match is for one organisation and one
+  project. The same company is another record, with its own role, elsewhere.
+
+A name resolves only when it is a registered name of exactly one party. A
+close spelling, an email domain, or a name two parties answer to is a
+proposal: it names candidates and no party until a person confirms it. A role
+word on a sender line ("The Employer") resolves nothing. The text read from
+the letter (`from`, `to`) is never changed; the result is stored beside it in
+`party_identification`. A person's answer stands for the text it was given on
+and is kept across reconciliations.
+
+`CONTRACTUAL_PARTY_GRAPH` (off by default) publishes `Party` and
+`PartyRepresentative` nodes and `SENT_BY` / `ADDRESSED_TO` / `ACTS_FOR` edges
+in the correspondence layer, one node per party per project. The event
+register layer attaches `STATED_BY` and `ORIGINATED_BY` to a party node that
+exists. No node or edge carries an account, an account's role or the
+represented party.
+
 ## Master Contractual Event Register: graph layer and finding links (Phase 8)
 
 Rules: `services/event_register/register_graph.py` and the layer fence in

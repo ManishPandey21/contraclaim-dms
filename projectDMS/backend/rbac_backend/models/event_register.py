@@ -56,7 +56,9 @@ __all__ = [
     "EventDevelopment",
     "ObligationInstance",
     "Origin",
+    "PartyAppointment",
     "PartyRef",
+    "PartyRepresentative",
     "PartyRole",
     "PotentialClaim",
     "PotentialClaimPerspective",
@@ -160,8 +162,17 @@ class PartyRole(str, Enum):
 
     EMPLOYER = "employer"
     ENGINEER = "engineer"
+    #: A person or firm the Engineer has delegated authority to. What it may do
+    #: is what the delegation says, which is why it is not the same value as
+    #: ``engineer``.
+    ENGINEERS_REPRESENTATIVE = "engineers_representative"
+    #: The consultant's appointment. Whether it is also the Engineer or the
+    #: Engineer's Representative is a separate appointment of the same party.
+    GENERAL_CONSULTANT = "general_consultant"
+    PROJECT_MANAGEMENT_CONSULTANT = "project_management_consultant"
     CONTRACTOR = "contractor"
     SUBCONTRACTOR = "subcontractor"
+    DESIGNER = "designer"
     AUTHORITY = "authority"
     OTHER = "other"
     UNIDENTIFIED = "unidentified"
@@ -286,8 +297,51 @@ class ChronologyAssertion(_Record):
     updated_at: datetime
 
 
+class PartyAppointment(_Record):
+    """One role a party holds under the Contract of the project, and from when to when.
+
+    A party may hold more than one: the General Consultant may also be
+    appointed the Engineer's Representative, with the authority the delegation
+    gives and no more. ``authority`` is that delegation in the Contract's or
+    the appointing letter's words; it is a record of what was delegated, not a
+    reading of whether an act was within it.
+    """
+
+    appointment_id: str = Field(..., min_length=1, max_length=64)
+    role: PartyRole
+    effective_from: Optional[date] = None
+    effective_to: Optional[date] = None
+    authority: Optional[str] = Field(default=None, max_length=2000)
+    #: Documents of the project that record the appointment or the delegation.
+    document_ids: List[str] = Field(default_factory=list, max_length=50)
+    active: bool = True
+
+
+class PartyRepresentative(_Record):
+    """A named person who signs or acts for a party. Not a ContraClaim user account."""
+
+    representative_id: str = Field(..., min_length=1, max_length=64)
+    name: str = Field(..., min_length=1, max_length=200)
+    designation: Optional[str] = Field(default=None, max_length=200)
+    email: Optional[str] = Field(default=None, max_length=255)
+    #: What this person may do for the party, as the appointment or delegation says.
+    authority: Optional[str] = Field(default=None, max_length=2000)
+    effective_from: Optional[date] = None
+    effective_to: Optional[date] = None
+    document_ids: List[str] = Field(default_factory=list, max_length=50)
+    active: bool = True
+
+
 class ProjectPartyRole(_Record):
-    """Which named party holds which role under the Contract of one project."""
+    """A contractual party of one project: who it is, under which names, and its roles.
+
+    The record of the project's Contractual Parties. ``party_key`` is the
+    party's permanent identifier within the project; every spelling in
+    ``aliases`` resolves to it. ``party_label`` is the official name and
+    ``party_role`` the primary role, which is what readers that know one role
+    per party use. The same organisation is a separate record, with its own
+    role, in every project it takes part in.
+    """
 
     organization_id: str
     project_id: str
@@ -295,6 +349,16 @@ class ProjectPartyRole(_Record):
     party_label: str = Field(..., min_length=1, max_length=300)
     party_role: PartyRole
     aliases: List[str] = Field(default_factory=list)
+    short_name: Optional[str] = Field(default=None, max_length=120)
+    abbreviation: Optional[str] = Field(default=None, max_length=40)
+    email_domains: List[str] = Field(default_factory=list, max_length=20)
+    letter_number_prefixes: List[str] = Field(default_factory=list, max_length=20)
+    appointments: List[PartyAppointment] = Field(default_factory=list, max_length=20)
+    representatives: List[PartyRepresentative] = Field(default_factory=list, max_length=100)
+    #: ``None`` on records written before the field existed; read as active.
+    active: Optional[bool] = None
+    #: The organisation's entry in the Parties Involved address book, if any. Contact details live there.
+    address_book_party_id: Optional[str] = Field(default=None, max_length=120)
     origin: Origin
     review_state: ReviewState = ReviewState.UNREVIEWED
     reviewed_by: Optional[str] = None

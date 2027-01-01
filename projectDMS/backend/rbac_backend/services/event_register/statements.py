@@ -90,7 +90,23 @@ def normalise_party(label: Any) -> str:
     return _NON_WORD.sub(" ", text).strip()
 
 
-def resolve_party(label: Any, party_roles: Iterable[Mapping[str, Any]]) -> Tuple[Dict[str, Any], List[str]]:
+def _role_on(row: Mapping[str, Any], on: Any) -> Tuple[str, List[str]]:
+    """The role the party held on the letter's date, from its appointments; its primary role when none is recorded."""
+    primary = str(row.get("party_role") or PartyRole.UNIDENTIFIED.value)
+    recorded = [item for item in row.get("appointments") or [] if item.get("active") is not False]
+    day = str(on or "")[:10]
+    if not recorded or not day:
+        return primary, []
+    current = [str(item.get("role")) for item in recorded
+               if (not item.get("effective_from") or str(item["effective_from"])[:10] <= day)
+               and (not item.get("effective_to") or day <= str(item["effective_to"])[:10])]
+    if not current:
+        return primary, ["outside_appointment_dates"]
+    return (primary if primary in current else current[0]), []
+
+
+def resolve_party(label: Any, party_roles: Iterable[Mapping[str, Any]],
+                  party_key: Optional[str] = None, on: Any = None) -> Tuple[Dict[str, Any], List[str]]:
     """Who a sender string is under the Contract, from the project's party role map.
 
     The role comes only from the map. A string the map does not hold, or holds
@@ -100,11 +116,14 @@ def resolve_party(label: Any, party_roles: Iterable[Mapping[str, Any]]) -> Tuple
     shown = str(label or "").strip()[:300] or None
     wanted = normalise_party(label)
     unidentified = {"party_role": PartyRole.UNIDENTIFIED.value, "party_label": shown, "party_key": None}
-    if not wanted:
+    party_roles = [row for row in party_roles if not row.get("merged_into_party_key")]
+    # The party already resolved for this document (a registered name, or a person's confirmation) is not matched again.
+    matches = [row for row in party_roles if party_key and str(row.get("party_key")) == str(party_key)]
+    if not matches and not wanted:
         return unidentified, ["unidentified_party"]
-    matches = []
-    for row in party_roles:
-        names = [row.get("party_key"), row.get("party_label"), *(row.get("aliases") or [])]
+    for row in ([] if matches else party_roles):
+        names = [row.get("party_key"), row.get("party_label"), row.get("short_name"), row.get("abbreviation"),
+                 *(row.get("aliases") or [])]
         if wanted in {normalise_party(name) for name in names if name}:
             matches.append(row)
     if not matches:
@@ -112,8 +131,7 @@ def resolve_party(label: Any, party_roles: Iterable[Mapping[str, Any]]) -> Tuple
     if len({str(row.get("party_key")) for row in matches}) > 1:
         return unidentified, ["ambiguous_party"]
     row = matches[0]
-    role = str(row.get("party_role") or PartyRole.UNIDENTIFIED.value)
-    flags: List[str] = []
+    role, flags = _role_on(row, on)
     if role == PartyRole.UNIDENTIFIED.value:
         flags.append("unidentified_party")
     elif str(row.get("review_state") or "") not in {ReviewState.REVIEWED.value, ReviewState.VERIFIED.value}:
@@ -331,6 +349,10 @@ _SIDE = {
     # The Engineer or General Consultant also writes on behalf of the Employer.
     PartyRole.ENGINEER.value: frozenset({"engineer", "general consultant", "gc", "employer", "authority"}),
 }
+# The Engineer's Representative, the General Consultant and a Project Management Consultant write for the same
+# side as the Engineer. This decides only whose act a sentence describes, never what the party may do.
+for _role in (PartyRole.ENGINEERS_REPRESENTATIVE, PartyRole.GENERAL_CONSULTANT, PartyRole.PROJECT_MANAGEMENT_CONSULTANT):
+    _SIDE[_role.value] = _SIDE[PartyRole.ENGINEER.value]
 
 
 def _acts(verbs: str) -> str:
@@ -454,10 +476,17 @@ _VERB = {
 }
 
 
+_ROLE_TITLES = {
+    PartyRole.ENGINEERS_REPRESENTATIVE.value: "Engineer's Representative",
+    PartyRole.GENERAL_CONSULTANT.value: "General Consultant",
+    PartyRole.PROJECT_MANAGEMENT_CONSULTANT.value: "Project Management Consultant",
+}
+
+
 def _who(party: Mapping[str, Any]) -> str:
     role = str(party.get("party_role") or "")
     if role and role != PartyRole.UNIDENTIFIED.value:
-        return role.capitalize()
+        return _ROLE_TITLES.get(role, role.replace("_", " ").capitalize())
     return str(party.get("party_label") or "The writer")
 
 
@@ -567,7 +596,8 @@ def extract_statements(document: Mapping[str, Any], pages: Sequence[PageText],
     known, ``recipient``, ``letter_no`` and ``letter_date``. Returns
     ``{"statements": [...], "truncated": bool, "sender": {...}}``.
     """
-    party, party_flags = resolve_party(document.get("sender"), list(party_roles))
+    party, party_flags = resolve_party(document.get("sender"), list(party_roles), document.get("sender_party_key"),
+                                       document.get("letter_date"))
     statements: List[Dict[str, Any]] = []
     record = _letter_record(document, pages, party, party_flags)
     if record:
@@ -630,7 +660,8 @@ def accept_model_proposals(document: Mapping[str, Any], pages: Sequence[PageText
     taken from the page. It is always a ``position`` of the letter's writer: a model cannot propose a
     record, a party other than the writer, or any standing. A place the rules already took is left alone.
     """
-    party, party_flags = resolve_party(document.get("sender"), list(party_roles))
+    party, party_flags = resolve_party(document.get("sender"), list(party_roles), document.get("sender_party_key"),
+                                       document.get("letter_date"))
     by_number = {page.page_number: page for page in pages}
     taken = {(row["citation"]["page_number"], row["citation"]["start"], row["citation"]["end"]) for row in already}
     stances = {item.value for item in Stance}

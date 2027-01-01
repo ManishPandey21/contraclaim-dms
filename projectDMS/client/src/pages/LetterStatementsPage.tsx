@@ -42,7 +42,11 @@ import {
 const ROLES: Option<PartyRole>[] = [
   { value: "employer", label: "Employer" },
   { value: "engineer", label: "Engineer" },
+  { value: "engineers_representative", label: "Engineer's Representative" },
+  { value: "general_consultant", label: "General Consultant" },
+  { value: "project_management_consultant", label: "Project Management Consultant" },
   { value: "contractor", label: "Contractor" },
+  { value: "designer", label: "Designer / DDC" },
   { value: "subcontractor", label: "Subcontractor" },
   { value: "authority", label: "Authority" },
   { value: "other", label: "Other" },
