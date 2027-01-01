@@ -1,5 +1,5 @@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Bell, Building, FolderClosed, Settings, Cloud, Mail, ShieldCheck } from 'lucide-react';
+import { Bell, Building, FolderClosed, Settings, Cloud, Mail, ShieldCheck, Users } from 'lucide-react';
 import OrganizationStorageSettings from '@/components/settings/OrganizationStorageSettings';
 import ProjectStorageSettings from '@/components/settings/ProjectStorageSettings';
 import StorageProvidersSettings from '@/components/settings/StorageProvidersSettings';
@@ -7,6 +7,7 @@ import NotificationSettings from '@/components/settings/NotificationSettings';
 import SmtpSettingsPanel from '@/components/settings/SmtpSettingsPanel';
 import PromptSettingsPanel from '@/components/settings/PromptSettingsPanel';
 import LegalSettingsPanel from '@/components/settings/LegalSettingsPanel';
+import ProjectContractualParties from '@/components/contractual-parties/ProjectContractualParties';
 import { useRBAC } from '@/hooks/useRBAC';
 
 const SettingsPage = () => {
@@ -26,7 +27,7 @@ const SettingsPage = () => {
       </div>
 
       <Tabs defaultValue="organization" className="w-full">
-        <TabsList className={`grid w-full grid-cols-3 gap-1 ${isSuperadmin ? 'sm:grid-cols-4 lg:w-[1200px] lg:grid-cols-8' : 'sm:grid-cols-4 lg:w-[1050px] lg:grid-cols-7'}`}>
+        <TabsList className={`grid w-full grid-cols-3 gap-1 ${isSuperadmin ? 'sm:grid-cols-4 lg:w-[1350px] lg:grid-cols-9' : 'sm:grid-cols-4 lg:w-[1200px] lg:grid-cols-8'}`}>
           <TabsTrigger value="organization" className="flex items-center gap-2">
             <Building className="h-4 w-4" />
             <span className="hidden sm:inline">Organization</span>
@@ -34,6 +35,10 @@ const SettingsPage = () => {
           <TabsTrigger value="project" className="flex items-center gap-2">
             <FolderClosed className="h-4 w-4" />
             <span className="hidden sm:inline">Project</span>
+          </TabsTrigger>
+          <TabsTrigger value="contractual-parties" className="flex items-center gap-2">
+            <Users className="h-4 w-4" />
+            <span className="hidden sm:inline">Contractual Parties</span>
           </TabsTrigger>
           <TabsTrigger value="providers" className="flex items-center gap-2">
             <Cloud className="h-4 w-4" />
@@ -69,6 +74,10 @@ const SettingsPage = () => {
 
         <TabsContent value="project" className="mt-6">
           <ProjectStorageSettings />
+        </TabsContent>
+
+        <TabsContent value="contractual-parties" className="mt-6">
+          <ProjectContractualParties />
         </TabsContent>
 
         <TabsContent value="providers" className="mt-6">

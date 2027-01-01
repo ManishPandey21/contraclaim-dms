@@ -15,6 +15,10 @@ export type RecordState = "active" | "stale" | "superseded" | "withdrawn" | "mer
 export type PartyRole =
   | "employer"
   | "engineer"
+  | "engineers_representative"
+  | "general_consultant"
+  | "project_management_consultant"
+  | "designer"
   | "contractor"
   | "subcontractor"
   | "authority"
