@@ -437,6 +437,7 @@ the reference search only.
 | 2026-12-31 | 269 | `pillow 13.0.0 CVE-2026-137940` and `bleach 6.4.0 GHSA-g75f-g53v-794x`, two findings |
 | 2027-01-01 | 270 | `pillow 13.0.0 CVE-2026-137940` and `bleach 6.4.0 GHSA-g75f-g53v-794x`, two findings |
 | 2027-01-02 | 273 | `pillow 13.0.0 CVE-2026-137940` and `bleach 6.4.0 GHSA-g75f-g53v-794x`, two findings |
+| 2027-01-02 | 272 | `pillow 13.0.0 CVE-2026-137940` and `bleach 6.4.0 GHSA-g75f-g53v-794x`, two findings |
 
 ### Ends when
 
