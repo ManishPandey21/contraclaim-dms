@@ -5,9 +5,9 @@ sentence of the draft is classified; a sentence that states a fact must be
 backed by an independent source passage that carries the same specifics
 (numbers, dates, references) and most of the same content words. The sender's
 own letter backs only statements attributed to the sender, never a statement
-of fact. The same holds for an earlier letter and for a party's position. A
-citation alone does not make a sentence supported: the cited clause's text must
-overlap the sentence.
+of fact. The same holds for an earlier letter, a party's position and a value
+somebody typed into a register. A citation alone does not make a sentence
+supported: the cited clause's text must overlap the sentence.
 
 This is a lexical check. It cannot judge meaning, so it is tuned to refuse
 rather than accept: a sentence it cannot match is ``unsupported``, and a
@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Iterable, List, Optional, Sequence
 
 from ...models.letter_drafting import GroundingStatement, SourceEvidence, ValidationFinding, ValidationReport
+from ..evidence_standing import may_support_a_fact
 
 EVIDENCE_TYPES = {"contract_clause", "context_document", "prior_correspondence", "graph_thread"}
 SUPPORTED_AT = 0.6
@@ -426,10 +427,10 @@ def analyse(draft: str, inputs: GroundingInputs) -> List[GroundingStatement]:
             # about what a clause provides, never one about what happened.
             provision = bool(clauses) or bool(_PROVISION.search(claim_text))
             pool = [p for p in evidence if provision or not (p.source and p.source.source_type == "contract_clause")]
-            # An earlier letter or a party's position can be referred to; it proves
-            # nothing, so it backs no statement of fact.
-            unproven = [p for p in pool if p.source and p.source.allowed_use == "history_only"]
-            pool = [p for p in pool if not (p.source and p.source.allowed_use == "history_only")]
+            # An earlier letter, a party's position or a typed register value can be
+            # referred to; it proves nothing, so it backs no statement of fact.
+            unproven = [p for p in pool if p.source and not may_support_a_fact(p.source.allowed_use, p.source.metadata)]
+            pool = [p for p in pool if not p.source or may_support_a_fact(p.source.allowed_use, p.source.metadata)]
             passage, score = _best(words, specifics, pool + user)
             contradiction = _contradiction(specifics, passage) if passage and specifics and score >= PARTIAL_AT * 0.9 else None
             if contradiction:

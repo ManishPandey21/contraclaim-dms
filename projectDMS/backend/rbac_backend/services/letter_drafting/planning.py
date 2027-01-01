@@ -13,6 +13,7 @@ from ...models.letter_drafting import (
     SourceEvidence,
     SourceIntegritySummary,
 )
+from ..evidence_standing import may_support_a_fact
 from .context import condense_text
 
 #: How each reply-matrix row is framed in the plan handed to the drafter. An
@@ -48,7 +49,9 @@ class PlanningSheetBuilder:
         fact_sources = [
             source
             for source in sources
-            if source.allowed_use in {"fact", "comment"} and (source.text or source.snippet)
+            if source.allowed_use in {"fact", "comment"}
+            and may_support_a_fact(source.allowed_use, source.metadata)
+            and (source.text or source.snippet)
         ]
         contractual_basis = [
             self._source_label(source)
@@ -139,7 +142,11 @@ class PlanningSheetBuilder:
         if request.required_action:
             points.append((request.required_action, "user_direction"))
 
-        source_ids = [source.source_id for source in sources if source.allowed_use in {"fact", "clause"}][:5]
+        source_ids = [
+            source.source_id
+            for source in sources
+            if source.allowed_use in {"fact", "clause"} and may_support_a_fact(source.allowed_use, source.metadata)
+        ][:5]
         clause_refs = [
             source.clause_number
             for source in sources

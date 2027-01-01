@@ -6,6 +6,7 @@ from ...config.document_processing_config import DocumentProcessingConfig
 from ...models.letter import Letter
 from ...models.letter_drafting import DraftArtifact, DraftContextBundle, SourceEvidence
 from ...retrieval.generator import LLMGenerator
+from ..evidence_standing import may_support_a_fact
 from .context import condense_text
 from .prompts import (
     DRAFT_PROMPT_KEY,
@@ -123,12 +124,19 @@ def build_prompt_payload(
     }
 
 
+def _use(source: SourceEvidence) -> str:
+    """What a draft may use the source for. A typed register value is never announced as a fact."""
+    if source.allowed_use == "fact" and not may_support_a_fact(source.allowed_use, source.metadata):
+        return "entered in a project register by a person - refer to it, not proof; use [CONFIRM: ...] for its values"
+    return source.allowed_use
+
+
 def format_sources_for_prompt(sources: List[SourceEvidence]) -> str:
     if not sources:
         return "No sources available."
     lines: List[str] = []
     for idx, source in enumerate(sources, start=1):
-        label = f"[S{idx}] {source.source_type}/{source.allowed_use}: {source.label}"
+        label = f"[S{idx}] {source.source_type}/{_use(source)}: {source.label}"
         if source.clause_number:
             label += f" (Clause {source.clause_number})"
         text = source.text or source.snippet
@@ -235,7 +243,7 @@ def fallback_draft(
     if not fact_lines:
         fact_lines = "[TO BE INSERTED BY USER: supporting evidence or impact quantification]"
     source_notes = "\n".join(
-        f"- {source.label}: {source.allowed_use}" for source in sources[:10]
+        f"- {source.label}: {_use(source)}" for source in sources[:10]
     ) or "- No prior correspondence was available in the workspace."
     learning = "N/A"
     if finalized:
