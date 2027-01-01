@@ -817,6 +817,19 @@ phase writes.
 | `POST /event-register/developments/{development_id}/reject`, `/restore` | `dms.chronology.edit`, with a reason. A rejected development leaves every reading and stays on record; restoring returns it unreviewed. |
 | `POST /event-register/events/{reference}/merge`, `/unmerge`, `/split`, `/move-developments` | `dms.chronology.edit`, with a reason. Only a person rearranges events. Event IDs are never reused; a merged ID keeps leading to the event it joined and returns with an unmerge. Every record touched gets a history entry. |
 
+**Classification from extracted letter metadata.** With `EVENT_REGISTER_CLASSIFICATION` on (off by default), each
+register run also carries the metadata the letter's upload already extracted (asset type, location, work type, issue
+nature, claim category, place in the chain of correspondence) to the events that letter's own statements sit on. It adds
+no route and no permission: the values are part of the event and are read under `dms.chronology.view` with the same
+organisation, project and pilot-list checks as the event itself. Every value is kept per letter, with whether a person
+corrected it on the letter, and is an unreviewed suggestion. A run fills an event's asset type, location, work type and
+nature only while no person has set that field and the event is unreviewed; a field a person corrected, and a reviewed
+event, are never overwritten. The responsibility a letter was read as alleging stays with that letter, is never a value
+of the event, and is in no export and no drafting reading. The event a letter was read as concerning attaches and
+merges nothing; it can only raise a flag for a reviewer. A letter classifies only events its own statements sit on.
+`python -m rbac_backend.scripts.event_register_classify --organization --project [--write]` does the same for letters
+already read, without reading them again or calling a model; it reports only unless `--write` is given.
+
 **Pilot tooling (Phase 10).** `python -m rbac_backend.scripts.event_register_pilot survey|queue|status|withdraw|restore`
 is an operator command run inside the backend container; it has no route and no screen. It works only for a
 project on the pilot list (`EVENT_REGISTER_SCOPES`), switches nothing on and starts no worker. `survey` and

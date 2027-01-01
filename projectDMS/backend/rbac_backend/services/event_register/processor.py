@@ -13,7 +13,10 @@ In order:
    existing event as an unreviewed development, or opens a new event;
 5. brings the dates of developments already placed into line with a corrected
    source, without overwriting anything a person has reviewed or edited;
-6. notes occurrences of verified contractual provisions the statement names.
+6. notes occurrences of verified contractual provisions the statement names;
+7. where ``EVENT_REGISTER_CLASSIFICATION`` is on, carries the letter's extracted
+   metadata to the events its statements sit on, as unreviewed suggestions
+   (``classification``).
 
 Every write is idempotent. A dry run decides everything and writes nothing.
 """
@@ -24,7 +27,7 @@ import logging
 from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Set
 
 from ...models.event_register import DevelopmentKind, RecordState, ReviewState
-from . import matching, register_graph, scope
+from . import classification, matching, register_graph, scope
 from .extraction import extractor_for
 from .statements import GENERAL_RESERVATION
 from .store import (
@@ -269,6 +272,17 @@ class RunProcessor:
             count("occurrences_noted", await self._provisions(key, assertion, development))
             await self._refresh_profile(key, profiles, event_uuid)
             await self._still_mine()
+
+        # 7. What the letter's upload already extracted (asset, location, issue nature and the rest) is
+        # carried to the events its own statements sit on, as suggestions. Behind its own switch.
+        if classification.enabled(self.settings):
+            outcome = await classification.classify_document(
+                self.store, key, document, canonical_revision=revision, run_id=run.get("run_id"), dry_run=dry_run)
+            count("would_classify_events" if dry_run else "events_classified", outcome["classified"])
+            if not outcome["letter_has_metadata"]:
+                count("letter_without_extracted_metadata")
+            if not dry_run:
+                touched.extend(outcome["events"])
 
     # ------------------------------------------------------------------ #
     async def _provisions(self, key: Mapping[str, str], assertion: Mapping[str, Any],

@@ -451,3 +451,180 @@ def test_a_replacement_the_extractor_already_recorded_is_followed():
             assert (await env.developments(assertion_id=gone))[0]["state"] == "stale"
 
     asyncio.run(scenario())
+
+
+# --------------------------------------------------------------------------- #
+# Classification from the metadata a letter's upload already extracted
+# --------------------------------------------------------------------------- #
+CLASSIFYING = SimpleNamespace(**{**vars(ON), "EVENT_REGISTER_CLASSIFICATION": True})
+TUNNEL = {"asset_type": "Tunnel", "location": "Kanpur, Uttar Pradesh", "issue_nature": "Contractual Notice",
+          "claim_category": "Not claim related", "alleged_responsibility": "Employer",
+          "reference_chain": "original notice", "letterNo": "C/INV/001", "from": "Invented Contractor JV"}
+
+
+def _classifying(env: Env) -> Env:
+    from rbac_backend.services.event_register.processor import RunProcessor
+
+    env.processor = RunProcessor(env.db, settings=CLASSIFYING)
+    return env
+
+
+async def _event_of(env: Env, assertion_id: str) -> Dict[str, Any]:
+    development = (await env.developments(assertion_id=assertion_id))[0]
+    return await env.db.contractual_events.find_one({**KEY, "event_uuid": development["event_uuid"]})
+
+
+def test_events_are_not_classified_while_the_switch_is_off():
+    async def scenario() -> None:
+        async with _env() as env:
+            await env.letter("L1", **TUNNEL)
+            first = await env.statement("L1", 1, HANDOVER)
+            counts = await env.run("L1")
+            event = await _event_of(env, first)
+            assert "events_classified" not in counts and "classification" not in event and not event.get("asset_type")
+
+    asyncio.run(scenario())
+
+
+def test_a_run_classifies_the_events_of_a_letter_from_its_extracted_metadata_as_suggestions():
+    async def scenario() -> None:
+        async with _env() as env:
+            _classifying(env)
+            await env.letter("L1", **TUNNEL)
+            first = await env.statement("L1", 1, HANDOVER)
+            counts = await env.run("L1")
+            assert counts["events_classified"] == 1
+            event = await _event_of(env, first)
+
+            # The descriptive fields are filled, and marked as filled by the run.
+            assert (event["asset_type"], event["location"], event["issue_nature"]) == (
+                "Tunnel", "Kanpur, Uttar Pradesh", "Contractual Notice")
+            assert event["classification"]["applied"] == ["asset_type", "issue_nature", "location"]
+            assert event["human_edited_fields"] == [] and event["review_state"] == "unreviewed"
+            letter = event["classification"]["letters"][0]
+            assert letter["document_id"] == "L1" and letter["letter_no"] == "C/INV/001"
+            assert letter["values"]["asset_type"] == {"value": "Tunnel", "basis": "extracted_from_letter"}
+
+            # Responsibility stays what that letter was read as alleging: with the letter, never on the event.
+            assert letter["responsibility_as_read_from_letter"]["value"] == "Employer"
+            assert "alleged_responsibility" not in event and "responsibility" not in event
+            assert "alleged_responsibility" not in event["classification"]["fields"]
+            # A claim category is a suggestion only; the event has no claim link because of it.
+            assert event["classification"]["fields"]["claim_category"]["value"] == "Not claim related"
+            assert await env.count("event_record_links") == 0
+
+            # The history says a rule did it, from which letter.
+            row = await env.db.register_revisions.find_one(
+                {**KEY, "record_id": event["event_uuid"], "action": "classified_from_letter_metadata"})
+            assert row["origin"] == "rule" and row["actor_id"] is None and row["reason"] == "letter L1"
+
+            # The same run again changes nothing.
+            revision = event["revision"]
+            again = await env.run("L1", trigger="manual")
+            assert again["events_classified"] == 0 and (await _event_of(env, first))["revision"] == revision
+
+    asyncio.run(scenario())
+
+
+def test_classification_follows_later_letters_and_corrections_but_never_a_persons_value():
+    async def scenario() -> None:
+        async with _env() as env:
+            _classifying(env)
+            await env.letter("L1", **TUNNEL)
+            first = await env.statement("L1", 1, HANDOVER, issue_codes=["access.handover"])
+            await env.run("L1")
+            event_uuid = (await _event_of(env, first))["event_uuid"]
+
+            # A second letter on the same event that reads differently: the first value stays, the difference is flagged.
+            await env.letter("L2", date="2026-03-20", asset_type="Viaduct", location="Kanpur, Uttar Pradesh")
+            second = await env.statement(
+                "L2", 1, "Contractor gives further notice of continuing delay from late handover of the Station 4 work area",
+                issue_codes=["access.handover"], references=[{"document_id": "L1"}])
+            await env.run("L2")
+            event = await _event_of(env, second)
+            assert event["event_uuid"] == event_uuid and event["asset_type"] == "Tunnel"
+            assert event["classification"]["fields"]["asset_type"]["other_values"] == ["Viaduct"]
+            assert event["classification"]["fields"]["location"]["letters_agreeing"] == 2
+            assert "classification_differs_between_letters" in event["review_flags"]
+
+            # A person corrects the first letter's metadata: the next run carries the corrected value.
+            await env.db.documents.update_one(
+                {"_id": "L1"}, {"$set": {"asset_type": "Viaduct", "human_edited_fields": ["asset_type"]}})
+            await env.run("L1", trigger="metadata_correction")
+            event = await _event_of(env, first)
+            assert event["asset_type"] == "Viaduct"
+            assert event["classification"]["fields"]["asset_type"]["basis"] == "corrected_by_person_on_letter"
+            assert "classification_differs_between_letters" not in event["review_flags"]
+
+            # A person corrects the event itself: no run overwrites that field afterwards.
+            await env.store.edit_event(KEY, event_uuid=event_uuid, changes={"location": "Shaft 3, Kanpur"},
+                                       actor_id="reviewer-1", reason="Location read from the drawing register")
+            await env.db.documents.update_one({"_id": "L2"}, {"$set": {"location": "Lucknow", "asset_type": "Station"}})
+            await env.run("L2", trigger="metadata_correction")
+            event = await _event_of(env, first)
+            assert event["location"] == "Shaft 3, Kanpur" and "location" not in event["classification"]["applied"]
+            assert event["asset_type"] == "Viaduct"  # the corrected letter outranks the merely extracted one
+
+            # A letter whose metadata is emptied takes its reading with it; nothing is invented in its place.
+            await env.db.documents.update_one(
+                {"_id": "L2"}, {"$set": {"location": "Not specified", "asset_type": None}})
+            await env.run("L2", trigger="metadata_correction")
+            event = await _event_of(env, first)
+            assert [row["document_id"] for row in event["classification"]["letters"]] == ["L1"]
+
+    asyncio.run(scenario())
+
+
+def test_a_reviewed_event_keeps_its_description_and_a_suggested_event_only_raises_a_flag():
+    async def scenario() -> None:
+        async with _env() as env:
+            _classifying(env)
+            await env.letter("L1")
+            first = await env.statement("L1", 1, HANDOVER)
+            await env.run("L1")
+            event = await _event_of(env, first)
+            await env.db.contractual_events.update_one(
+                {"event_uuid": event["event_uuid"]}, {"$set": {"review_state": "reviewed", "title": "Handover of Section 2 land"}})
+
+            # The reviewed event is not re-described; the suggestion is still on record for the reviewer.
+            await env.db.documents.update_one({"_id": "L1"}, {"$set": {"asset_type": "Tunnel"}})
+            await env.run("L1", trigger="metadata_correction")
+            event = await _event_of(env, first)
+            assert not event.get("asset_type") and event["classification"]["fields"]["asset_type"]["value"] == "Tunnel"
+            assert event["classification"]["applied"] == []
+
+            # Another letter was read as concerning "handover of the Section 2 land": nothing is attached or merged.
+            await env.letter("L3", date="2026-04-02", linked_event_suggested="Handover of the Section 2 land")
+            other = await env.statement("L3", 1, UTILITY, kind="record", event_type="site_record")
+            await env.run("L3")
+            opened = await _event_of(env, other)
+            assert opened["event_uuid"] != event["event_uuid"] and opened["state"] == "active"
+            assert "letter_suggests_same_event_as_another" in opened["review_flags"]
+            suggestion = opened["classification"]["possibly_same_event"][0]
+            assert suggestion["event_uuid"] == event["event_uuid"] and suggestion["suggested_in_document_id"] == "L3"
+            assert (await _event_of(env, first))["state"] == "active"
+            assert await env.count("contractual_events", state="merged") == 0
+
+    asyncio.run(scenario())
+
+
+def test_letters_already_read_are_classified_without_being_read_again():
+    async def scenario() -> None:
+        from rbac_backend.services.event_register import classification
+
+        async with _env() as env:
+            await env.letter("L1", **TUNNEL)
+            first = await env.statement("L1", 1, HANDOVER)
+            await env.run("L1")  # read while classification was off
+            statements = await env.count("chronology_assertions")
+
+            assert (await classification.classify_project(env.store, KEY, dry_run=False, settings=ON)) == {
+                "letters": 0, "letters_without_metadata": 0, "events_classified": 0, "skipped_not_switched_on": 1}
+            dry = await classification.classify_project(env.store, KEY, dry_run=True, settings=CLASSIFYING)
+            assert dry["events_classified"] == 1 and "classification" not in await _event_of(env, first)
+            done = await classification.classify_project(env.store, KEY, dry_run=False, settings=CLASSIFYING)
+            assert done == {"letters": 1, "letters_without_metadata": 0, "events_classified": 1}
+            assert (await _event_of(env, first))["asset_type"] == "Tunnel"
+            assert await env.count("chronology_assertions") == statements and await env.count("register_runs") == 1
+
+    asyncio.run(scenario())

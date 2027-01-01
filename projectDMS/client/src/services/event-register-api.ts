@@ -69,6 +69,31 @@ export interface ObligationOccurrence {
   computed?: { state?: string | null; due_date?: string | null } | null;
 }
 
+/** One value the letters of an event were read as carrying. A suggestion, not a finding. */
+export interface ClassifiedField {
+  value: string;
+  letters_agreeing: number;
+  letters_with_a_value: number;
+  basis: "extracted_from_letter" | "corrected_by_person_on_letter";
+  other_values: string[];
+}
+
+export interface ClassifiedLetter {
+  document_id: string;
+  letter_no?: string | null;
+  document_date?: string | null;
+  sender_as_recorded?: string | null;
+  responsibility_as_read_from_letter?: { value: string; basis: string } | null;
+  event_suggested_by_letter?: string | null;
+}
+
+export interface EventClassification {
+  letters: ClassifiedLetter[];
+  fields: Partial<Record<"asset_type" | "location" | "work_type" | "issue_nature" | "claim_category" | "reference_chain", ClassifiedField>>;
+  applied: string[];
+  possibly_same_event: { event_uuid: string; event_code?: string | null; title?: string | null; as_read_from_letter?: string | null }[];
+}
+
 export interface RegisterEvent {
   event_uuid: string;
   event_code: string;
@@ -76,6 +101,11 @@ export interface RegisterEvent {
   description?: string | null;
   category?: string | null;
   location?: string | null;
+  asset_type?: string | null;
+  work_type?: string | null;
+  issue_nature?: string | null;
+  classification?: EventClassification | null;
+  review_flags?: string[];
   review_state: ReviewState;
   revision: number;
   developments: Development[];

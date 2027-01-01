@@ -163,6 +163,27 @@ describe("EventRegisterPage", () => {
     expect(screen.getByText("Awaiting a reply")).toBeInTheDocument();
   });
 
+  it("shows what the letters' extracted details suggest as unreviewed suggestions, and responsibility only as alleged", async () => {
+    registerApi.readRegisterView.mockResolvedValue(view([event({ asset_type: "Tunnel", classification: {
+      letters: [{ document_id: "doc1", letter_no: "C/INV/001", document_date: "2026-03-01", sender_as_recorded: "Sample Builders Ltd",
+        responsibility_as_read_from_letter: { value: "Employer", basis: "extracted_from_letter" } }],
+      fields: {
+        asset_type: { value: "Tunnel", letters_agreeing: 1, letters_with_a_value: 2, basis: "extracted_from_letter", other_values: ["Viaduct"] },
+        claim_category: { value: "Not claim related", letters_agreeing: 1, letters_with_a_value: 1, basis: "extracted_from_letter", other_values: [] },
+      },
+      applied: ["asset_type"],
+      possibly_same_event: [{ event_uuid: "e9", event_code: "EVT-KNP-000009", title: "Access to the Site" }],
+    } })]));
+    show();
+    await openEvent();
+    const block = await screen.findByTestId("classification-EVT-KNP-000001");
+    expect(block).toHaveTextContent("Suggested from the details extracted from 1 letter. Not reviewed.");
+    expect(block).toHaveTextContent("Tunnel (1 of 2 letters; other letters read: Viaduct)");
+    expect(block).toHaveTextContent("This is what the letter was read as alleging, not a finding.");
+    expect(block).toHaveTextContent("C/INV/001, 2026-03-01, from Sample Builders Ltd: Employer");
+    expect(block).toHaveTextContent("EVT-KNP-000009 (Access to the Site). Nothing was merged.");
+  });
+
   it("exports the reading on screen and shows a refusal in plain words", async () => {
     registerApi.exportRegister.mockRejectedValueOnce(refusal(403, "x"));
     show();
