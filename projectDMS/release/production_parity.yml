@@ -340,6 +340,18 @@ approvals:
     approved_on: "2026-12-29"
     expires_on: "2027-01-15"
     evidence: "This record has effect only through the owner's own merge of it on the release branch."
+  - id: gov-2027-01-02-party-master-release-rc1
+    kind: governance_change
+    scope:
+      paths:
+        - .github/workflows/ci.yml
+    reason: "Add the real-MongoDB suite of the contractual party master to the must-run CI step, in the party master and event register classification release."
+    baseline_sha: 8f2fe1c844f30599c810873b01adcc177b560273
+    reviewed_change: "#266, #268, #271, #272 and #274, as far as they are merged, through the release pull request into release/contraclaim-rc1 that follows this record"
+    approved_by: ManishPandey21
+    approved_on: "2027-01-02"
+    expires_on: "2027-01-20"
+    evidence: "This record has effect only through the owner's own merge of it on the release branch."
 
 # One entry per production release tag: who brings the release back to main,
 # through which PR, and whether that is done. Status:
