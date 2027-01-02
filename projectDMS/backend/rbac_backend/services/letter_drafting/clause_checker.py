@@ -168,11 +168,11 @@ class ClauseCheckingAgent:
         may publish. A failure here is reported as nothing found, never as a
         clean bill: the base evaluation still stands on its own.
         """
-        from ..contract_clause.structure_service import load_modifications, load_project_profile
+        from ..contract_clause.structure_service import load_project_profile, load_standing_modifications
         from ..publication_policy import blocked_document_ids
 
         try:
-            found = await load_modifications(self.db, org_id, project_id, cited)
+            found = await load_standing_modifications(self.db, org_id, project_id, cited)
             documents = {str(item.get("document_id") or "") for items in found.values() for item in items}
             blocked = await blocked_document_ids(self.db, sorted(documents)) if documents else set()
             if blocked:
@@ -243,6 +243,12 @@ class ClauseCheckingAgent:
         provisions = effective_provisions(
             number, [modification_from_record(item, number) for item in items], parts
         )
+        # An item that leaves nothing of a clause reaches its sub-clauses: say which clause it names.
+        stated_for = {
+            (i.get("special_conditions_part"), str(i.get("item_no"))): i["stated_for_clause"]
+            for i in items
+            if i.get("stated_for_clause")
+        }
         entries: List[Dict[str, Any]] = []
         lines: List[str] = []
         for provision in provisions:
@@ -275,6 +281,11 @@ class ClauseCheckingAgent:
                 f"item {m.item_no} (p. {m.page_start}"
                 + (f"-{m.page_end}" if m.page_end and m.page_end != m.page_start else "")
                 + ("" if m.verified else ", not verified")
+                + (
+                    f", stated for Clause {stated_for[(provision.part, str(m.item_no))]}"
+                    if (provision.part, str(m.item_no)) in stated_for
+                    else ""
+                )
                 + ")"
                 for m in provision.modifications
             )
