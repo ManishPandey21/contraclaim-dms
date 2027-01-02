@@ -110,7 +110,7 @@ def test_invalid_target_letter_id_graceful(monkeypatch):
     monkeypatch.setattr(dp.client.embeddings, "create", lambda model, input: type("X", (), {"data": [type("Y", (), {"embedding": [0.1]})()]})())
 
     # Patch chat to return a simple draft
-    def fake_chat_create(model: str, messages: List[Dict[str, str]], max_tokens: int, temperature: float):
+    def fake_chat_create(model: str, messages: List[Dict[str, str]], max_completion_tokens: int, temperature: float, **_settings):
         return _make_fake_chat_response("Date: 2025-01-01\n\nSubject: X\n\nDear Sir/Madam,\n\nBody...\n\nYours faithfully,\n")
     monkeypatch.setattr(dp.client.chat.completions, "create", fake_chat_create)
 
@@ -153,7 +153,7 @@ def test_target_letter_large_ocr_truncation(monkeypatch):
     # Avoid embeddings DB scan
     monkeypatch.setattr(dp.client.embeddings, "create", lambda model, input: type("X", (), {"data": [type("Y", (), {"embedding": [0.1, 0.1]})()]})())
 
-    def fake_chat_create(model: str, messages: List[Dict[str, str]], max_tokens: int, temperature: float):
+    def fake_chat_create(model: str, messages: List[Dict[str, str]], max_completion_tokens: int, temperature: float, **_settings):
         # capture user content to inspect prompt
         for m in messages:
             if m["role"] == "user":
@@ -187,7 +187,7 @@ def test_similar_letters_mixed_types_do_not_break(monkeypatch):
     calls = {"ok": False}
 
     # patch chat
-    def fake_chat_create(model: str, messages: List[Dict[str, str]], max_tokens: int, temperature: float):
+    def fake_chat_create(model: str, messages: List[Dict[str, str]], max_completion_tokens: int, temperature: float, **_settings):
         calls["ok"] = True
         return _make_fake_chat_response("Date: 2025-01-01\n\nSubject: X\n\nDear Sir/Madam,\n\nBody...\n\nYours faithfully,\n")
 

@@ -26,20 +26,21 @@ import re
 from typing import Any, Dict, List, Optional
 
 from ...config.document_processing_config import DocumentProcessingConfig
+from ...core.openai_models import DEFAULT_CHAT_MODEL, current_model
 from ...retrieval.generator import LLMGenerator
 from .generator import ArbitrationDraftGenerator
 
 logger = logging.getLogger(__name__)
 
 LLM_DRAFT_PROMPT_VERSION = "arbitration_pleadings_llm.v2"
-DEFAULT_DRAFT_MODEL = "gpt-4o"
+DEFAULT_DRAFT_MODEL = DEFAULT_CHAT_MODEL
 
 # Sections whose body is structural/verbatim and must not be reworded by the LLM.
 _VERBATIM_SECTIONS = {"caption", "index", "annexures", "verification"}
 
 
 def resolve_draft_model(options: Optional[Dict[str, Any]] = None) -> str:
-    return str(
+    return current_model(
         (options or {}).get("draft_model")
         or os.getenv("ARBITRATION_DRAFT_MODEL")
         or DEFAULT_DRAFT_MODEL

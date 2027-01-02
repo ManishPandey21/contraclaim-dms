@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     falkordb_url: str = Field("redis://falkordb:6379", alias="GRAPHITI_DB_URL")
     api_key: Optional[str] = Field(None, alias="GRAPHITI_API_KEY")
     openai_api_key: Optional[str] = Field(None, alias="GRAPHITI_OPENAI_API_KEY")
-    openai_model: str = Field("gpt-4o-mini")
+    openai_model: str = Field("gpt-6-luna")
     log_level: str = Field("INFO", alias="GRAPHITI_LOG_LEVEL")
     log_dir: Path = Field(Path("/app/logs"))
     default_limit: int = Field(25, ge=1, le=500)
@@ -296,6 +296,8 @@ async def generate_summary(document: GraphDocument) -> Optional[str]:
         model=settings.openai_model,
         input=prompt,
         max_output_tokens=200,
+        # Reasoning counts against the limit and would leave no room for the text.
+        reasoning={"effort": "none"},
     )
     text = getattr(response, "output_text", None)
     if text:

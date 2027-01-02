@@ -14,6 +14,8 @@ from dotenv import load_dotenv
 from pydantic import Field, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from .openai_models import DEFAULT_CHAT_MODEL, LIGHT_CHAT_MODEL
+
 # Load deployment/local environment. Example files document settings but must not
 # influence runtime behavior.
 load_dotenv(override=False)
@@ -317,9 +319,9 @@ class Settings(BaseSettings):
     ASSISTANT_ID1: str = Field(default="", validation_alias="SECONDARY_ASSISTANT_ID")
     LANGGRAPH_ENABLED: bool = Field(default=False, validation_alias="LANGGRAPH_ENABLED")
     LANGGRAPH_API_TOKEN: Optional[str] = Field(default=None, validation_alias="LANGGRAPH_API_TOKEN")
-    LANGGRAPH_MODEL: str = Field(default="gpt-4o-mini", validation_alias="LANGGRAPH_MODEL")
-    LANGGRAPH_DRAFTER_MODEL: str = Field(default="gpt-4o", validation_alias="LANGGRAPH_DRAFTER_MODEL")
-    LANGGRAPH_REVIEWER_MODEL: str = Field(default="gpt-4o-mini", validation_alias="LANGGRAPH_REVIEWER_MODEL")
+    LANGGRAPH_MODEL: str = Field(default=LIGHT_CHAT_MODEL, validation_alias="LANGGRAPH_MODEL")
+    LANGGRAPH_DRAFTER_MODEL: str = Field(default=DEFAULT_CHAT_MODEL, validation_alias="LANGGRAPH_DRAFTER_MODEL")
+    LANGGRAPH_REVIEWER_MODEL: str = Field(default=LIGHT_CHAT_MODEL, validation_alias="LANGGRAPH_REVIEWER_MODEL")
     LANGGRAPH_PLAN_MODEL: str = Field(default="grok-4-1-fast", validation_alias="LANGGRAPH_PLAN_MODEL")
     LANGGRAPH_DRAFT_PROMPT_TEMPLATE: str = Field(
         default="You are drafting a formal contract letter using provided plan, requirements, and sources.",

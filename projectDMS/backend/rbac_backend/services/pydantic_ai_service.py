@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Optional, List
 
 from ..config.document_processing_config import DocumentProcessingConfig
+from ..core.openai_models import current_model, reasoning_can_be_off
 from ..models.document_metadata import (
     EXTRACTED_SUBTAG_OPTIONS,
     EXTRACTED_TAG_OPTIONS,
@@ -173,12 +174,14 @@ class PydanticAIService:
                         normalized["extracted_subTags"] = normalized.get("sub_tags")
                 return normalized
 
-        model_name = config.pydantic_ai_model or config.openai_model
+        model_name = current_model(config.pydantic_ai_model or config.openai_model)
         model_settings: ModelSettings = {
             "temperature": 0.0,
             "max_tokens": max(config.max_output_tokens or 4096, 4096),
             "timeout": config.openai_timeout,
         }
+        if reasoning_can_be_off(model_name):
+            model_settings["openai_reasoning_effort"] = "none"
 
         try:
             # OpenAIModel reads API key from environment by default

@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 from ...config.document_processing_config import DocumentProcessingConfig
+from ...core.openai_models import DEFAULT_CHAT_MODEL, LIGHT_CHAT_MODEL
 from ...models.letter import Letter
 from ...models.letter_drafting import DraftArtifact, DraftContextBundle, SourceEvidence
 from ...retrieval.generator import LLMGenerator
@@ -33,7 +34,7 @@ PROFILE_PATTERNS = {
 
 
 class StrategyPlanner:
-    def __init__(self, prompt_registry: PromptRegistry, model_name: str = "gpt-4o-mini") -> None:
+    def __init__(self, prompt_registry: PromptRegistry, model_name: str = LIGHT_CHAT_MODEL) -> None:
         self.prompt_registry = prompt_registry
         self.model_name = model_name
         self.generator = LLMGenerator(DocumentProcessingConfig(openai_model=model_name))
@@ -62,7 +63,7 @@ class StrategyPlanner:
 
 
 class DraftGenerator:
-    def __init__(self, prompt_registry: PromptRegistry, model_name: str = "gpt-4o") -> None:
+    def __init__(self, prompt_registry: PromptRegistry, model_name: str = DEFAULT_CHAT_MODEL) -> None:
         self.prompt_registry = prompt_registry
         self.model_name = model_name
         self.generator = LLMGenerator(DocumentProcessingConfig(openai_model=model_name))

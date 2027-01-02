@@ -22,6 +22,7 @@ from typing import Any, Awaitable, Callable, Dict, Optional, get_args, get_origi
 
 from pydantic import BaseModel, ValidationError
 
+from ...core.openai_models import DEFAULT_CHAT_MODEL
 from ...models.letter_bench import OUTPUT_SCHEMAS
 from ...models.skill import SkillVersion
 from ..letter_drafting.prompts import PromptRegistry, render_prompt
@@ -31,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 LLMCallable = Callable[[str, int], Awaitable[str]]
 FALLBACK_SENTINEL = "Answer unavailable"
-DEFAULT_SKILL_MODEL = "gpt-4o"
+DEFAULT_SKILL_MODEL = DEFAULT_CHAT_MODEL
 
 
 class SkillStepError(RuntimeError):

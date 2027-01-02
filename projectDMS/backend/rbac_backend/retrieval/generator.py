@@ -4,6 +4,7 @@ import logging
 from typing import Optional
 
 from ..config.document_processing_config import DocumentProcessingConfig
+from ..core.openai_models import chat_settings
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +43,6 @@ class LLMGenerator:
         if self._client:
             try:
                 completion = await self._client.chat.completions.create(
-                    model=model or self._model,
                     messages=[
                         {
                             "role": "system",
@@ -50,8 +50,9 @@ class LLMGenerator:
                         },
                         {"role": "user", "content": prompt},
                     ],
-                    max_tokens=max_tokens,
-                    temperature=0.2,
+                    **chat_settings(
+                        model or self._model, max_tokens=max_tokens, temperature=0.2
+                    ),
                 )
                 content = completion.choices[0].message.content
                 return content or ""

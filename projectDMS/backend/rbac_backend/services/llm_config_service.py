@@ -4,14 +4,14 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from ..core.config import settings
+from ..core.openai_models import LIGHT_CHAT_MODEL, SELECTABLE_CHAT_MODELS, current_model
 from ..models.ai_models import LangGraphLLMConfig
 from ..core.database import get_database
 from .letter_drafting.prompts import ensure_strategy_roadmap, ensure_untrusted_guard
 
 # Centralised defaults for LangGraph drafting configuration
 DEFAULT_LLM_MODELS = [
-    "gpt-4o",
-    "gpt-4o-mini",
+    *SELECTABLE_CHAT_MODELS,
     "grok-4-1-fast",
     "grok-4",
     "gemini-2.5",
@@ -263,12 +263,16 @@ class LLMConfigService:
         coll = await self._get_collection()
         doc = await coll.find_one({"_id": self.DOC_ID}) or {}
         return LangGraphLLMConfig(
-            drafter_model=doc.get("drafter_model")
-            or getattr(settings, "LANGGRAPH_DRAFTER_MODEL", "gpt-4o"),
-            reviewer_model=doc.get("reviewer_model")
-            or getattr(settings, "LANGGRAPH_REVIEWER_MODEL", "gpt-4o-mini"),
-            plan_model=doc.get("plan_model")
-            or getattr(settings, "LANGGRAPH_PLAN_MODEL", "grok-4-1-fast"),
+            drafter_model=current_model(
+                doc.get("drafter_model") or getattr(settings, "LANGGRAPH_DRAFTER_MODEL", None)
+            ),
+            reviewer_model=current_model(
+                doc.get("reviewer_model") or getattr(settings, "LANGGRAPH_REVIEWER_MODEL", LIGHT_CHAT_MODEL)
+            ),
+            plan_model=current_model(
+                doc.get("plan_model")
+                or getattr(settings, "LANGGRAPH_PLAN_MODEL", "grok-4-1-fast")
+            ),
             # H1: both LangGraph templates interpolate OCR'd incoming letters
             # (adversarial counterparty text); enforce the injection guard on
             # whatever template wins — DB override, env override, or default.

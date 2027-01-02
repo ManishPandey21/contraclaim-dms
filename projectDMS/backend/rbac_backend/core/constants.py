@@ -1,7 +1,9 @@
 """Constants for OpenAI model configuration."""
 
+from .openai_models import DEFAULT_CHAT_MODEL
+
 OPENAI_MODELS = {
     "embedding": "text-embedding-3-small",
-    "chat": "gpt-4",
-    "responses": "gpt-4.1"
+    "chat": DEFAULT_CHAT_MODEL,
+    "responses": DEFAULT_CHAT_MODEL
 }

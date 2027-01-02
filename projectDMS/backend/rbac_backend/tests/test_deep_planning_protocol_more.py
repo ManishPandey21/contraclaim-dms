@@ -29,10 +29,10 @@ def test_generate_draft_with_ai_missing_info_defaults(monkeypatch):
 
     call_args: Dict[str, Any] = {}
 
-    def fake_create(model: str, messages: List[Dict[str, str]], max_tokens: int, temperature: float):
+    def fake_create(model: str, messages: List[Dict[str, str]], max_completion_tokens: int, temperature: float, **_settings):
         call_args["model"] = model
         call_args["messages"] = messages
-        call_args["max_tokens"] = max_tokens
+        call_args["max_tokens"] = max_completion_tokens
         call_args["temperature"] = temperature
         return _make_fake_chat_response("Letter with minimal data")
 

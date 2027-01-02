@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Dict, List
 
 from ...config.document_processing_config import DocumentProcessingConfig
+from ...core.openai_models import DEFAULT_CHAT_MODEL
 from ...models.letter_drafting import SectionEditAction
 from ...retrieval.generator import LLMGenerator
 from .frozen_sections import sanitize_section_replacement
@@ -44,7 +45,7 @@ SECTION
 
 
 class ScopedSectionEditor:
-    def __init__(self, model_name: str = "gpt-4o") -> None:
+    def __init__(self, model_name: str = DEFAULT_CHAT_MODEL) -> None:
         self.model_name = model_name
         self.generator = LLMGenerator(DocumentProcessingConfig(openai_model=model_name))
 

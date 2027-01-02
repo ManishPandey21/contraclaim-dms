@@ -14,6 +14,7 @@ from rbac_backend.config.document_processing_config import (
     ParsedDocumentMetadata,
     ProcessingResult,
 )
+from rbac_backend.core.openai_models import LIGHT_CHAT_MODEL
 from rbac_backend.models.document_metadata import (
     ParsedDocumentMetadata as SharedParsedDocumentMetadata,
 )
@@ -211,7 +212,7 @@ def test_pydantic_ai_env_flag_enables_agent_config(monkeypatch):
     config = DocumentProcessingConfig()
 
     assert config.use_pydantic_ai is True
-    assert config.pydantic_ai_model == "gpt-4o-mini"
+    assert config.pydantic_ai_model == LIGHT_CHAT_MODEL
 
 
 def test_disabled_pydantic_ai_service_does_not_warn_about_missing_library(monkeypatch, caplog):
