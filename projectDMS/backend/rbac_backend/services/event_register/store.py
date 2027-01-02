@@ -872,6 +872,47 @@ class RegisterStore:
                            reason=why, before={name: row.get(name) for name in change}, after=change)
         return await self.db[EVENTS].find_one({**key, "event_uuid": event_uuid})
 
+    async def classify_event(self, key: Mapping[str, str], *, event_uuid: str, document_id: str,
+                             reading: Optional[Mapping[str, Any]], similar: Iterable[Mapping[str, Any]] = (),
+                             run_id: Optional[str] = None) -> bool:
+        """Record what one letter's extracted metadata suggests about an event. True when the event changed.
+
+        A run's suggestion, never a person's finding: it fills a descriptive
+        field only while no person has set it and the event is unreviewed.
+        Doing it twice changes nothing the second time.
+        """
+        from . import classification
+
+        for _ in range(3):
+            row = await self.db[EVENTS].find_one({**key, "event_uuid": event_uuid})
+            if not row or row.get("state") != RecordState.ACTIVE.value:
+                return False
+            decided = classification.decide(row, document_id, reading, similar)
+            if decided is None:
+                return False
+            change = dict(decided["set"])
+            if change.get("classification") is not None:
+                change["classification"] = {**change["classification"], "updated_at": _now(), "run_id": run_id}
+            assert_storable({**row, **change})
+            revision = await self._following(key, "event", event_uuid, row)
+            updated = await self.db[EVENTS].update_one(
+                {**key, "event_uuid": event_uuid, "revision": row.get("revision"), "state": RecordState.ACTIVE.value},
+                {"$set": {**_stored(change), "review_flags": decided["review_flags"], "revision": revision,
+                          "updated_at": _now()}},
+            )
+            if not updated.modified_count:
+                continue  # the event changed meanwhile: decide again on what it is now
+            names = sorted(name for name in change if name != "classification")
+            await self._revise(
+                key, "event", event_uuid, revision, "classified_from_letter_metadata", actor_id=None,
+                origin=Origin.RULE.value, reason=f"letter {document_id}",
+                before={**{name: row.get(name) for name in names}, "review_flags": list(row.get("review_flags") or [])},
+                after={**{name: change[name] for name in names}, "review_flags": decided["review_flags"],
+                       "classification_fields": (change.get("classification") or {}).get("fields")},
+            )
+            return True
+        raise RegisterConflict("The event kept changing while it was being classified; the run will be tried again")
+
     async def withdraw_development(self, key: Mapping[str, str], *, development_id: str, actor_id: str,
                                    reason: str) -> Dict[str, Any]:
         """Reject a development: it leaves every reading, and stays on record with who rejected it and why.

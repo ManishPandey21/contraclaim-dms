@@ -35,6 +35,7 @@ import {
   type RegisterEvent,
   type ViewEntry,
   type ViewResult,
+  type EventClassification,
 } from "@/services/event-register-api";
 import type { PartyRef, ReviewState } from "@/services/letter-statements-api";
 
@@ -81,6 +82,11 @@ const PENDING: Record<PendingItem["kind"], string> = {
   deadline: "Deadline under the Contract",
 };
 const LINK_NOTE = "A link is a person's proposal that an event bears on a claim or a variation. It does not establish entitlement, causation or responsibility.";
+
+const CLASSIFIED: [keyof EventClassification["fields"], string][] = [
+  ["asset_type", "Asset type"], ["location", "Location"], ["work_type", "Work type"], ["issue_nature", "Issue nature"],
+  ["claim_category", "Claim category"], ["reference_chain", "Place in the correspondence"],
+];
 
 const words = (value?: string | null) => (value ?? "").replace(/_/g, " ");
 const party = (ref?: PartyRef | null) => {
@@ -316,6 +322,61 @@ const EventRegisterPage: React.FC = () => {
     </li>
   );
 
+  const classificationBlock = (event: RegisterEvent) => {
+    const found = event.classification;
+    if (!found || (found.letters.length === 0 && found.possibly_same_event.length === 0)) return null;
+    const rows = CLASSIFIED.filter(([name]) => found.fields[name]);
+    const alleged = found.letters.filter((letter) => letter.responsibility_as_read_from_letter?.value);
+    return (
+      <section data-testid={`classification-${event.event_code}`} aria-label={`Classification of ${event.event_code}`}
+        className="space-y-2 rounded-md border border-blue-200 bg-blue-50 p-3 text-sm dark:border-blue-900 dark:bg-blue-950">
+        <p className="flex items-start gap-2 font-medium">
+          <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+          Suggested from the details extracted from {found.letters.length} {found.letters.length === 1 ? "letter" : "letters"}. Not reviewed.
+        </p>
+        {rows.length > 0 && (
+          <dl className="grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-2">
+            {rows.map(([name, label]) => {
+              const field = found.fields[name]!;
+              return (
+                <div key={name} className="flex flex-wrap gap-x-2">
+                  <dt className="text-muted-foreground">{label}</dt>
+                  <dd>
+                    {field.value}
+                    <span className="text-muted-foreground">
+                      {" "}({field.letters_agreeing} of {field.letters_with_a_value} {field.letters_with_a_value === 1 ? "letter" : "letters"}
+                      {field.basis === "corrected_by_person_on_letter" ? ", corrected on the letter" : ""}
+                      {field.other_values.length > 0 ? `; other letters read: ${field.other_values.join(", ")}` : ""})
+                    </span>
+                  </dd>
+                </div>
+              );
+            })}
+          </dl>
+        )}
+        {alleged.length > 0 && (
+          <div>
+            <p className="text-muted-foreground">Responsibility as read from each letter. This is what the letter was read as alleging, not a finding.</p>
+            <ul className="list-disc pl-5">
+              {alleged.map((letter) => (
+                <li key={letter.document_id}>
+                  {letter.letter_no || "Letter without a number"}{letter.document_date ? `, ${letter.document_date}` : ""}
+                  {letter.sender_as_recorded ? `, from ${letter.sender_as_recorded}` : ""}: {letter.responsibility_as_read_from_letter!.value}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {found.possibly_same_event.length > 0 && (
+          <p>
+            A letter was read as concerning {found.possibly_same_event.map((other) => `${other.event_code ?? "another event"} (${other.title ?? ""})`).join(", ")}.
+            {" "}Nothing was merged. Check whether it is the same event.
+          </p>
+        )}
+      </section>
+    );
+  };
+
   const eventCard = (event: RegisterEvent, groupKey: string) => {
     const key = `${groupKey}:${event.event_uuid}`;
     const shown = Boolean(open[key]);
@@ -342,6 +403,7 @@ const EventRegisterPage: React.FC = () => {
                 <Button key={entry.label} size="sm" variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal text-left" onClick={() => setStep(entry.step)}>{entry.label}</Button>
               ))}
             </div>
+            {classificationBlock(event)}
             <ul className="space-y-2" aria-label={`Entries of ${event.event_code}`}>
               {[...event.developments].sort((a, b) => String(a.development_date ?? "").localeCompare(String(b.development_date ?? "")))
                 .map((item) => developmentRow(event, item))}

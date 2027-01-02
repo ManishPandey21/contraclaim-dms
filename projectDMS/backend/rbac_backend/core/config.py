@@ -211,10 +211,20 @@ class Settings(BaseSettings):
     # processed, and only they can be read. This is how a pilot is kept to one
     # project while every other project stays untouched.
     EVENT_REGISTER_SCOPES: str = Field(default="", validation_alias="EVENT_REGISTER_SCOPES")
+    # Classify events from the metadata a letter's upload already extracted
+    # (asset type, location, work type, issue nature, claim category and the
+    # rest). Off by default. On, each run records those values on the events
+    # the letter's statements sit on, as unreviewed suggestions; it sends
+    # nothing to a model and never sets responsibility, entitlement or outcome.
+    EVENT_REGISTER_CLASSIFICATION: bool = Field(default=False, validation_alias="EVENT_REGISTER_CLASSIFICATION")
     # Publish the register's events, developments and issues to the graph
     # (Phase 8). Off by default. It publishes only for a project the register
     # processes, and only from the register's own records.
     EVENT_REGISTER_GRAPH: bool = Field(default=False, validation_alias="EVENT_REGISTER_GRAPH")
+    # The project's contractual parties, their representatives and each
+    # letter's sender and recipient as nodes and edges of the correspondence
+    # layer (services/contractual_parties/party_graph.py). Off by default.
+    CONTRACTUAL_PARTY_GRAPH: bool = Field(default=False, validation_alias="CONTRACTUAL_PARTY_GRAPH")
     # The background worker that carries out queued register runs. Off by
     # default; set on one worker service only.
     START_EVENT_REGISTER_WORKERS: bool = Field(default=False, validation_alias="START_EVENT_REGISTER_WORKERS")

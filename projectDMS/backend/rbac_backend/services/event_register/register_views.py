@@ -21,6 +21,7 @@ from datetime import date, datetime, time, timezone
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from ...models.event_register import RecordState, ReviewState
+from .classification import is_claim_related
 
 __all__ = ["CATALOGUE", "VIEW_KEYS", "arrange", "as_it_stood", "catalogue"]
 
@@ -167,12 +168,20 @@ def _linked(*kinds: str):
     return arrange_linked
 
 
+def _suggested_claim_category(event: Mapping[str, Any]) -> str:
+    """The claim category the event's letters were read as carrying. A suggestion, used only to sort."""
+    entry = ((event.get("classification") or {}).get("fields") or {}).get("claim_category") or {}
+    value = str(entry.get("value") or "")
+    return value if is_claim_related(value) else ""
+
+
 def _delay(events, **_):
     def keys(event: Mapping[str, Any]) -> List[str]:
         linked = [f"{k} {v}" for k, v in _links(event, "hindrance", "eot_submission", "key_date")]
         if linked:
             return linked
-        text = " ".join([str(event.get("category") or ""), str(event.get("issue_nature") or ""), *_codes(event)]).lower()
+        text = " ".join([str(event.get("category") or ""), str(event.get("issue_nature") or ""),
+                         _suggested_claim_category(event), *_codes(event)]).lower()
         return ["delay, not linked to a hindrance or EOT submission"] if ("delay" in text or "eot" in text) else []
 
     return _group(events, keys, keep_ungrouped=False)
@@ -180,7 +189,8 @@ def _delay(events, **_):
 
 def _payment(events, **_):
     def is_payment(event: Mapping[str, Any]) -> bool:
-        text = " ".join([str(event.get("category") or ""), str(event.get("issue_nature") or ""), *_codes(event)]).lower()
+        text = " ".join([str(event.get("category") or ""), str(event.get("issue_nature") or ""),
+                         _suggested_claim_category(event), *_codes(event)]).lower()
         return "payment" in text or "ipc" in text or "retention" in text
 
     return _flat([e for e in events if is_payment(e)])

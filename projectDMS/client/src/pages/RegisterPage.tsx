@@ -12,6 +12,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ContractualPartiesSection } from "@/components/contractual-parties/ContractualPartiesSection";
 import {
   Select,
   SelectContent,
@@ -496,6 +497,13 @@ const RegisterPage = () => {
   };
 
   // Handle project form submission
+  const [registeredProject, setRegisteredProject] = useState<{ id: string; organizationId: string; name: string } | null>(null);
+  const watchedProjectOrganization = projectForm.watch("organization_id");
+  // The project whose Contractual Parties are shown: the one being edited, or the one just registered.
+  const partiesProject = mode === "edit" && editingProjectId
+    ? (watchedProjectOrganization ? { id: String(editingProjectId), organizationId: String(watchedProjectOrganization) } : null)
+    : registeredProject;
+
   const onProjectSubmit = async (data) => {
     const isEditing = mode === "edit" && editingProjectId;
     const allowed = isEditing ? canUpdateProject : canCreateProject;
@@ -550,6 +558,8 @@ const RegisterPage = () => {
           description: `Successfully registered project: ${data.name}`,
         });
         if (normalizedProjectId) {
+          // The new project's Contractual Parties can be entered straight away, below the form.
+          setRegisteredProject({ id: normalizedProjectId, organizationId: resolvedOrgId, name: data.name });
           await createAdminUser({
             role: "projectadmin",
             email: data.adminEmail,
@@ -1439,6 +1449,19 @@ const RegisterPage = () => {
               </form>
             </Form>
           </Card>
+          {partiesProject && (
+            <div className="mt-6" data-testid="registration-contractual-parties">
+              <ContractualPartiesSection
+                organizationId={partiesProject.organizationId}
+                projectId={partiesProject.id}
+              />
+            </div>
+          )}
+          {!partiesProject && (
+            <p className="mt-4 text-sm text-muted-foreground">
+              Contractual Parties (Employer, Contractor, Engineer and others) are entered here once the project is registered.
+            </p>
+          )}
         </TabsContent>
       </Tabs>
     </div>

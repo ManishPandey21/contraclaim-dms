@@ -71,7 +71,7 @@ class _Graph:
 
 def test_the_layer_owns_its_own_labels_and_relationships_and_shares_none() -> None:
     assert LAYER_NODE_LABELS[LAYER] == {"ContractualEvent", "EventDevelopment", "ContractualIssue", "LinkedRecord"}
-    assert LAYER_RELATIONSHIPS[LAYER] == {"DEVELOPS", "CONCERNS", "MERGED_INTO", "LINKED_TO"}
+    assert LAYER_RELATIONSHIPS[LAYER] == {"DEVELOPS", "CONCERNS", "MERGED_INTO", "LINKED_TO", "STATED_BY", "ORIGINATED_BY"}
     for other in GraphLayer:
         if other is not LAYER:
             assert not LAYER_NODE_LABELS[LAYER] & LAYER_NODE_LABELS[other]
