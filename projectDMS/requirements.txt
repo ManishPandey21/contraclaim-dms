@@ -169,7 +169,7 @@ pdfminer.six==20250506
 pdfplumber==0.11.7
 pi_heif==1.1.0
 pikepdf==9.10.2
-pillow==13.0.0
+pillow==13.1.0
 platformdirs==4.5.0
 pluggy==1.5.0
 pngquant==3.0.3
