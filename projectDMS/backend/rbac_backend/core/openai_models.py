@@ -23,6 +23,10 @@ DEFAULT_CHAT_MODEL = "gpt-6.1-terra"
 #: Reviews, categories and word lists: the work GPT-4o mini did.
 LIGHT_CHAT_MODEL = "gpt-6-luna"
 
+#: Length limit for the plan written before a letter draft. gpt-6-luna writes
+#: 2,100 to 2,900 tokens where GPT-4o mini stayed under 1,800.
+PLAN_REPLY_TOKENS = 6000
+
 #: OpenAI text models an administrator can pick for letter drafting.
 SELECTABLE_CHAT_MODELS = (DEFAULT_CHAT_MODEL, LIGHT_CHAT_MODEL)
 

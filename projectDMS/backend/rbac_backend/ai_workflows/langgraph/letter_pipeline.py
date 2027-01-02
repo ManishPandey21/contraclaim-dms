@@ -15,6 +15,7 @@ from textwrap import shorten
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, TYPE_CHECKING
 
 from ...core.database import get_database
+from ...core.openai_models import PLAN_REPLY_TOKENS
 from ...models.ai_models import (
     DraftReviewFinding,
     DraftSource,
@@ -1221,7 +1222,7 @@ class LetterDraftGraph:
                 )
                 try:
                     llm_plan = await plan_generator.generate(
-                        llm_plan_prompt, max_tokens=1800, model=plan_model
+                        llm_plan_prompt, max_tokens=PLAN_REPLY_TOKENS, model=plan_model
                     )
                     if llm_plan:
                         plan_text = llm_plan

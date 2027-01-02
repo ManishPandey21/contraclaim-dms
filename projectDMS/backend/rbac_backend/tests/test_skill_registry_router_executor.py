@@ -339,6 +339,42 @@ async def test_a_second_unusable_reply_is_degraded_and_not_asked_again() -> None
     assert len(seen) == 2
 
 
+async def test_a_step_leaves_room_for_the_whole_analysis_of_a_letter() -> None:
+    """2 Jan 2027: gpt-6.1-terra needs 1,600 to 1,900 tokens for a letter of five or
+    six points. At the old limit of 1,600 both tries were cut off and points were lost."""
+    limits: list[int] = []
+
+    async def llm(prompt: str, max_tokens: int) -> str:
+        limits.append(max_tokens)
+        return '{"assertions": []}'
+
+    await SkillExecutor(PromptRegistry(None), llm=llm).run(
+        version=system_skill_version(ANALYSIS_SKILL_KEY), role="engineer", prompt_key=SKILL_STEP_PROMPT_KEY,
+        payload=dict(PAYLOAD), fallback=LetterAnalysisOutput,
+    )
+    assert limits[0] >= 6000
+
+
+async def test_the_default_model_call_waits_long_enough_for_a_long_reply(monkeypatch) -> None:
+    """About 80 tokens a second: a reply at the limit needs more than the usual 60 seconds."""
+    from rbac_backend.retrieval import generator as generator_module
+    from rbac_backend.services.skills import executor as executor_module
+
+    timeouts: list[float] = []
+
+    class Generator:
+        def __init__(self, config) -> None:
+            timeouts.append(config.openai_timeout)
+
+        async def generate(self, prompt: str, max_tokens: int, model: str) -> str:
+            return "{}"
+
+    monkeypatch.setattr(generator_module, "LLMGenerator", Generator)
+    await executor_module._default_llm("prompt", executor_module.STEP_REPLY_TOKENS)
+    assert timeouts == [executor_module.STEP_TIMEOUT_SECONDS]
+    assert executor_module.STEP_TIMEOUT_SECONDS >= executor_module.STEP_REPLY_TOKENS / 60
+
+
 async def test_executor_refuses_unknown_schema() -> None:
     executor, _ = _executor("{}")
     with pytest.raises(SkillStepError):
