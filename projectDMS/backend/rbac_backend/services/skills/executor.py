@@ -33,6 +33,12 @@ logger = logging.getLogger(__name__)
 LLMCallable = Callable[[str, int], Awaitable[str]]
 FALLBACK_SENTINEL = "Answer unavailable"
 DEFAULT_SKILL_MODEL = DEFAULT_CHAT_MODEL
+# The reply is one JSON object, so a reply cut off at the limit is lost whole.
+# gpt-6.1-terra needs up to 1,900 tokens for a letter of six points, and more for
+# a longer one. Only tokens actually written are paid for.
+STEP_REPLY_TOKENS = 8000
+# At about 80 tokens a second, a reply of that length needs more than the usual 60.
+STEP_TIMEOUT_SECONDS = 180.0
 
 
 class SkillStepError(RuntimeError):
@@ -142,7 +148,9 @@ async def _default_llm(prompt: str, max_tokens: int) -> str:
     from ...config.document_processing_config import DocumentProcessingConfig
     from ...retrieval.generator import LLMGenerator
 
-    generator = LLMGenerator(DocumentProcessingConfig(openai_model=DEFAULT_SKILL_MODEL))
+    generator = LLMGenerator(
+        DocumentProcessingConfig(openai_model=DEFAULT_SKILL_MODEL, openai_timeout=STEP_TIMEOUT_SECONDS)
+    )
     reply = await generator.generate(prompt, max_tokens=max_tokens, model=DEFAULT_SKILL_MODEL)
     if not reply or reply.startswith(FALLBACK_SENTINEL):
         # LLMGenerator swallows provider errors into a canned sentence. For
@@ -172,7 +180,7 @@ class SkillExecutor:
         fallback: Callable[[], BaseModel],
         schema_key: Optional[str] = None,
         overlay_text: Optional[str] = None,
-        max_tokens: int = 1600,
+        max_tokens: int = STEP_REPLY_TOKENS,
         skip_llm: Optional[str] = None,
     ) -> ExecutionResult:
         """``skip_llm`` (a reason) runs the deterministic fallback without calling

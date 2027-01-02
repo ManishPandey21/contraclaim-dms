@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 from ...config.document_processing_config import DocumentProcessingConfig
-from ...core.openai_models import DEFAULT_CHAT_MODEL, LIGHT_CHAT_MODEL
+from ...core.openai_models import DEFAULT_CHAT_MODEL, LIGHT_CHAT_MODEL, PLAN_REPLY_TOKENS
 from ...models.letter import Letter
 from ...models.letter_drafting import DraftArtifact, DraftContextBundle, SourceEvidence
 from ...retrieval.generator import LLMGenerator
@@ -55,7 +55,7 @@ class StrategyPlanner:
         )
         try:
             prompt = render_prompt(prompt_record, payload)
-            plan = await self.generator.generate(prompt, max_tokens=1800, model=self.model_name)
+            plan = await self.generator.generate(prompt, max_tokens=PLAN_REPLY_TOKENS, model=self.model_name)
         except Exception as exc:
             warnings.append(f"strategy_llm: {exc}")
             plan = fallback_strategy_plan(role, context, sources)

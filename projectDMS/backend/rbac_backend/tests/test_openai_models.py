@@ -18,6 +18,7 @@ from rbac_backend.core.constants import OPENAI_MODELS
 from rbac_backend.core.openai_models import (
     DEFAULT_CHAT_MODEL,
     LIGHT_CHAT_MODEL,
+    PLAN_REPLY_TOKENS,
     chat_settings,
     current_model,
     responses_settings,
@@ -191,3 +192,11 @@ def test_no_code_names_a_retired_model_or_builds_its_own_call_settings():
         if retired.search(text) or ("s.create(" in text and _sets_its_own_model_or_limit(text)):
             offenders.append(relative.as_posix())
     assert offenders == []
+
+
+def test_both_drafting_paths_leave_the_plan_room_to_finish() -> None:
+    """2 Jan 2027: every plan gpt-6-luna wrote was cut off at the old limit of 1,800."""
+    assert PLAN_REPLY_TOKENS >= 4000
+    for name in ("services/letter_drafting/generator.py", "ai_workflows/langgraph/letter_pipeline.py"):
+        text = (PACKAGE / name).read_text(encoding="utf-8")
+        assert "max_tokens=PLAN_REPLY_TOKENS" in text and "max_tokens=1800" not in text, name
