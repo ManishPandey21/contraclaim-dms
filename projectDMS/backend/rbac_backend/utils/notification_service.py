@@ -25,6 +25,7 @@ from ..models.notification import (
 )
 from ..services.email_service import EmailService
 from ..services.rbac_service import RBACService
+from .search_patterns import literal_pattern
 
 logger = logging.getLogger(__name__)
 
@@ -320,7 +321,7 @@ class NotificationService:
         if project_id:
             query["project_id"] = project_id
         if search:
-            pattern = search.strip()
+            pattern = literal_pattern(search)
             if pattern:
                 query["$or"] = [
                     {"title": {"$regex": pattern, "$options": "i"}},

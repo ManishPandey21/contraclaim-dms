@@ -53,6 +53,7 @@ from .arbitration_drafting.repository import ArbitrationDraftingRepository
 from .audit_event_service import AuditEventService
 from .event_dates import DATE_ROLE_DOCUMENT, DATE_ROLE_EVENT, FLAG_AMBIGUOUS_DM, date_metadata, parse_day_first
 from .evidence_graph_service import EvidenceGraphService
+from ..utils.search_patterns import literal_pattern
 
 
 def _actor_id(user: Any) -> Optional[str]:
@@ -169,7 +170,7 @@ class ChronologyService:
             if filters.get(key):
                 query[key] = filters[key]
         if filters.get("q"):
-            query["title"] = {"$regex": str(filters["q"]), "$options": "i"}
+            query["title"] = {"$regex": literal_pattern(filters["q"]), "$options": "i"}
         cursor = self.db.matter_chronologies.find(query).sort("updated_at", -1).skip(skip).limit(limit)
         return await _collect(cursor)
 

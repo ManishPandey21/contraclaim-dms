@@ -29,6 +29,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from io import BytesIO
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment
+from .utils.search_patterns import literal_pattern
 
 router = APIRouter()
 
@@ -1064,9 +1065,9 @@ async def export_documents_excel(
             if search:
                 filters.append({
                     "$or": [
-                        {"filename": {"$regex": search, "$options": "i"}},
-                        {"subject": {"$regex": search, "$options": "i"}},
-                        {"letterNo": {"$regex": search, "$options": "i"}},
+                        {"filename": {"$regex": literal_pattern(search), "$options": "i"}},
+                        {"subject": {"$regex": literal_pattern(search), "$options": "i"}},
+                        {"letterNo": {"$regex": literal_pattern(search), "$options": "i"}},
                     ]
                 })
 

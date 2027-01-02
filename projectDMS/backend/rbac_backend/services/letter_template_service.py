@@ -15,6 +15,7 @@ from ..models.letter_template import (
     TemplateVersion,
 )
 from ..utils.error_handler import TemplateError
+from ..utils.search_patterns import literal_pattern
 
 
 class LetterTemplateService:
@@ -192,7 +193,7 @@ class LetterTemplateService:
 
         if search:
             try:
-                pattern = str(search)
+                pattern = literal_pattern(search)
                 and_clauses.append(
                     {
                         "$or": [

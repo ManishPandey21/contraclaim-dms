@@ -9,6 +9,7 @@ from ..core.config import settings
 from ..core.database import get_database
 from ..utils.error_handler import ProjectError, ValidationError
 from ..utils.audit_logger import AuditLogger
+from ..utils.search_patterns import literal_pattern
 
 logger = logging.getLogger(__name__)
 
@@ -139,8 +140,8 @@ class ProjectService:
             if filters.get("search"):
                 base_clauses.append({
                     "$or": [
-                        {"name": {"$regex": filters["search"], "$options": "i"}},
-                        {"description": {"$regex": filters["search"], "$options": "i"}}
+                        {"name": {"$regex": literal_pattern(filters["search"]), "$options": "i"}},
+                        {"description": {"$regex": literal_pattern(filters["search"]), "$options": "i"}}
                     ]
                 })
 
