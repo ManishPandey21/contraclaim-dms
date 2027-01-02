@@ -360,12 +360,25 @@ scan passed with a time-bound owner-approved exception (R4)", never
 
 ## R5 — Pillow CVE-2026-137940: merges past a failing scan; nothing is ignored
 
+**RESOLVED 2027-01-02 by the pin `pillow==13.1.0`.** Pillow 13.1.0 was published
+on PyPI on 2027-01-02 and carries the upstream fix (Pillow pull request 10641;
+its release notes list `GHSA-rr9w-vmjp-9cg9`). Verified on the installed
+13.1.0: the advisory's proof of concept no longer crashes, pip-audit no longer
+reports Pillow, and the three requirements files agree on the pin. From the
+commit that carries this pin, this record allows nothing further: a Pillow
+finding in the scan is a new finding. The text below is kept as the history of
+the period from 2026-12-22 to 2027-01-02.
+
+This does not make the scan green by itself: `bleach 6.4.0`
+`GHSA-g75f-g53v-794x` is a separate finding with no fixed release on
+2027-01-02, and this record never covered it.
+
 | | |
 |---|---|
 | **Advisory** | `CVE-2026-137940` (`GHSA-rr9w-vmjp-9cg9`), published 2026-12-22, moderate, availability only |
 | **Package** | `pillow` |
 | **Version in the audited set** | `13.0.0` (`backend/rbac_backend/requirements.txt`) |
-| **Fix available** | **No released fix on 2026-12-26.** Every release up to and including 13.0.0 is affected, so a downgrade does not clear the scan. The fix is in Pillow's main branch and is expected in 13.1.0. |
+| **Fix available** | **Yes, since 2027-01-02: Pillow 13.1.0, now pinned.** Before that: no released fix on 2026-12-26. Every release up to and including 13.0.0 is affected, so a downgrade does not clear the scan. The fix is in Pillow's main branch and is expected in 13.1.0. |
 | **Decided** | By the owner: 2026-12-23 (standing instruction not to hold development, tests, commits or authorised draft pull requests for this advisory), and 2026-12-26 for the merges of pull requests 234 and 235, each on its own approval; 2026-12-28 for the pull requests of the event register phases ("Consider approval for all phases and merge all related PRs"), each still recorded below with its own scan finding |
 | **Scope** | This one CVE only. **Merging to `main` only. It is not an approval to deploy an affected release.** |
 

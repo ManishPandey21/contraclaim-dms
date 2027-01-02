@@ -48,7 +48,7 @@ passlib==1.7.4
 pdfminer.six==20250506
 pi_heif==1.1.0
 pikepdf==9.10.2
-pillow==13.0.0
+pillow==13.1.0
 pluggy==1.5.0
 pngquant==3.0.3
 psutil==5.9.8
