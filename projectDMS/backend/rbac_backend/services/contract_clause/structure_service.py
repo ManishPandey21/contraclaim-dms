@@ -1260,6 +1260,46 @@ async def load_modifications(db: Any, org_id: str, project_id: str, clause_numbe
     return found
 
 
+#: The effects that leave nothing of a clause, so nothing of its sub-clauses either.
+_WHOLE_CLAUSE_EFFECTS = frozenset(
+    effect.value
+    for effect in (ModificationEffect.SUBSTITUTES, ModificationEffect.DELETES, ModificationEffect.DISAPPLIES)
+)
+
+
+def parent_clauses(number: str) -> List[str]:
+    """The clauses a sub-clause stands in, nearest first: 11.3.1 gives 11.3 and 11."""
+    steps = str(number or "").strip().split(".")
+    return [".".join(steps[:end]) for end in range(len(steps) - 1, 0, -1) if all(steps[:end])]
+
+
+async def load_standing_modifications(db: Any, org_id: str, project_id: str, clause_numbers: Sequence[str],
+                                      document_ids: Optional[Sequence[str]] = None) -> Dict[str, List[Dict[str, Any]]]:
+    """``load_modifications``, with the items that replace, delete or disapply a clause each number stands in.
+
+    "Clause 11.3: not applicable" leaves nothing of 11.3.1. An item carried
+    down names its own clause in ``stated_for_clause``. One that only adds to or
+    changes part of the parent is not carried: which sub-clause it changes is a
+    reading.
+    """
+    numbers = [n for n in dict.fromkeys(clause_numbers) if n]
+    asked = list(dict.fromkeys([*numbers, *(parent for n in numbers for parent in parent_clauses(n))]))
+    found = await load_modifications(db, org_id, project_id, asked, document_ids=document_ids)
+    result: Dict[str, List[Dict[str, Any]]] = {}
+    for number in numbers:
+        items = list(found.get(number) or [])
+        named = {item.get("modification_id") for item in items}
+        for parent in parent_clauses(number):
+            items.extend(
+                {**item, "base_clause_no": number, "stated_for_clause": parent}
+                for item in found.get(parent) or []
+                if str(item.get("effect") or "") in _WHOLE_CLAUSE_EFFECTS and item.get("modification_id") not in named
+            )
+        if items:
+            result[number] = items
+    return result
+
+
 __all__ = [
     "AMENDMENT_CLASSIFICATIONS",
     "PROPOSED_CLASSIFICATION",
@@ -1275,8 +1315,10 @@ __all__ = [
     "discipline_rules_from_record",
     "load_modifications",
     "load_project_profile",
+    "load_standing_modifications",
     "modification_from_record",
     "normalise_sections",
+    "parent_clauses",
     "profile_from_record",
     "section_for_page",
 ]

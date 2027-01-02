@@ -507,12 +507,12 @@ class DraftContextBuilder:
         is evidence; an unverified one is named in a warning so that it is
         checked by hand rather than silently left out.
         """
-        from ..contract_clause.structure_service import load_modifications
+        from ..contract_clause.structure_service import load_standing_modifications
 
         if not clause_numbers:
             return []
         try:
-            found = await load_modifications(
+            found = await load_standing_modifications(
                 self.db, org_id, project_id, clause_numbers, document_ids=eligible
             )
         except Exception as exc:
@@ -540,6 +540,8 @@ class DraftContextBuilder:
                 scope = f" ({item['part_scope']})" if item.get("part_scope") else ""
                 text = condense_text(item.get("text"), self.NAMED_CLAUSE_CHARS)
                 pages = [p for p in [item.get("page_start"), item.get("page_end")] if p]
+                parent = item.get("stated_for_clause")
+                clause = f"GCC Clause {parent}, which contains {number}" if parent else f"GCC Clause {number}"
                 sources.append(
                     SourceEvidence(
                         source_id=f"special_condition:{key}",
@@ -547,7 +549,7 @@ class DraftContextBuilder:
                         allowed_use="clause",
                         organization_id=org_id,
                         project_id=project_id,
-                        label=f"{name}{scope} item {item.get('item_no')}: {effect} GCC Clause {number}",
+                        label=f"{name}{scope} item {item.get('item_no')}: {effect} {clause}",
                         text=text,
                         snippet=condense_text(text, 300),
                         document_id=str(item.get("document_id") or "") or None,

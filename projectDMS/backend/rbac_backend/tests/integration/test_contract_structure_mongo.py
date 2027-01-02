@@ -508,6 +508,61 @@ def test_the_clause_check_reports_each_part_separately_and_asks_for_review(monke
     _run(scenario)
 
 
+def test_a_cancelled_or_replaced_clause_takes_its_sub_clauses_with_it(monkeypatch) -> None:
+    """Part 2 deletes Clause 17.7 and replaces 8.5; Part 1 changes only part of 8.5."""
+    from rbac_backend.models.letter_drafting import CitedClauseEvaluation, IncomingLetterAnalysis
+    from rbac_backend.services.letter_drafting.clause_checker import ClauseCheckingAgent
+    from rbac_backend.services.letter_drafting.context import DraftContextBuilder
+
+    async def scenario() -> None:
+        async with _env(monkeypatch) as env:
+            await env.call("POST", f"/contracts/{DOC}/structure/propose")
+            await env.call("POST", f"/contracts/{DOC}/structure/confirm", json={"reason": REASON})
+            builder = DraftContextBuilder.__new__(DraftContextBuilder)
+            builder.db = env.db
+
+            async def drafted(*numbers: str) -> tuple:
+                warnings: List[str] = []
+                sources = await builder._special_condition_sources(list(numbers), ORG, PROJECT, [DOC], warnings)
+                return sources, warnings
+
+            # Unverified: the sub-clause carries the same warning as its clause.
+            sources, warnings = await drafted("17.7.1")
+            assert sources == [] and len(warnings) == 1
+            assert "Clause 17.7.1" in warnings[0] and "has not been verified" in warnings[0]
+
+            async for item in env.db.contract_clause_modifications.find(
+                {"base_clause_no": {"$in": ["8.5", "17.7"]}}
+            ):
+                done = await env.call("POST", "/contract-structure/items/verify",
+                                      json={"modification_id": item["modification_id"], "reason": REASON})
+                assert done.status_code == 200, done.text
+
+            sources, warnings = await drafted("17.7.1", "8.5.2", "17.70")
+            assert warnings == []
+            assert [(s.clause_number, s.metadata["special_conditions_part"], s.metadata["effect"]) for s in sources] == [
+                ("17.7.1", "2", "deletes"), ("8.5.2", "2", "substitutes")]
+            assert (sources[0].label or "").endswith("deletes GCC Clause 17.7, which contains 17.7.1")
+            # The item is one source, however many of the selected clauses it reaches.
+            sources, _ = await drafted("17.7", "17.7.1")
+            assert [s.clause_number for s in sources] == ["17.7"]
+
+            analysis = IncomingLetterAnalysis(
+                subject="Conciliation", main_request="Referral to conciliation",
+                cited_clause_evaluations=[
+                    CitedClauseEvaluation(clause_number=n) for n in ("GCC 17.7.1", "8.5.2", "17.7.1(a)", "17.70")])
+            result = await ClauseCheckingAgent(env.db).enrich(analysis, ORG, PROJECT)
+            found = {e.clause_number: e for e in result.cited_clause_evaluations}
+            for number in ("GCC 17.7.1", "17.7.1(a)"):
+                assert [(e["part"], e["status"], e["base_text_applies"]) for e in found[number].special_conditions] == [
+                    ("2", "deleted", False)]
+                assert "stated for Clause 17.7" in (found[number].drafter_comment or "")
+            assert [(e["part"], e["status"]) for e in found["8.5.2"].special_conditions] == [("2", "substituted")]
+            assert found["17.70"].special_conditions == []
+
+    _run(scenario)
+
+
 def test_a_reindex_keeps_the_sections_a_person_confirmed(monkeypatch) -> None:
     from rbac_backend.services.contract_clause.structure_service import reapply_confirmed_structure
 
